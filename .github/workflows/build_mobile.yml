@@ -56,7 +56,13 @@ jobs:
         run: flutter test
 
       - name: Build Android Split-Per-ABI Release APK
-        run: flutter build apk --release --split-per-abi
+        run: |
+          if ! flutter build apk --release --split-per-abi >/tmp/android_build.log 2>&1; then
+            err_lines=$(grep -iE "FAILURE:|What went wrong:|Error:|Exception:|requires .* API|R8|Missing class" -A 3 /tmp/android_build.log | head -n 30 | tr '\n' ' ')
+            echo "::error title=Android Gradle Build Failure::$err_lines"
+            tail -n 120 /tmp/android_build.log
+            exit 1
+          fi
 
       - name: Rename Canonical ARM64 Release APK
         run: |
