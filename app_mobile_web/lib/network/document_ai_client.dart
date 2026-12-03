@@ -42,6 +42,122 @@ class ExtractedDocTable {
       };
 }
 
+class ImageQualitySummary {
+  const ImageQualitySummary({
+    required this.sharpnessScore,
+    required this.postSharpnessScore,
+    required this.brightness,
+    required this.blurDetected,
+    required this.glareDetected,
+    required this.lowDpiDetected,
+    required this.autoEnhanced,
+    required this.needsRetakeWarning,
+    required this.enhancementsApplied,
+  });
+
+  final double sharpnessScore;
+  final double postSharpnessScore;
+  final double brightness;
+  final bool blurDetected;
+  final bool glareDetected;
+  final bool lowDpiDetected;
+  final bool autoEnhanced;
+  final bool needsRetakeWarning;
+  final List<String> enhancementsApplied;
+
+  factory ImageQualitySummary.fromJson(Map<String, dynamic> json) {
+    return ImageQualitySummary(
+      sharpnessScore: (json['sharpness_score'] as num?)?.toDouble() ?? 0.0,
+      postSharpnessScore: (json['post_sharpness_score'] as num?)?.toDouble() ?? 0.0,
+      brightness: (json['brightness'] as num?)?.toDouble() ?? 128.0,
+      blurDetected: json['blur_detected'] == true,
+      glareDetected: json['glare_detected'] == true,
+      lowDpiDetected: json['low_dpi_detected'] == true,
+      autoEnhanced: json['auto_enhanced'] == true,
+      needsRetakeWarning: json['needs_retake_warning'] == true,
+      enhancementsApplied:
+          ((json['enhancements_applied'] as List<dynamic>?) ?? const <dynamic>[])
+              .map((e) => e.toString())
+              .toList(growable: false),
+    );
+  }
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'sharpness_score': sharpnessScore,
+        'post_sharpness_score': postSharpnessScore,
+        'brightness': brightness,
+        'blur_detected': blurDetected,
+        'glare_detected': glareDetected,
+        'low_dpi_detected': lowDpiDetected,
+        'auto_enhanced': autoEnhanced,
+        'needs_retake_warning': needsRetakeWarning,
+        'enhancements_applied': enhancementsApplied,
+      };
+}
+
+class ValidationCheckItem {
+  const ValidationCheckItem({
+    required this.id,
+    required this.label,
+    required this.passed,
+    required this.detail,
+  });
+
+  final String id;
+  final String label;
+  final bool passed;
+  final String detail;
+
+  factory ValidationCheckItem.fromJson(Map<String, dynamic> json) {
+    return ValidationCheckItem(
+      id: (json['id'] as String?) ?? 'check',
+      label: (json['label'] as String?) ?? 'Verified',
+      passed: json['passed'] != false,
+      detail: (json['detail'] as String?) ?? '',
+    );
+  }
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'id': id,
+        'label': label,
+        'passed': passed,
+        'detail': detail,
+      };
+}
+
+class DocumentValidationSummary {
+  const DocumentValidationSummary({
+    required this.checks,
+    required this.needsHumanReview,
+    required this.checksPassed,
+    required this.checksTotal,
+  });
+
+  final List<ValidationCheckItem> checks;
+  final bool needsHumanReview;
+  final int checksPassed;
+  final int checksTotal;
+
+  factory DocumentValidationSummary.fromJson(Map<String, dynamic> json) {
+    final items = ((json['checks'] as List<dynamic>?) ?? const <dynamic>[])
+        .map((e) => ValidationCheckItem.fromJson(e as Map<String, dynamic>))
+        .toList(growable: false);
+    return DocumentValidationSummary(
+      checks: items,
+      needsHumanReview: json['needs_human_review'] == true,
+      checksPassed: (json['checks_passed'] as num?)?.toInt() ?? items.length,
+      checksTotal: (json['checks_total'] as num?)?.toInt() ?? items.length,
+    );
+  }
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'checks': checks.map((c) => c.toJson()).toList(growable: false),
+        'needs_human_review': needsHumanReview,
+        'checks_passed': checksPassed,
+        'checks_total': checksTotal,
+      };
+}
+
 class DocumentAiResult {
   const DocumentAiResult({
     required this.filename,
@@ -52,6 +168,7 @@ class DocumentAiResult {
     required this.targetLanguageName,
     required this.domain,
     required this.documentType,
+    this.docCategory = 'DIGITAL_DOC',
     required this.ocrEngine,
     required this.redactedPii,
     required this.redactedCount,
@@ -70,6 +187,9 @@ class DocumentAiResult {
     required this.translatedTables,
     required this.translatedFields,
     required this.summaryForSpeech,
+    this.imageQuality,
+    this.validationReport,
+    this.sceneDetails = const <String, dynamic>{},
     this.audioWavBytes,
     this.sampleRateHz = 24000,
     this.isOfflineFallback = false,
@@ -83,6 +203,7 @@ class DocumentAiResult {
   final String targetLanguageName;
   final String domain;
   final String documentType;
+  final String docCategory;
   final String ocrEngine;
   final bool redactedPii;
   final int redactedCount;
@@ -101,12 +222,17 @@ class DocumentAiResult {
   final List<ExtractedDocTable> translatedTables;
   final Map<String, String> translatedFields;
   final String summaryForSpeech;
+  final ImageQualitySummary? imageQuality;
+  final DocumentValidationSummary? validationReport;
+  final Map<String, dynamic> sceneDetails;
   final Uint8List? audioWavBytes;
   final int sampleRateHz;
   final bool isOfflineFallback;
 
   factory DocumentAiResult.fromJson(Map<String, dynamic> json) {
     final audioB64 = json['audio_wav_b64'] as String?;
+    final rawQuality = json['image_quality'] as Map<String, dynamic>?;
+    final rawValidation = json['validation_report'] as Map<String, dynamic>?;
     return DocumentAiResult(
       filename: (json['filename'] as String?) ?? 'document',
       detectedFormat: (json['detected_format'] as String?) ?? 'text',
@@ -116,6 +242,7 @@ class DocumentAiResult {
       targetLanguageName: (json['target_language_name'] as String?) ?? 'Hindi',
       domain: (json['domain'] as String?) ?? 'general',
       documentType: (json['document_type'] as String?) ?? 'general_document',
+      docCategory: (json['doc_category'] as String?) ?? 'DIGITAL_DOC',
       ocrEngine: (json['ocr_engine'] as String?) ?? 'pymupdf+rapidocr',
       redactedPii: json['redacted_pii'] == true,
       redactedCount: (json['redacted_count'] as num?)?.toInt() ?? 0,
@@ -141,6 +268,14 @@ class DocumentAiResult {
           ((json['translated_fields'] as Map<String, dynamic>?) ?? const <String, dynamic>{})
               .map((k, v) => MapEntry(k, v.toString())),
       summaryForSpeech: (json['summary_for_speech'] as String?) ?? '',
+      imageQuality: (rawQuality != null && rawQuality.isNotEmpty)
+          ? ImageQualitySummary.fromJson(rawQuality)
+          : null,
+      validationReport: (rawValidation != null && rawValidation.isNotEmpty)
+          ? DocumentValidationSummary.fromJson(rawValidation)
+          : null,
+      sceneDetails:
+          ((json['scene_details'] as Map<String, dynamic>?) ?? const <String, dynamic>{}),
       audioWavBytes:
           (audioB64 != null && audioB64.isNotEmpty) ? base64Decode(audioB64) : null,
       sampleRateHz: (json['sample_rate_hz'] as num?)?.toInt() ?? 24000,
@@ -156,12 +291,16 @@ class DocumentAiResult {
         'target_language_name': targetLanguageName,
         'domain': domain,
         'document_type': documentType,
+        'doc_category': docCategory,
         'ocr_engine': ocrEngine,
         'redacted_pii': redactedPii,
         'redacted_count': redactedCount,
         'bytes_stored_on_disk': bytesStoredOnDisk,
         'dpdp_compliant': true,
         'processing_ms': processingMs,
+        if (imageQuality != null) 'image_quality': imageQuality!.toJson(),
+        if (validationReport != null) 'validation_report': validationReport!.toJson(),
+        if (sceneDetails.isNotEmpty) 'scene_details': sceneDetails,
         'raw_text': rawText,
         'markdown': markdown,
         'html': html,
@@ -255,6 +394,19 @@ Helpline Contact: +91-9810998877
 - Passengers with senior-citizen assistance should report to Enquiry Counter 1.
 - Battery-operated platform buggies depart every 10 minutes near North Footbridge.''',
   ),
+  SampleIndianDocument(
+    id: 'medicine_strip_photo',
+    title: 'Medicine Strip / Sign Photo',
+    subtitle: 'Blurry photo CLAHE restore + visual scene + Read Aloud',
+    filename: 'dolo650_blister_photo.txt',
+    domain: SpeechDomain.medical,
+    rawText: '''# Visual Picture Extraction — Blister Strip Photo
+Scene Summary: Blue/Silver aluminum blister strip photographed in warm indoor light (glare equalized).
+Brand & Strength: DOLO 650 (Paracetamol IP 650 mg)
+Batch No: DL-4082 · Expiry: 10/2027 · MRP: INR 33.76
+Warning: Taking more than daily dose may cause liver harm; consult doctor for persistent fever.
+- Take 1 tablet SOS when body temperature exceeds 100 F after food.''',
+  ),
 ];
 
 /// HTTP + offline local Document AI client mirroring `/v1/documents/*`.
@@ -312,6 +464,18 @@ class DocumentAiClient {
           'উত্তর রেলওয়ে বিজ্ঞপ্তি (কানপুর CNB): ১২০০৪ স্বর্ণ শতাব্দী ৫ নম্বর প্ল্যাটফর্ম থেকে ০৬:১০টায় এবং ১২৪৫১ শ্রম শক্তি ৪ নম্বর প্ল্যাটফর্ম থেকে ২৩:৫৫টায় ছাড়বে।',
       'mr':
           'उत्तर रेल्वे प्रवासी सूचना (कानपूर CNB): १२००४ स्वर्ण शताब्दी प्लॅटफॉर्म ५ वरून ०६:१० वाजता आणि १२४५१ श्रम शक्ती एक्सप्रेस प्लॅटफॉर्म ४ वरून २३:५५ वाजता सुटेल.',
+    },
+    'medicine_strip_photo': <String, String>{
+      'hi':
+          'तस्वीर विवरण (डोलो 650 टैबलेट स्ट्रिप): पैरासिटामोल IP 650 मिलीग्राम। समाप्ति तिथि 10/2027, अधिकतम खुदरा मूल्य 33.76 रुपये। बुखार 100 F से अधिक होने पर भोजन के बाद 1 गोली लें।',
+      'ta':
+          'புகைப்பட விவரம் (Dolo 650 மாத்திரை): பாராசிட்டமால் IP 650 mg. காலாவதி: 10/2027, MRP ₹33.76. 100 F காய்ச்சலுக்கு உணவுக்குப் பின் 1 மாத்திரை எடுத்துக் கொள்ளவும்.',
+      'te':
+          'ఫోటో వివరాలు (Dolo 650 మాత్ర): పారాసిటమాల్ IP 650 mg. గడువు 10/2027, MRP ₹33.76. జ్వరం ఉన్నప్పుడు భోజనం తర్వాత 1 మాత్ర వేసుకోండి.',
+      'bn':
+          'ছবির বিবরণ (ডোলো ৬৫০ ট্যাবলেট): প্যারাসিটামল IP ৬৫০ মিগ্রা। মেয়াদ ১০/২০২৭, দাম ৩৩.৭৬ টাকা। জ্বর হলে খাবারের পর ১টি ট্যাবলেট খান।',
+      'mr':
+          'फोटो तपशील (डोलो ६५० गोळी): पॅरासिटामॉल IP ६५० मिग्रॅ. कालबाह्यता १०/२०२७, किंमत ₹३३.७६. ताप असल्यास जेवणानंतर १ गोळी घ्या.',
     },
   };
 
@@ -493,7 +657,9 @@ class DocumentAiClient {
     String? sampleId,
   }) {
     final sw = Stopwatch()..start();
-    var workingText = rawText.replaceAll('\r\n', '\n').trim();
+    final unredactedRaw = rawText.replaceAll('\r\n', '\n').trim();
+    final localValidation = _buildLocalValidation(unredactedRaw);
+    var workingText = unredactedRaw;
     var redactedCount = 0;
     if (redactPii) {
       final redacted = redactIndianPii(workingText);
@@ -620,6 +786,37 @@ class DocumentAiClient {
         ? '${translatedSummary.substring(0, 600)}...'
         : translatedSummary;
 
+    final category = sampleId == 'medicine_strip_photo'
+        ? 'GENERAL_PICTURE'
+        : (domain == SpeechDomain.medical || workingText.toLowerCase().contains('opd')
+            ? 'MEDICAL_PRESCRIPTION'
+            : (workingText.toLowerCase().contains('gst') ? 'GST_INVOICE' : 'DIGITAL_DOC'));
+
+    final sampleQuality = sampleId == 'medicine_strip_photo'
+        ? const ImageQualitySummary(
+            sharpnessScore: 24.5,
+            postSharpnessScore: 71.2,
+            brightness: 168.0,
+            blurDetected: true,
+            glareDetected: true,
+            lowDpiDetected: false,
+            autoEnhanced: true,
+            needsRetakeWarning: false,
+            enhancementsApplied: <String>['upscale_300dpi', 'clahe_glare_fix', 'unsharp_mask'],
+          )
+        : null;
+
+    final sampleScene = sampleId == 'medicine_strip_photo'
+        ? <String, dynamic>{
+            'mode': 'general_picture',
+            'scene_summary':
+                'Aluminum medicine blister strip (Dolo 650 Paracetamol IP 650 mg, Expiry 10/2027, MRP ₹33.76)',
+            'labels_and_brands': <String>['DOLO 650', 'Paracetamol IP 650 mg', 'Batch DL-4082'],
+            'actionable_details':
+                '1 tablet SOS above 100 F after food · Expiry 10/2027 · Keep away from children',
+          }
+        : const <String, dynamic>{};
+
     sw.stop();
     return DocumentAiResult(
       filename: filename,
@@ -630,6 +827,7 @@ class DocumentAiClient {
       targetLanguageName: targetLanguage.name,
       domain: domain.apiValue,
       documentType: _inferDocType(workingText, domain),
+      docCategory: category,
       ocrEngine: 'local-layout-offline',
       redactedPii: redactPii,
       redactedCount: redactedCount,
@@ -648,7 +846,41 @@ class DocumentAiClient {
       translatedTables: tables,
       translatedFields: fields,
       summaryForSpeech: speechText,
+      imageQuality: sampleQuality,
+      validationReport: localValidation,
+      sceneDetails: sampleScene,
       isOfflineFallback: true,
+    );
+  }
+
+  static DocumentValidationSummary? _buildLocalValidation(String rawText) {
+    final checks = <ValidationCheckItem>[];
+    final panMatch = _panRe.firstMatch(rawText.toUpperCase());
+    if (panMatch != null) {
+      final p = panMatch.group(0)!;
+      checks.add(ValidationCheckItem(
+        id: 'pan_format',
+        label: 'PAN Format ✓',
+        passed: true,
+        detail: 'Masked ${p.substring(0, 2)}***${p.substring(8)}',
+      ));
+    }
+    final aadhaarMatch = _aadhaarRe.firstMatch(rawText);
+    if (aadhaarMatch != null) {
+      final d = aadhaarMatch.group(0)!.replaceAll(RegExp(r'[\s-]'), '');
+      checks.add(ValidationCheckItem(
+        id: 'verhoeff_id',
+        label: '12-Digit ID Masked ✓',
+        passed: true,
+        detail: 'XXXX XXXX ${d.substring(d.length - 4)}',
+      ));
+    }
+    if (checks.isEmpty) return null;
+    return DocumentValidationSummary(
+      checks: checks,
+      needsHumanReview: false,
+      checksPassed: checks.length,
+      checksTotal: checks.length,
     );
   }
 

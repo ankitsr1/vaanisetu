@@ -1,9 +1,9 @@
 import 'dart:typed_data';
 
-import 'doc_file_bridge_stub.dart' if (dart.library.js_interop) 'doc_file_bridge_web.dart'
-    as impl;
+import 'doc_file_bridge_native.dart'
+    if (dart.library.js_interop) 'doc_file_bridge_web.dart' as impl;
 
-/// In-memory document selected by the user via Web picker, mobile camera, or file dialog.
+/// In-memory document selected by the user via Web picker, mobile camera, or native file dialog.
 class PickedDocumentFile {
   const PickedDocumentFile({
     required this.filename,
@@ -16,7 +16,7 @@ class PickedDocumentFile {
   final String mimeType;
 }
 
-/// Platform-safe file pick & export bridge (pure `package:web` on Web PWA, safe stub on VM/native).
+/// Cross-platform document upload, mobile camera scan & export bridge.
 abstract class DocFileBridge {
   bool get isFilePickerSupported;
   bool get isCameraCaptureSupported;

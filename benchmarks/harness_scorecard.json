@@ -1,32 +1,32 @@
 {
   "mode": "local",
-  "generated_at": "2026-12-03T12:21:59.965336+00:00",
+  "generated_at": "2026-12-03T14:03:49.170112+00:00",
   "overall_passed": true,
-  "total_duration_ms": 25622.98,
+  "total_duration_ms": 61015.83,
   "gates": [
     {
       "gate_id": "gate_1",
       "name": "Static Analysis, Pytest Zero-Warning & Source Footprint",
       "passed": true,
-      "duration_ms": 21203.65,
-      "summary": "ruff=OK, pytest=120 passed (0 warnings), tracked=6.704 MB (241 files)",
+      "duration_ms": 51956.27,
+      "summary": "ruff=OK, pytest=125 passed (0 warnings), tracked=6.763 MB (240 files)",
       "details": {
         "ruff_ok": true,
         "ruff_output": "All checks passed!",
         "pytest_skipped": false,
         "pytest_ok": true,
-        "passed_count": 120,
+        "passed_count": 125,
         "warnings_count": 0,
-        "pytest_tail": "120 passed in 19.13s",
-        "tracked_files": 241,
-        "tracked_mb": 6.704
+        "pytest_tail": "125 passed in 48.08s",
+        "tracked_files": 240,
+        "tracked_mb": 6.763
       }
     },
     {
       "gate_id": "gate_2",
       "name": "Deterministic S2S E2E Streaming & Script Integrity",
       "passed": true,
-      "duration_ms": 132.18,
+      "duration_ms": 195.57,
       "summary": "4/4 S2S routes passed",
       "details": {
         "routes": [
@@ -38,7 +38,7 @@
             "mt_text": "வணக்கம், தயவுசெய்து OPD-இல் உதவுங்கள்.",
             "script_ok": true,
             "pcm_bytes": 16800,
-            "latency_ms": 32.54,
+            "latency_ms": 46.39,
             "error": "",
             "ok": true
           },
@@ -50,7 +50,7 @@
             "mt_text": "नमस्ते, कृपया OPD में मदद करें।",
             "script_ok": true,
             "pcm_bytes": 16800,
-            "latency_ms": 14.1,
+            "latency_ms": 22.58,
             "error": "",
             "ok": true
           },
@@ -62,7 +62,7 @@
             "mt_text": "नमस्ते, कृपया OPD में मदद करें।",
             "script_ok": true,
             "pcm_bytes": 16800,
-            "latency_ms": 15.74,
+            "latency_ms": 21.79,
             "error": "",
             "ok": true
           },
@@ -74,7 +74,7 @@
             "mt_text": "नमस्ते, कृपया OPD में मदद करें।",
             "script_ok": true,
             "pcm_bytes": 16800,
-            "latency_ms": 16.52,
+            "latency_ms": 24.04,
             "error": "",
             "ok": true
           }
@@ -86,7 +86,7 @@
       "gate_id": "gate_3",
       "name": "IP License Cleanliness, 17-Pack Parity & Demo WAV Integrity",
       "passed": true,
-      "duration_ms": 1.92,
+      "duration_ms": 2.84,
       "summary": "parity=True, packs=17, nc_blocked=True, wavs=True",
       "details": {
         "manifest_parity": true,
@@ -122,7 +122,7 @@
       "gate_id": "gate_4",
       "name": "Cybersecurity Hygiene, Manifest Hardening & Origin Guards",
       "passed": true,
-      "duration_ms": 1096.45,
+      "duration_ms": 1875.88,
       "summary": "secrets=0, android_cleartext_false=True, web_headers=True, evil_origin_403=True",
       "details": {
         "secret_hits": [],
@@ -135,7 +135,7 @@
       "gate_id": "gate_5",
       "name": "Dead-Link Audit & Anti-404 UI CTA Policy",
       "passed": true,
-      "duration_ms": 3063.31,
+      "duration_ms": 4159.03,
       "summary": "hf_sandbox_hidden=True, apk_cta=True, probed_urls=8, links_ok=True",
       "details": {
         "hf_sandbox_gated_off": true,
@@ -170,7 +170,7 @@
       "gate_id": "gate_6",
       "name": "Scorecard & Audit Artifact Emission",
       "passed": true,
-      "duration_ms": 0.93,
+      "duration_ms": 1.37,
       "summary": "Wrote harness_scorecard.json and HARNESS_SCORECARD.md",
       "details": {
         "json_path": "D:\\Projects\\Speechtospeech\\benchmarks\\harness_scorecard.json",
@@ -181,7 +181,7 @@
       "gate_id": "gate_7",
       "name": "Document AI OCR, Tables, PII Masking & Read-Aloud",
       "passed": true,
-      "duration_ms": 124.33,
+      "duration_ms": 153.93,
       "summary": "pdf=200, tables=True, pii=True, xss_esc=True, spoof=415, speak_hz=24000",
       "details": {
         "pdf_status": 200,
@@ -194,6 +194,20 @@
         "speak_sample_rate_hz": 24000,
         "speak_frames": 8400,
         "live_capabilities_ok": null
+      }
+    },
+    {
+      "gate_id": "gate_8",
+      "name": "Blur Enhancer, Indian Checksums, Office Stage-0 & Scene Mode",
+      "passed": true,
+      "duration_ms": 2630.17,
+      "summary": "blur=True, checksums=True, math=True, html=True, scene=True",
+      "details": {
+        "blur_ok": true,
+        "checksums_ok": true,
+        "math_ok": true,
+        "office_html_ok": true,
+        "scene_ok": true
       }
     }
   ]

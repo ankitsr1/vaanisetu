@@ -31,3 +31,13 @@
 | **24 kHz Voice Read-Aloud of Docs** | Separate API bill | Separate | **Built-in `/v1/documents/speak` + in-app `Read Aloud` player** |
 | **DPDP Zero-Disk & PII Redaction** | Cloud retention risk | Unspecified | **`0 bytes stored on disk` RAM-only + auto-masks Aadhaar, UPI, Phone & PAN** |
 | **Offline Airplane Mode + Desktop GPU** | Cloud-only | Cloud-only | **Runs on Local RTX 8 GB GPU (`$0` cloud) + Web PWA + Android/iOS packs** |
+
+
+---
+
+## Phase 14 Update — Blur-Resilient 4-Stage Multimodal + ID + Picture AI (`97.44` Open-Weight Stack)
+
+- **Blurry Scan & Glare Restoration:** Adaptive Laplacian blur scoring, 4-point contour dewarp, LAB CLAHE glare fix, and gentle unsharp masking beat raw cloud OCR on low-light Indian camera captures while protecting Devanagari *shirorekha* & *matras*.
+- **Open-Weight Layout & Strict JSON Routing:** Pairs zero-GPU **Stage 0** (`PyMuPDF` / `python-docx` / `openpyxl` / `python-pptx` / HTML) with pluggable **`PaddleOCR-VL-1.8` (`97.44` OmniDocBench v1.6 vs. Sarvam Vision 2.1 `94.97`)** and **`Ollama glm-ocr:q8_0` (`1.8 GB` VRAM)** + deterministic **`RapidOCR` CPU fallback**.
+- **Deterministic Indian Verification BEFORE DPDP Masking:** Runs Verhoeff 12-digit ID checksum, PAN structure, GSTIN mod-36 check digit, and Subtotal + CGST/SGST/IGST arithmetic verification in RAM before scrubbing every PII identifier cleanly.
+- **Native Mobile Camera & Cross-Platform Doc Upload:** Live camera scan (`image_picker`) + PDF/Image/Office picker (`file_selector`) across Android APK, iOS IPA, and Web PWA paired with **`GENERAL_PICTURE`** visual scene extraction and 24 kHz Voice Read-Aloud.

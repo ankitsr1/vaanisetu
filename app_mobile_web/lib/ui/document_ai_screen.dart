@@ -437,14 +437,14 @@ class _DocumentAiScreenState extends State<DocumentAiScreen> {
                                 onPressed:
                                     _isProcessing ? null : () => _pickAndProcess(captureCamera: false),
                                 icon: const Icon(Icons.upload_file_rounded, size: 18),
-                                label: const Text('Upload PDF / Image Scan'),
+                                label: const Text('Upload PDF / Photo / Office'),
                               ),
                               FilledButton.tonalIcon(
                                 key: const Key('doc_camera_btn'),
                                 onPressed:
                                     _isProcessing ? null : () => _pickAndProcess(captureCamera: true),
                                 icon: const Icon(Icons.document_scanner_rounded, size: 18),
-                                label: const Text('Camera Snap'),
+                                label: const Text('Scan with Camera'),
                               ),
                               OutlinedButton.icon(
                                 key: const Key('doc_paste_toggle_btn'),
@@ -564,6 +564,8 @@ class _DocumentAiScreenState extends State<DocumentAiScreen> {
     final scheme = Theme.of(context).colorScheme;
     final activeTables = res.translatedTables.isNotEmpty ? res.translatedTables : res.tables;
     final activeFields = res.translatedFields.isNotEmpty ? res.translatedFields : res.fields;
+    final quality = res.imageQuality;
+    final validation = res.validationReport;
 
     return Card(
       key: const Key('doc_ai_result_card'),
@@ -573,17 +575,35 @@ class _DocumentAiScreenState extends State<DocumentAiScreen> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: <Widget>[
             Wrap(
+              key: const Key('doc_quality_and_checks_strip'),
               spacing: 8,
               runSpacing: 8,
               crossAxisAlignment: WrapCrossAlignment.center,
               children: <Widget>[
                 Chip(
-                  avatar: const Icon(Icons.article_outlined, size: 15),
-                  label: Text('${res.documentType} · ${res.pageCount} pg'),
+                  key: const Key('doc_category_chip'),
+                  avatar: const Icon(Icons.category_outlined, size: 15),
+                  label: Text('${res.docCategory} · ${res.pageCount} pg'),
                 ),
                 Chip(
                   label: Text(res.ocrEngine),
                 ),
+                if (quality != null)
+                  Chip(
+                    key: const Key('doc_quality_badge'),
+                    avatar: Icon(
+                      quality.needsRetakeWarning
+                          ? Icons.warning_amber_rounded
+                          : Icons.auto_fix_high_rounded,
+                      size: 15,
+                      color: quality.needsRetakeWarning ? scheme.error : scheme.tertiary,
+                    ),
+                    label: Text(
+                      quality.autoEnhanced
+                          ? 'Clarity ${quality.postSharpnessScore.toInt()}/100 · Enhanced ✓'
+                          : 'Clarity ${quality.postSharpnessScore.toInt()}/100 ✓',
+                    ),
+                  ),
                 if (res.redactedCount > 0)
                   Chip(
                     key: const Key('doc_redacted_badge'),
@@ -595,6 +615,81 @@ class _DocumentAiScreenState extends State<DocumentAiScreen> {
                 ),
               ],
             ),
+            if (quality?.needsRetakeWarning == true) ...<Widget>[
+              const SizedBox(height: 10),
+              Container(
+                key: const Key('doc_retake_warning_banner'),
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                decoration: BoxDecoration(
+                  color: scheme.errorContainer.withValues(alpha: 0.45),
+                  borderRadius: BorderRadius.circular(10),
+                ),
+                child: const Text(
+                  'Low scan sharpness detected — VaaniSetu enhanced glare/contrast automatically, though a steadier close-up photo is recommended for critical ID numbers.',
+                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                ),
+              ),
+            ],
+            if (validation != null && validation.checks.isNotEmpty) ...<Widget>[
+              const SizedBox(height: 10),
+              Wrap(
+                key: const Key('doc_validation_checks_wrap'),
+                spacing: 8,
+                runSpacing: 8,
+                children: validation.checks.map((chk) {
+                  return Tooltip(
+                    message: chk.detail,
+                    child: Chip(
+                      key: Key('doc_check_${chk.id}'),
+                      avatar: Icon(
+                        chk.passed ? Icons.verified_outlined : Icons.info_outline_rounded,
+                        size: 15,
+                        color: chk.passed ? scheme.tertiary : scheme.error,
+                      ),
+                      label: Text(chk.label),
+                    ),
+                  );
+                }).toList(growable: false),
+              ),
+            ],
+            if (res.sceneDetails.isNotEmpty) ...<Widget>[
+              const SizedBox(height: 10),
+              Container(
+                key: const Key('doc_scene_details_card'),
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: scheme.primaryContainer.withValues(alpha: 0.28),
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: scheme.primary.withValues(alpha: 0.25)),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Text(
+                      'Picture & Visual Scene Analysis',
+                      style: TextStyle(
+                        fontWeight: FontWeight.w700,
+                        fontSize: 13,
+                        color: scheme.primary,
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    if ((res.sceneDetails['scene_summary'] as String? ?? '').isNotEmpty)
+                      Text(
+                        res.sceneDetails['scene_summary'].toString(),
+                        style: const TextStyle(fontSize: 13),
+                      ),
+                    if ((res.sceneDetails['actionable_details'] as String? ?? '').isNotEmpty) ...<Widget>[
+                      const SizedBox(height: 4),
+                      Text(
+                        'Key takeaway: ${res.sceneDetails['actionable_details']}',
+                        style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            ],
             const SizedBox(height: 12),
             Container(
               key: const Key('doc_read_aloud_bar'),
@@ -604,24 +699,23 @@ class _DocumentAiScreenState extends State<DocumentAiScreen> {
                 borderRadius: BorderRadius.circular(12),
                 border: Border.all(color: scheme.secondary.withValues(alpha: 0.35)),
               ),
-              child: Wrap(
-                spacing: 12,
-                runSpacing: 8,
-                alignment: WrapAlignment.spaceBetween,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: <Widget>[
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
+              child: LayoutBuilder(
+                builder: (context, constraints) {
+                  final compact = constraints.maxWidth < 520;
+                  final labelRow = Row(
+                    mainAxisSize: compact ? MainAxisSize.max : MainAxisSize.min,
                     children: <Widget>[
                       Icon(Icons.record_voice_over_rounded, color: scheme.secondary),
                       const SizedBox(width: 8),
-                      Text(
-                        'Listen in ${lang.nativeName} (24 kHz Voice Read-Aloud)',
-                        style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5),
+                      Flexible(
+                        child: Text(
+                          'Listen in ${lang.nativeName} (24 kHz Voice Read-Aloud)',
+                          style: const TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5),
+                        ),
                       ),
                     ],
-                  ),
-                  FilledButton.icon(
+                  );
+                  final speakBtn = FilledButton.icon(
                     key: const Key('doc_read_aloud_btn'),
                     onPressed: _isSynthesizingSpeech ? null : _onReadAloudPressed,
                     icon: Icon(
@@ -633,8 +727,26 @@ class _DocumentAiScreenState extends State<DocumentAiScreen> {
                           ? 'Preparing Voice...'
                           : (_isSpeaking ? 'Stop Reading' : 'Read Aloud (${lang.nativeName})'),
                     ),
-                  ),
-                ],
+                  );
+                  if (compact) {
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: <Widget>[
+                        labelRow,
+                        const SizedBox(height: 10),
+                        speakBtn,
+                      ],
+                    );
+                  }
+                  return Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: <Widget>[
+                      Flexible(child: labelRow),
+                      const SizedBox(width: 12),
+                      speakBtn,
+                    ],
+                  );
+                },
               ),
             ),
             const SizedBox(height: 14),

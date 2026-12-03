@@ -23,6 +23,8 @@ dependencies:
   shared_preferences: ^2.3.2
   connectivity_plus: ^6.0.5
   battery_plus: ^6.1.0
+  image_picker: ^1.2.0
+  file_selector: ^1.0.3
   # Tier 2 offline ASR / Silero VAD FFI binding (Android / iOS)
   sherpa_onnx: ^1.10.28
 

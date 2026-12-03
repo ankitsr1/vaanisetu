@@ -21,7 +21,7 @@ class _WebDocFileBridge implements DocFileBridge {
     input.type = 'file';
     input.accept = captureCamera
         ? 'image/*'
-        : '.pdf,.png,.jpg,.jpeg,.webp,.bmp,.txt,.md,application/pdf,image/*';
+        : '.pdf,.png,.jpg,.jpeg,.webp,.bmp,.docx,.xlsx,.pptx,.html,.htm,.txt,.md,application/pdf,image/*';
     if (captureCamera) {
       input.setAttribute('capture', 'environment');
     }

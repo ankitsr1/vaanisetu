@@ -1,4 +1,4 @@
-"""VaaniSetu 7-Gate Autonomous Evaluation, Security & Release Readiness Harness.
+"""VaaniSetu 8-Gate Autonomous Evaluation, Security & Release Readiness Harness.
 
 Gates:
   1. Static analysis (`ruff`), zero-warning `pytest`, and repo footprint (< 20 MB tracked source).
@@ -8,6 +8,7 @@ Gates:
   5. Dead-link & outbound URL policy audit (anti-404 gate on shipped Flutter/Web CTAs & links).
   6. Scorecard artifact emission (`benchmarks/harness_scorecard.json` + `HARNESS_SCORECARD.md`).
   7. Document AI E2E audit (PDF/table/KV, DPDP PII masking, XSS escape, 415 block, 24 kHz TTS).
+  8. Blur restoration, Indian checksums (Verhoeff/PAN/GSTIN/tax math), Office & Scene router.
 """
 
 from __future__ import annotations
@@ -616,7 +617,12 @@ class VaaniSetuEvalHarness:
             summary=f"Wrote {json_path.name} and {md_path.name}",
             details={"json_path": str(json_path), "md_path": str(md_path)},
         )
-        final_gates = [*gates, gate_6, self.gate_7_document_ai()]
+        final_gates = [
+            *gates,
+            gate_6,
+            self.gate_7_document_ai(),
+            self.gate_8_blur_id_scene(),
+        ]
         final_report = HarnessReport(
             mode=self.mode,
             generated_at=pre_report.generated_at,
@@ -767,10 +773,96 @@ class VaaniSetuEvalHarness:
             },
         )
 
+    def gate_8_blur_id_scene(self) -> GateResult:
+        """Gate 8: Blur enhancement, Indian ID/tax checksums, Office Stage-0 & VLM fallback."""
+        t0 = time.perf_counter()
+        from PIL import Image, ImageDraw, ImageFilter  # noqa: PLC0415
+
+        from backend.pipeline.document_ai import DocumentAIProcessor  # noqa: PLC0415
+        from backend.pipeline.image_enhancer import enhance_document_image  # noqa: PLC0415
+        from backend.pipeline.indian_validators import (  # noqa: PLC0415
+            compute_gstin_check_char,
+            compute_verhoeff_check_digit,
+            is_valid_gstin,
+            is_valid_pan,
+            is_valid_verhoeff_id,
+            run_indian_validation_suite,
+        )
+
+        # 1. Synthetic blurred document check
+        img = Image.new("RGB", (600, 200), color=(250, 250, 250))
+        draw = ImageDraw.Draw(img)
+        draw.text((30, 60), "GSTIN 27AABCP1234C1Z0 Total 11800", fill=(20, 20, 20))
+        blurred = img.filter(ImageFilter.GaussianBlur(radius=3.5))
+        enhanced, q_rep = enhance_document_image(blurred)
+        blur_ok = (
+            q_rep.blur_detected
+            and q_rep.auto_enhanced
+            and max(enhanced.size) >= 1200
+            and enhanced.width > blurred.width
+        )
+
+        # 2. Checksums (Verhoeff, PAN, GSTIN, Tax Math)
+        id_11 = "23456789012"
+        verhoeff_id = f"{id_11}{compute_verhoeff_check_digit(id_11)}"
+        gst14 = "27AABCP1234C1Z"
+        gstin = f"{gst14}{compute_gstin_check_char(gst14)}"
+        checksums_ok = (
+            is_valid_verhoeff_id(verhoeff_id)
+            and not is_valid_verhoeff_id(verhoeff_id[:-1] + "9")
+            and is_valid_pan("ABCPH1234F")
+            and is_valid_gstin(gstin)
+        )
+        suite = run_indian_validation_suite(
+            f"PAN: ABCPH1234F\nGSTIN: {gstin}\nAadhaar: {verhoeff_id}\n"
+            "Subtotal: INR 1000\nCGST: 90\nSGST: 90\nGrand Total: INR 1180\n",
+            {},
+            [],
+        )
+        math_ok = suite["checks_passed"] == 4 and not suite["needs_human_review"]
+
+        # 3. Office Stage-0 HTML sanitization & Picture scene fallback
+        proc = DocumentAIProcessor()
+        html_res = proc.process_document(
+            data=b"<html><script>bad()</script><body><h1>Bill</h1><p>Tax 50</p></body></html>",
+            filename="bill.html",
+            translate=False,
+        )
+        office_html_ok = "bad()" not in html_res.raw_text and "Tax 50" in html_res.markdown
+
+        buf = io.BytesIO()
+        blurred.save(buf, format="PNG")
+        pic_res = proc.process_document(
+            data=buf.getvalue(),
+            filename="photo.png",
+            domain="picture",
+            translate=False,
+        )
+        scene_ok = pic_res.doc_category == "GENERAL_PICTURE" and bool(pic_res.scene_details)
+
+        passed = blur_ok and checksums_ok and math_ok and office_html_ok and scene_ok
+        return GateResult(
+            gate_id="gate_8",
+            name="Blur Enhancer, Indian Checksums, Office Stage-0 & Scene Mode",
+            passed=passed,
+            duration_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+            summary=(
+                f"blur={blur_ok}, checksums={checksums_ok}, math={math_ok}, "
+                f"html={office_html_ok}, scene={scene_ok}"
+            ),
+            details={
+                "blur_ok": blur_ok,
+                "checksums_ok": checksums_ok,
+                "math_ok": math_ok,
+                "office_html_ok": office_html_ok,
+                "scene_ok": scene_ok,
+            },
+        )
+
 
 def build_cli_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Run VaaniSetu Google-grade 7-gate evaluation & security harness."
+        description="Run VaaniSetu Google-grade 8-gate evaluation & security harness."
     )
     parser.add_argument("--mode", choices=["local", "live"], default="local")
     parser.add_argument("--backend-url", default="")

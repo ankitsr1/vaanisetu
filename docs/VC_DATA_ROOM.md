@@ -91,3 +91,12 @@ On **December 2–3, 2026**, Google shipped **Gemini 4 Live & Gemini 4 Live Tran
   - S2S UX enhancements: `DemoCard` strict bounds containment, 4-stage live pipeline tracker, Same-Language Smart Guard quick swap, tappable `Domain` selector, and collapsible `Auto-LID` guide strip.
 - **7-Gate Autonomous Evaluation Harness (`harness/vaanisetu_eval_harness.py`):**
   - Upgraded from 6 to **7 automated release gates** adding **Gate 7 (Document AI E2E, PII Redaction, XSS Escape, 415 Spoof Rejection & 24 kHz Read-Aloud Verification)**.
+
+
+---
+
+## Phase 14 Additions — 8-Gate Harness, Native Mobile Scanner & Cross-Project Audit
+
+- **Cross-Project Runtime & Ollama Audit ([audit_ocr_packages.py](file:///d:/Projects/Speechtospeech/scripts/audit_ocr_packages.py)):** Verified installed Python 3.12 packages across `D:\Projects\*` (`pymupdf 1.28.0`, `opencv-python 5.1.0.95`, `rapidocr-onnxruntime 1.4.4`, `python-docx 1.1.2`, `openpyxl 3.1.5`, `python-pptx 1.0.2`, `sentence-transformers 5.5.1`, `torch 2.5.1+cu121`, `ctranslate2 4.8.2`, `httpx 0.28.1`) with zero DLL clashes alongside local Ollama (`0.30.8`).
+- **8-Gate Autonomous Evaluation Harness:** Added **Gate 8 (`gate_8_blur_id_scene`)** testing synthetic blurred scan enhancement, Verhoeff/PAN/GSTIN/tax-math verification, Office Stage-0 routing, and VLM picture extraction fallback.
+- **Mobile Offline & SwiftPM Hardening:** Upgraded `.github/workflows/build_mobile.yml` with branch concurrency cancellation protection, `setup-java@v5`, `NSCameraUsageDescription` / `NSPhotoLibraryUsageDescription` (iOS), optional `CAMERA` permission (Android), and SwiftPM-native `image_picker` + `file_selector`.

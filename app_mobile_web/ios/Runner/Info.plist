@@ -28,6 +28,10 @@
 	<true/>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>VaaniSetu captures live speech to translate into your selected Indian language.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>VaaniSetu uses the camera to scan prescriptions, ID proofs, bills, and signs for offline/cloud translation and read-aloud.</string>
+	<key>NSPhotoLibraryUsageDescription</key>
+	<string>VaaniSetu accesses your photo library to extract, translate, and read aloud documents, bills, and pictures.</string>
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>audio</string>

@@ -17,6 +17,8 @@ import 'package:vaanisetu/edge/edge_engine.dart';
 import 'package:vaanisetu/edge/hardware_router.dart';
 import 'package:vaanisetu/main.dart';
 import 'package:vaanisetu/models/s2s_models.dart';
+import 'package:vaanisetu/network/doc_file_bridge.dart';
+import 'package:vaanisetu/network/doc_file_bridge_native.dart';
 import 'package:vaanisetu/network/document_ai_client.dart';
 import 'package:vaanisetu/network/s2s_ws_client.dart';
 import 'package:vaanisetu/storage/app_settings.dart';
@@ -1777,12 +1779,14 @@ void main() {
     expect(find.byKey(const Key('doc_ai_result_card')), findsOneWidget);
     expect(find.byKey(const Key('doc_redacted_badge')), findsOneWidget);
 
+    await tester.ensureVisible(find.byKey(const Key('doc_tab_markdown')));
     await tester.tap(find.byKey(const Key('doc_tab_markdown')));
     await tester.pumpAndSettle();
     expect(find.textContaining('[REDACTED_PHONE]'), findsWidgets);
     expect(find.textContaining('[REDACTED_AADHAAR]'), findsWidgets);
     expect(find.textContaining('9810012345'), findsNothing);
 
+    await tester.ensureVisible(find.byKey(const Key('doc_tab_tables')));
     await tester.tap(find.byKey(const Key('doc_tab_tables')));
     await tester.pumpAndSettle();
     expect(find.textContaining('Tab Paracetamol 650mg'), findsWidgets);
@@ -2019,5 +2023,342 @@ void main() {
     );
     expect(probe.reachable, isTrue);
     expect(probe.brand, 'VaaniSetu');
+  });
+
+  testWidgets(
+      '53. Medicine Strip / Sign Photo 4th sample shows blur quality, visual scene details & Read Aloud',
+      (tester) async {
+    tester.view.physicalSize = const Size(1280, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final spyAudio = _SpyWebAudioBridge();
+    final store = AppSettingsStore(useSharedPreferences: false);
+    final target = resolver.resolve('Madurai');
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.lightTheme(),
+        home: DocumentAiScreen(
+          targetMatch: target,
+          settingsStore: store,
+          offlinePrivacyOnly: false,
+          onOpenHometownPicker: () {},
+          audioBridge: spyAudio,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('doc_sample_card_medicine_strip_photo')));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('doc_category_chip')), findsOneWidget);
+    expect(find.textContaining('GENERAL_PICTURE'), findsOneWidget);
+    expect(find.byKey(const Key('doc_quality_badge')), findsOneWidget);
+    expect(find.textContaining('Enhanced ✓'), findsOneWidget);
+    expect(find.byKey(const Key('doc_scene_details_card')), findsOneWidget);
+    expect(find.textContaining('Dolo 650'), findsWidgets);
+
+    await tester.ensureVisible(find.byKey(const Key('doc_read_aloud_btn')));
+    await tester.tap(find.byKey(const Key('doc_read_aloud_btn')));
+    await tester.pumpAndSettle();
+    expect(spyAudio.playCalls, greaterThanOrEqualTo(1));
+  });
+
+  testWidgets(
+      '54. DocumentAiScreen renders backend checksums, retake warning & 0 overflow at 360x800 and 1440x900',
+      (tester) async {
+    final mockClient = MockClient((request) async {
+      if (request.url.path == '/v1/documents/process') {
+        return http.Response.bytes(
+          utf8.encode(
+            jsonEncode(<String, dynamic>{
+              'filename': 'blurry_id.png',
+              'detected_format': 'png',
+              'page_count': 1,
+              'source_flores': 'eng_Latn',
+              'target_lang': 'hi',
+              'target_language_name': 'Hindi',
+              'domain': 'banking',
+              'document_type': 'id_form',
+              'doc_category': 'ID_PAN',
+              'ocr_engine': 'glm_ocr_http',
+              'redacted_pii': true,
+              'redacted_count': 2,
+              'bytes_stored_on_disk': 0,
+              'processing_ms': 42.0,
+              'image_quality': <String, dynamic>{
+                'sharpness_score': 6.0,
+                'post_sharpness_score': 12.0,
+                'brightness': 110.0,
+                'blur_detected': true,
+                'glare_detected': false,
+                'low_dpi_detected': true,
+                'auto_enhanced': true,
+                'needs_retake_warning': true,
+                'enhancements_applied': <String>['upscale_300dpi', 'unsharp_mask'],
+              },
+              'validation_report': <String, dynamic>{
+                'needs_human_review': false,
+                'checks_passed': 2,
+                'checks_total': 2,
+                'checks': <dynamic>[
+                  <String, dynamic>{
+                    'id': 'pan_format',
+                    'label': 'PAN Format ✓',
+                    'passed': true,
+                    'detail': 'Masked AB***4F',
+                  },
+                  <String, dynamic>{
+                    'id': 'gstin_checksum',
+                    'label': 'GSTIN ✓',
+                    'passed': true,
+                    'detail': 'State 27',
+                  },
+                ],
+              },
+              'raw_text': 'PAN [REDACTED_PAN]',
+              'markdown': 'PAN [REDACTED_PAN]',
+              'html': '<article><p>PAN [REDACTED_PAN]</p></article>',
+              'csv': '',
+              'tables': <dynamic>[],
+              'fields': <String, dynamic>{'Card': 'PAN'},
+              'translated_text': 'पैन कार्ड सत्यापित',
+              'translated_markdown': 'पैन कार्ड सत्यापित',
+              'translated_html': '<article><p>पैन कार्ड सत्यापित</p></article>',
+              'translated_csv': '',
+              'translated_tables': <dynamic>[],
+              'translated_fields': <String, dynamic>{'Card': 'PAN'},
+              'summary_for_speech': 'पैन कार्ड सत्यापित',
+            }),
+          ),
+          200,
+          headers: <String, String>{'content-type': 'application/json; charset=utf-8'},
+        );
+      }
+      return http.Response('Not Found', 404);
+    });
+
+    final store = AppSettingsStore(
+      initialSettings: const AppSettings(
+        backendWsUrl: 'https://api.vaanisetu.quantummindnetwork.com',
+      ),
+      useSharedPreferences: false,
+    );
+    final hiTarget = resolver.resolve('Kanpur');
+
+    for (final size in const <Size>[Size(360, 800), Size(1440, 900)]) {
+      tester.view.physicalSize = size;
+      tester.view.devicePixelRatio = 1.0;
+
+      final bridge = NativeDocFileBridge(
+        fileOpenOverride: () async => PickedDocumentFile(
+          filename: 'blurry_id.png',
+          bytes: Uint8List.fromList(<int>[137, 80, 78, 71]),
+          mimeType: 'image/png',
+        ),
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.lightTheme(),
+          home: DocumentAiScreen(
+            targetMatch: hiTarget,
+            settingsStore: store,
+            offlinePrivacyOnly: false,
+            onOpenHometownPicker: () {},
+            docClient: DocumentAiClient(httpClient: mockClient),
+            fileBridge: bridge,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(find.byKey(const Key('doc_upload_btn')));
+      await tester.tap(find.byKey(const Key('doc_upload_btn')));
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('doc_retake_warning_banner')), findsOneWidget);
+      expect(find.byKey(const Key('doc_validation_checks_wrap')), findsOneWidget);
+      expect(find.byKey(const Key('doc_check_pan_format')), findsOneWidget);
+      expect(find.byKey(const Key('doc_check_gstin_checksum')), findsOneWidget);
+      expect(tester.takeException(), isNull, reason: 'Docs overflow at $size');
+    }
+    addTearDown(tester.view.reset);
+  });
+
+  test('55. NativeDocFileBridge dispatches camera scan & document file picker cleanly', () async {
+    var cameraCalls = 0;
+    var fileCalls = 0;
+    final bridge = NativeDocFileBridge(
+      cameraPickOverride: () async {
+        cameraCalls += 1;
+        return PickedDocumentFile(
+          filename: 'camera_scan.jpg',
+          bytes: Uint8List.fromList(<int>[0xFF, 0xD8, 0xFF, 0xE0]),
+          mimeType: 'image/jpeg',
+        );
+      },
+      fileOpenOverride: () async {
+        fileCalls += 1;
+        return PickedDocumentFile(
+          filename: 'invoice.pdf',
+          bytes: Uint8List.fromList(utf8.encode('%PDF-1.4 mock')),
+          mimeType: 'application/pdf',
+        );
+      },
+    );
+
+    expect(bridge.isFilePickerSupported, isTrue);
+    expect(bridge.isCameraCaptureSupported, isTrue);
+
+    final camDoc = await bridge.pickFile(captureCamera: true);
+    expect(camDoc?.filename, 'camera_scan.jpg');
+    expect(cameraCalls, 1);
+
+    final pdfDoc = await bridge.pickFile(captureCamera: false);
+    expect(pdfDoc?.filename, 'invoice.pdf');
+    expect(fileCalls, 1);
+  });
+
+  testWidgets(
+      '56. DocumentAiScreen Scan with Camera button uploads mobile capture to backend seamlessly',
+      (tester) async {
+    tester.view.physicalSize = const Size(1024, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final mockClient = MockClient((request) async {
+      return http.Response.bytes(
+        utf8.encode(
+          jsonEncode(<String, dynamic>{
+            'filename': 'cam.jpg',
+            'detected_format': 'jpeg',
+            'page_count': 1,
+            'source_flores': 'eng_Latn',
+            'target_lang': 'ta',
+            'target_language_name': 'Tamil',
+            'domain': 'general',
+            'document_type': 'general',
+            'doc_category': 'GENERAL_PICTURE',
+            'ocr_engine': 'rapidocr_onnx',
+            'redacted_pii': true,
+            'redacted_count': 0,
+            'bytes_stored_on_disk': 0,
+            'processing_ms': 35.0,
+            'scene_details': <String, dynamic>{
+              'scene_summary': 'Street sign pointing to Station Gate 2',
+              'actionable_details': 'Platform 2 ahead 50m',
+            },
+            'raw_text': 'Station Gate 2',
+            'markdown': 'Station Gate 2',
+            'html': '<article><p>Station Gate 2</p></article>',
+            'csv': '',
+            'tables': <dynamic>[],
+            'fields': <String, dynamic>{},
+            'translated_text': 'ரயில் நிலையம் கேட் 2',
+            'translated_markdown': 'ரயில் நிலையம் கேட் 2',
+            'translated_html': '<article><p>ரயில் நிலையம் கேட் 2</p></article>',
+            'translated_csv': '',
+            'translated_tables': <dynamic>[],
+            'translated_fields': <String, dynamic>{},
+            'summary_for_speech': 'ரயில் நிலையம் கேட் 2',
+          }),
+        ),
+        200,
+        headers: <String, String>{'content-type': 'application/json; charset=utf-8'},
+      );
+    });
+
+    final store = AppSettingsStore(
+      initialSettings: const AppSettings(
+        backendWsUrl: 'https://api.vaanisetu.quantummindnetwork.com',
+      ),
+      useSharedPreferences: false,
+    );
+    final bridge = NativeDocFileBridge(
+      cameraPickOverride: () async => PickedDocumentFile(
+        filename: 'cam.jpg',
+        bytes: Uint8List.fromList(<int>[0xFF, 0xD8, 0xFF, 0xE0]),
+        mimeType: 'image/jpeg',
+      ),
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.lightTheme(),
+        home: DocumentAiScreen(
+          targetMatch: resolver.resolve('Madurai'),
+          settingsStore: store,
+          offlinePrivacyOnly: false,
+          onOpenHometownPicker: () {},
+          docClient: DocumentAiClient(httpClient: mockClient),
+          fileBridge: bridge,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('doc_camera_btn')));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('doc_scene_details_card')), findsOneWidget);
+    expect(find.textContaining('Station Gate 2'), findsWidgets);
+  });
+
+  testWidgets(
+      '57. DocumentAiScreen renders friendly message cleanly without raw ClientException on network failure',
+      (tester) async {
+    final mockClient = MockClient(
+      (_) async => throw http.ClientException(
+        'Failed to fetch',
+        Uri.parse('https://stale.trycloudflare.com/v1/documents/process'),
+      ),
+    );
+    final store = AppSettingsStore(
+      initialSettings: const AppSettings(backendWsUrl: 'https://stale.trycloudflare.com'),
+      useSharedPreferences: false,
+    );
+    final bridge = NativeDocFileBridge(
+      fileOpenOverride: () async => PickedDocumentFile(
+        filename: 'scan.pdf',
+        bytes: Uint8List.fromList(utf8.encode('%PDF-1.4 test')),
+        mimeType: 'application/pdf',
+      ),
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.lightTheme(),
+        home: DocumentAiScreen(
+          targetMatch: resolver.resolve('Kanpur'),
+          settingsStore: store,
+          offlinePrivacyOnly: false,
+          onOpenHometownPicker: () {},
+          docClient: DocumentAiClient(httpClient: mockClient),
+          fileBridge: bridge,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('doc_upload_btn')));
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('Quick Tunnel URL may have restarted'), findsOneWidget);
+    expect(find.textContaining('ClientException'), findsNothing);
+    expect(find.textContaining('?#'), findsNothing);
+  });
+
+  test('58. normalizeHttpBaseUri omits empty ?# suffix cleanly', () {
+    final normalized = S2SWebSocketClient.normalizeHttpBaseUri(
+      'wss://mods-console-cause-defend.trycloudflare.com',
+    );
+    expect(normalized, isNotNull);
+    expect(
+      normalized!.replace(path: '/v1/documents/process').toString(),
+      'https://mods-console-cause-defend.trycloudflare.com/v1/documents/process',
+    );
   });
 }

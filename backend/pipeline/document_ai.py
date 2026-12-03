@@ -1,8 +1,11 @@
-"""RAM-only Document Intelligence Engine (OCR, Layout/Tables, Translation & Voice Read-Aloud).
+"""RAM-only 4-Stage Multimodal Document, ID Proof, Table & Picture AI Engine.
 
-Supports PDF (multi-page), scanned PNG/JPG/WEBP/BMP images, and UTF-8 plain text/Markdown
-across all 22 scheduled Indian languages + English using commercial-clean open libraries
-(`PyMuPDF`, `pypdf`, `Pillow`, `RapidOCR`, `IndicTrans2`, and `Mithi/Indic-Speak TTS`).
+Supports PDF (digital + 300 DPI scanned), camera/phone photos (PNG/JPG/WEBP/BMP),
+Office documents (DOCX/XLSX/PPTX/HTML), and UTF-8 TXT/MD across 22 Indian languages
+plus English with Stage 0 digital routing, Stage 0.5 Laplacian blur/CLAHE/dewarp
+restoration, Stage 1 auto-classification, Stage 2 pluggable VLM (Ollama GLM-OCR /
+vLLM PaddleOCR-VL-1.8 / Scene Vision / RapidOCR fallback), Stage 3 Verhoeff/PAN/GSTIN/
+tax-math checksums, DPDP PII redaction, and 24 kHz Voice Read-Aloud.
 """
 
 from __future__ import annotations
@@ -11,18 +14,25 @@ import base64
 import csv
 import html
 import io
+import json
+import os
 import re
 import struct
 import threading
 import time
+import zipfile
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from html.parser import HTMLParser
 from typing import Any
 
+import httpx
 import numpy as np
-from PIL import Image, ImageFilter, ImageOps
+from PIL import Image
 
 from backend.core.hometown_resolver import HometownResolver
+from backend.pipeline.image_enhancer import enhance_document_image
+from backend.pipeline.indian_validators import run_indian_validation_suite
 from backend.pipeline.interfaces import BaseMT, BaseTTS
 from backend.pipeline.register_agent import RegisterToneAdapter
 from scripts.export_rl_preferences import _AADHAAR_RE, _EMAIL_RE, _PHONE_IN_RE, _UPI_RE
@@ -32,11 +42,24 @@ MAX_DOC_PAGES = 20
 MAX_SPEAK_CHARS = 1500
 MAX_TRANSLATE_SEGMENTS = 24
 MAX_TRANSLATE_WALL_S = 14.0
+MAX_OOXML_UNCOMPRESSED_BYTES = 20 * 1024 * 1024
 
 _PAN_RE = re.compile(r"\b[A-Z]{5}[0-9]{4}[A-Z]\b")
 _KV_LINE_RE = re.compile(r"^([^:\n|]{2,48})\s*:\s+(.+?)$")
 _BULLET_RE = re.compile(r"^(?:[-*•]|\d+[.)])\s+(.+)$")
 _MD_HEADING_RE = re.compile(r"^(#{1,4})\s+(.+)$")
+
+DOC_CATEGORIES: tuple[str, ...] = (
+    "DIGITAL_DOC",
+    "SCANNED_DOC",
+    "ID_PAN",
+    "ID_AADHAAR",
+    "ID_PASSPORT_DL",
+    "GST_INVOICE",
+    "RECEIPT",
+    "MEDICAL_PRESCRIPTION",
+    "GENERAL_PICTURE",
+)
 
 _UNICODE_SCRIPT_FLORES: tuple[tuple[int, int, str], ...] = (
     (0x0900, 0x097F, "hin_Deva"),
@@ -119,6 +142,10 @@ class DocumentAnalysisResult:
     summary_for_speech: str = ""
     audio_wav_b64: str | None = None
     sample_rate_hz: int = 24_000
+    doc_category: str = "DIGITAL_DOC"
+    image_quality: dict[str, Any] = field(default_factory=dict)
+    validation_report: dict[str, Any] = field(default_factory=dict)
+    scene_details: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self, *, output_format: str = "all") -> dict[str, Any]:
         fmt = output_format.strip().lower()
@@ -131,12 +158,16 @@ class DocumentAnalysisResult:
             "target_language_name": self.target_lang_name,
             "domain": self.domain,
             "document_type": self.document_type,
+            "doc_category": self.doc_category,
             "ocr_engine": self.ocr_engine,
             "redacted_pii": self.redacted_pii,
             "redacted_count": self.redacted_count,
             "bytes_stored_on_disk": self.bytes_stored_on_disk,
             "dpdp_compliant": True,
             "processing_ms": self.processing_ms,
+            "image_quality": self.image_quality,
+            "validation_report": self.validation_report,
+            "scene_details": self.scene_details,
             "tables": self.tables,
             "fields": self.fields,
             "translated_tables": self.translated_tables,
@@ -160,6 +191,28 @@ class DocumentAnalysisResult:
         return base
 
 
+def _validate_ooxml_zip(data: bytes, expected_member: str) -> None:
+    """Safely validate DOCX/XLSX/PPTX ZIP archives in RAM without zip-bomb expansion."""
+    try:
+        with zipfile.ZipFile(io.BytesIO(data), "r") as zf:
+            names = set(zf.namelist())
+            total_uncompressed = sum(info.file_size for info in zf.infolist())
+            if total_uncompressed > MAX_OOXML_UNCOMPRESSED_BYTES:
+                raise DocumentValidationError(
+                    "Office document uncompressed XML exceeds 20 MB safety budget",
+                    status_code=413,
+                )
+            if "[Content_Types].xml" not in names or expected_member not in names:
+                raise DocumentValidationError(
+                    "Invalid or corrupted Office XML package structure",
+                    status_code=415,
+                )
+    except DocumentValidationError:
+        raise
+    except Exception as exc:
+        raise DocumentValidationError(f"Invalid Office archive: {exc}", status_code=415) from exc
+
+
 def detect_document_format(data: bytes, filename: str = "") -> str:
     """Validate uploaded document bytes via strict magic-byte signature verification."""
     if not data:
@@ -172,9 +225,10 @@ def detect_document_format(data: bytes, filename: str = "") -> str:
 
     head = data[:32]
     lower_head = head.lstrip().lower()
-    if lower_head.startswith((b"mz", b"\x7felf", b"pk\x03\x04", b"<svg", b"<script", b"<html")):
+    ext = filename.lower().rsplit(".", 1)[-1] if "." in filename else ""
+    if lower_head.startswith((b"mz", b"\x7felf", b"<svg", b"<script")):
         raise DocumentValidationError(
-            "Rejected unsafe executable, archive, or active HTML/SVG upload",
+            "Rejected unsafe executable or active SVG/script upload",
             status_code=415,
         )
 
@@ -186,10 +240,42 @@ def detect_document_format(data: bytes, filename: str = "") -> str:
         return "jpeg"
     if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
         return "webp"
-    if len(data) >= 26 and data[:2] == b"BM" and filename.lower().endswith(".bmp"):
+    if len(data) >= 26 and data[:2] == b"BM" and ext == "bmp":
         return "bmp"
 
-    ext = filename.lower().rsplit(".", 1)[-1] if "." in filename else ""
+    if data.startswith(b"PK\x03\x04"):
+        ooxml_markers = {
+            "docx": "word/document.xml",
+            "xlsx": "xl/workbook.xml",
+            "pptx": "ppt/presentation.xml",
+        }
+        if ext in ooxml_markers:
+            _validate_ooxml_zip(data, ooxml_markers[ext])
+            return ext
+        raise DocumentValidationError(
+            "Rejected unverified ZIP archive; supported Office formats are DOCX, XLSX, PPTX.",
+            status_code=415,
+        )
+
+    if ext in {"html", "htm"}:
+        if b"\x00" in data:
+            raise DocumentValidationError(
+                "Binary null bytes forbidden in HTML upload", status_code=415
+            )
+        try:
+            _ = data.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise DocumentValidationError(
+                "HTML upload must be UTF-8 encoded", status_code=415
+            ) from exc
+        return "html"
+
+    if lower_head.startswith(b"<html"):
+        raise DocumentValidationError(
+            "HTML content must use .html extension (active scripts stripped automatically)",
+            status_code=415,
+        )
+
     if ext in {"txt", "md", "csv", "tsv"}:
         if b"\x00" in data:
             raise DocumentValidationError(
@@ -209,7 +295,7 @@ def detect_document_format(data: bytes, filename: str = "") -> str:
         return "text"
 
     raise DocumentValidationError(
-        "Unsupported file type. Upload PDF, PNG, JPG, WEBP, or UTF-8 TXT/MD documents.",
+        "Unsupported file type. Upload PDF, PNG, JPG, WEBP, DOCX, XLSX, PPTX, HTML, or TXT/MD.",
         status_code=415,
     )
 
@@ -246,19 +332,13 @@ def detect_script_flores(text: str) -> str:
 
 
 def preprocess_scan_image(image: Image.Image) -> Image.Image:
-    """Apply EXIF orientation normalization, contrast stretch, and light sharpen for scan OCR."""
-    transposed = ImageOps.exif_transpose(image)
-    if transposed.mode not in {"RGB", "L"}:
-        transposed = transposed.convert("RGB")
-    max_side = 2400
-    if max(transposed.size) > max_side:
-        transposed = transposed.copy()
-        transposed.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
-    if transposed.mode == "L":
-        enhanced = ImageOps.autocontrast(transposed, cutoff=1)
-        return enhanced.filter(ImageFilter.SHARPEN).convert("RGB")
-    rgb = ImageOps.autocontrast(transposed, cutoff=1)
-    return rgb.filter(ImageFilter.SHARPEN)
+    """Apply Stage 0.5 blur/glare/dewarp preprocessing while protecting Indic shirorekha."""
+    enhanced, _ = enhance_document_image(image)
+    if max(enhanced.size) > 2400:
+        copy_im = enhanced.copy()
+        copy_im.thumbnail((2400, 2400), Image.Resampling.LANCZOS)
+        return copy_im
+    return enhanced
 
 
 def build_wav_bytes(pcm16_bytes: bytes, *, sample_rate: int = 24_000) -> bytes:
@@ -528,8 +608,337 @@ class RapidOcrBackend:
         return "\n".join(lines), "rapidocr_onnx"
 
 
+class _SafeHtmlExtractor(HTMLParser):
+    """Strip active script/style/SVG blocks and extract headings, lists, text & tables."""
+
+    _SKIP_TAGS = frozenset({"script", "style", "svg", "iframe", "object", "noscript"})
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self._skip_depth = 0
+        self.lines: list[str] = []
+        self._buf: list[str] = []
+        self._heading_level = 0
+        self._in_list_item = False
+        self._in_cell = False
+        self._current_row: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        _ = attrs
+        t = tag.lower()
+        if t in self._SKIP_TAGS:
+            self._skip_depth += 1
+            return
+        if self._skip_depth:
+            return
+        if t in {"h1", "h2", "h3", "h4"}:
+            self._flush_buf()
+            self._heading_level = int(t[1])
+        elif t == "li":
+            self._flush_buf()
+            self._in_list_item = True
+        elif t == "tr":
+            self._flush_buf()
+            self._current_row = []
+        elif t in {"th", "td"}:
+            self._buf.clear()
+            self._in_cell = True
+        elif t in {"p", "br", "div", "section"}:
+            self._flush_buf()
+
+    def handle_endtag(self, tag: str) -> None:
+        t = tag.lower()
+        if t in self._SKIP_TAGS:
+            if self._skip_depth > 0:
+                self._skip_depth -= 1
+            return
+        if self._skip_depth:
+            return
+        if t in {"h1", "h2", "h3", "h4", "li", "p", "div"}:
+            self._flush_buf()
+            self._heading_level = 0
+            self._in_list_item = False
+        elif t in {"th", "td"} and self._in_cell:
+            cell = " ".join("".join(self._buf).split())
+            self._current_row.append(cell)
+            self._buf.clear()
+            self._in_cell = False
+        elif t == "tr" and self._current_row:
+            self.lines.append("| " + " | ".join(self._current_row) + " |")
+            self._current_row = []
+
+    def handle_data(self, data: str) -> None:
+        if not self._skip_depth:
+            self._buf.append(data)
+
+    def _flush_buf(self) -> None:
+        text = " ".join("".join(self._buf).split())
+        self._buf.clear()
+        if not text:
+            return
+        if self._heading_level:
+            self.lines.append(f"{'#' * self._heading_level} {text}")
+        elif self._in_list_item:
+            self.lines.append(f"- {text}")
+        else:
+            self.lines.append(text)
+
+    def get_text(self) -> str:
+        self._flush_buf()
+        return "\n".join(self.lines).strip()
+
+
+def _extract_docx_bytes(data: bytes) -> tuple[str, int, str]:
+    import docx  # noqa: PLC0415
+
+    document = docx.Document(io.BytesIO(data))
+    out: list[str] = []
+    for para in document.paragraphs:
+        txt = para.text.strip()
+        if not txt:
+            continue
+        style_name = (para.style.name or "").lower() if para.style else ""
+        if style_name.startswith("heading"):
+            lvl = next((int(ch) for ch in style_name if ch.isdigit()), 2)
+            out.append(f"{'#' * max(1, min(4, lvl))} {txt}")
+        else:
+            out.append(txt)
+    for tbl in document.tables:
+        rows = [[c.text.replace("\n", " ").strip() for c in r.cells] for r in tbl.rows]
+        if rows:
+            out.append(_build_markdown_table(rows[0], rows[1:]))
+    return "\n\n".join(out).strip(), 1, "python_docx_native"
+
+
+def _extract_xlsx_bytes(data: bytes) -> tuple[str, int, str]:
+    import openpyxl  # noqa: PLC0415
+
+    wb = openpyxl.load_workbook(io.BytesIO(data), data_only=True, read_only=True)
+    try:
+        out: list[str] = []
+        for sheet_name in wb.sheetnames[:MAX_DOC_PAGES]:
+            ws = wb[sheet_name]
+            rows: list[list[str]] = []
+            for row in ws.iter_rows(values_only=True):
+                cells = ["" if v is None else str(v).strip() for v in row]
+                if any(cells):
+                    rows.append(cells)
+                if len(rows) >= 80:
+                    break
+            if rows:
+                out.append(f"## {sheet_name}")
+                out.append(_build_markdown_table(rows[0], rows[1:]))
+        return "\n\n".join(out).strip(), max(1, len(wb.sheetnames)), "openpyxl_native"
+    finally:
+        wb.close()
+
+
+def _extract_pptx_bytes(data: bytes) -> tuple[str, int, str]:
+    from pptx import Presentation  # noqa: PLC0415
+
+    prs = Presentation(io.BytesIO(data))
+    slides = list(prs.slides)
+    if len(slides) > MAX_DOC_PAGES:
+        raise DocumentValidationError(
+            f"Presentation exceeds {MAX_DOC_PAGES} slide limit (got {len(slides)})",
+            status_code=413,
+        )
+    out: list[str] = []
+    for idx, slide in enumerate(slides, start=1):
+        slide_lines: list[str] = [f"## Slide {idx}"]
+        for shape in slide.shapes:
+            if getattr(shape, "has_text_frame", False):
+                for para in shape.text_frame.paragraphs:
+                    t = para.text.strip()
+                    if t:
+                        slide_lines.append(t)
+            if getattr(shape, "has_table", False):
+                rows = [
+                    [cell.text.replace("\n", " ").strip() for cell in row.cells]
+                    for row in shape.table.rows
+                ]
+                if rows:
+                    slide_lines.append(_build_markdown_table(rows[0], rows[1:]))
+        out.append("\n".join(slide_lines))
+    return "\n\n".join(out).strip(), max(1, len(slides)), "python_pptx_native"
+
+
+def classify_document_category(
+    text: str,
+    *,
+    fmt: str,
+    domain: str = "general",
+    ocr_engine: str = "",
+) -> str:
+    """Stage 1 deterministic classifier routing documents, ID proofs & scenes."""
+    domain_norm = domain.strip().lower()
+    lower = text.lower()
+    upper = text.upper()
+
+    if domain_norm in {"picture", "scene"}:
+        return "GENERAL_PICTURE"
+    if any(k in upper for k in ("INCOME TAX DEPARTMENT", "PERMANENT ACCOUNT NUMBER")) or (
+        "pan " in lower and _PAN_RE.search(upper)
+    ):
+        return "ID_PAN"
+    if "unique identification" in lower or "aadhaar" in lower or _AADHAAR_RE.search(text):
+        return "ID_AADHAAR"
+    if any(k in lower for k in ("driving licence", "passport no", "republic of india", "dl no")):
+        return "ID_PASSPORT_DL"
+    if any(
+        k in lower
+        for k in ("opd", "rx", "spo2", "paracetamol", "amoxicillin", "blood pressure", "tablet")
+    ):
+        return "MEDICAL_PRESCRIPTION"
+    if any(k in lower for k in ("gstin", "tax invoice", "cgst", "sgst", "igst", "hsn")):
+        return "GST_INVOICE"
+    if any(k in lower for k in ("receipt", "cash memo", "total payable", "invoice")):
+        return "RECEIPT"
+    if fmt in {"png", "jpeg", "webp", "bmp"} and (
+        any(
+            k in lower
+            for k in ("mrp", "m.r.p", "batch no", "expiry", "ingredients", "exit", "platform")
+        )
+        or len(text.strip()) < 45
+    ):
+        return "GENERAL_PICTURE"
+    if "native" in ocr_engine or fmt in {"docx", "xlsx", "pptx", "html", "text"}:
+        return "DIGITAL_DOC"
+    return "SCANNED_DOC"
+
+
+def _build_local_scene_details(
+    text: str,
+    *,
+    quality: dict[str, Any],
+    filename: str,
+) -> dict[str, Any]:
+    lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+    brands = [ln for ln in lines[:3] if len(ln) <= 48]
+    sharp = quality.get("post_sharpness_score", 0)
+    summary = (
+        f"Visual capture ({filename}): detected {len(lines)} text lines"
+        if lines
+        else f"Visual capture ({filename}): analyzed scene clarity {sharp}/100"
+    )
+    if lines:
+        summary = f"{summary} — {' | '.join(lines[:3])}"
+    action_msg = (
+        " · ".join(lines[:5])
+        if lines
+        else "Retake closer photo if small printed text is expected."
+    )
+    return {
+        "mode": "general_picture",
+        "scene_summary": summary,
+        "visible_text_lines": lines[:12],
+        "labels_and_brands": brands,
+        "actionable_details": action_msg,
+    }
+
+
+def _route_openai_vlm_endpoint(
+    *,
+    image: Image.Image,
+    category: str,
+    timeout_s: float = 12.0,
+) -> dict[str, Any] | None:
+    """Stage 2 pluggable HTTP VLM caller for Ollama (GLM-OCR) or vLLM (PaddleOCR-VL-1.8).
+
+    Activated only when VAANISETU_GLM_OCR_URL, VAANISETU_PADDLE_VL_URL, or
+    VAANISETU_SCENE_VLM_URL environment variables are explicitly configured.
+    """
+    glm_url = os.environ.get("VAANISETU_GLM_OCR_URL", "").strip()
+    paddle_url = os.environ.get("VAANISETU_PADDLE_VL_URL", "").strip()
+    scene_url = os.environ.get("VAANISETU_SCENE_VLM_URL", "").strip()
+    id_or_bill = {"ID_PAN", "ID_AADHAAR", "ID_PASSPORT_DL", "GST_INVOICE", "RECEIPT"}
+
+    if category == "GENERAL_PICTURE" and scene_url:
+        endpoint = scene_url
+        model_id = os.environ.get("VAANISETU_SCENE_VLM_MODEL", "glm-ocr:q8_0")
+        engine_tag = "scene_vlm_http"
+        prompt = (
+            "Analyze this photo and extract STRICT JSON with keys: scene_summary, "
+            "detected_objects (list), visible_text, labels_and_brands (list), actionable_details."
+        )
+    elif category in id_or_bill and glm_url:
+        endpoint = glm_url
+        model_id = os.environ.get("VAANISETU_GLM_OCR_MODEL", "glm-ocr:q8_0")
+        engine_tag = "glm_ocr_http"
+        prompt = (
+            f"Extract structured text and Key: Value fields cleanly for Indian {category}. "
+            "Preserve any Markdown tables using pipe | separators."
+        )
+    elif paddle_url:
+        endpoint = paddle_url
+        model_id = os.environ.get("VAANISETU_PADDLE_VL_MODEL", "PaddleOCR-VL-1.8")
+        engine_tag = "paddleocr_vl_http"
+        prompt = "Parse this document image cleanly into reading-order Markdown and pipe tables."
+    elif glm_url:
+        endpoint = glm_url
+        model_id = os.environ.get("VAANISETU_GLM_OCR_MODEL", "glm-ocr:q8_0")
+        engine_tag = "glm_ocr_http"
+        prompt = "Extract all text, Key: Value pairs, and Markdown tables accurately."
+    else:
+        return None
+
+    prepped = image.copy()
+    prepped.thumbnail((1600, 1600), Image.Resampling.LANCZOS)
+    buf = io.BytesIO()
+    prepped.save(buf, format="JPEG", quality=88)
+    b64_img = base64.b64encode(buf.getvalue()).decode("ascii")
+
+    api_url = endpoint.rstrip("/") + "/chat/completions"
+    payload = {
+        "model": model_id,
+        "temperature": 0.0,
+        "max_tokens": 1200,
+        "messages": [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": prompt},
+                    {
+                        "type": "image_url",
+                        "image_url": {"url": f"data:image/jpeg;base64,{b64_img}"},
+                    },
+                ],
+            }
+        ],
+    }
+    try:
+        with httpx.Client(timeout=timeout_s) as client:
+            resp = client.post(api_url, json=payload)
+            if resp.status_code != 200:
+                return None
+            data = resp.json()
+        choices = data.get("choices") or []
+        if not choices:
+            return None
+        content = str(choices[0].get("message", {}).get("content", "")).strip()
+        if not content:
+            return None
+        parsed_scene: dict[str, Any] = {}
+        raw_out = content
+        if content.startswith("{"):
+            try:
+                obj = json.loads(content)
+                if isinstance(obj, dict):
+                    parsed_scene = obj
+                    raw_out = str(obj.get("visible_text") or obj.get("scene_summary") or content)
+            except ValueError:
+                pass
+        return {
+            "text": raw_out,
+            "engine_used": engine_tag,
+            "scene_details": parsed_scene,
+        }
+    except Exception:  # noqa: BLE001
+        return None
+
+
 class DocumentAIProcessor:
-    """End-to-end RAM-only Document AI processor with translation, PII scrubbing & voice audio."""
+    """RAM-only 4-stage Document AI processor with checksums, PII masking & 24 kHz TTS."""
 
     def __init__(
         self,
@@ -537,13 +946,19 @@ class DocumentAIProcessor:
         resolver: HometownResolver | None = None,
         tone_adapter: RegisterToneAdapter | None = None,
         ocr_fn: Callable[[Image.Image], tuple[str, str]] | None = None,
+        vlm_caller: Callable[[Image.Image, str], dict[str, Any] | None] | None = None,
     ) -> None:
         self.resolver = resolver or HometownResolver()
         self.tone_adapter = tone_adapter or RegisterToneAdapter()
         self._ocr_backend = RapidOcrBackend()
         self._ocr_fn = ocr_fn or self._ocr_backend.ocr_image
+        self._vlm_caller = vlm_caller
 
-    def _extract_pdf(self, data: bytes) -> tuple[str, int, str]:
+    def _extract_pdf(
+        self, data: bytes
+    ) -> tuple[str, int, str, dict[str, Any], dict[str, Any]]:
+        last_quality: dict[str, Any] = {}
+        scene_details: dict[str, Any] = {}
         try:
             import fitz  # noqa: PLC0415
 
@@ -558,21 +973,39 @@ class DocumentAIProcessor:
                         status_code=413,
                     )
                 used_ocr = False
+                engine_used = "pymupdf_native"
                 pages_text: list[str] = []
                 for page in doc:
                     txt = page.get_text("text").strip()
-                    if len(txt) < 15:
-                        pix = page.get_pixmap(dpi=160)
+                    if len(txt) < 20:
+                        pix = page.get_pixmap(dpi=300)
                         mode = "RGB" if pix.n < 4 else "RGBA"
-                        img = Image.frombytes(mode, (pix.width, pix.height), pix.samples)
-                        ocr_txt, _ = self._ocr_fn(img.convert("RGB"))
-                        if ocr_txt.strip():
+                        raw_img = Image.frombytes(mode, (pix.width, pix.height), pix.samples)
+                        img = raw_img.convert("RGB")
+                        enhanced, q_report = enhance_document_image(img)
+                        last_quality = q_report.to_dict()
+                        ocr_txt, ocr_eng = self._ocr_fn(enhanced)
+                        stage1_cat = classify_document_category(
+                            ocr_txt, fmt="pdf", ocr_engine=ocr_eng
+                        )
+                        vlm_out = (
+                            self._vlm_caller(enhanced, stage1_cat)
+                            if self._vlm_caller is not None
+                            else _route_openai_vlm_endpoint(image=enhanced, category=stage1_cat)
+                        )
+                        if vlm_out and str(vlm_out.get("text", "")).strip():
+                            txt = str(vlm_out["text"]).strip()
+                            engine_used = str(vlm_out.get("engine_used", "vlm_ocr"))
+                            used_ocr = True
+                        elif ocr_txt.strip():
                             txt = ocr_txt.strip()
+                            engine_used = f"pdf_300dpi+{ocr_eng}"
                             used_ocr = True
                     if txt:
                         pages_text.append(txt)
-                engine = "pdf_native+rapidocr_onnx" if used_ocr else "pdf_native"
-                return "\n\n".join(pages_text), page_count, engine
+                if not used_ocr:
+                    engine_used = "pdf_native"
+                return "\n\n".join(pages_text), page_count, engine_used, last_quality, scene_details
             finally:
                 doc.close()
         except DocumentValidationError:
@@ -588,19 +1021,56 @@ class DocumentAIProcessor:
                     status_code=413,
                 ) from exc
             pages = [(p.extract_text() or "").strip() for p in reader.pages]
-            return "\n\n".join(p for p in pages if p), max(1, page_count), "pypdf_native"
+            return "\n\n".join(p for p in pages if p), max(1, page_count), "pypdf_native", {}, {}
 
-    def _extract_raw_text(
-        self, data: bytes, *, fmt: str
-    ) -> tuple[str, int, str]:
+    def _extract_raw_content(
+        self, data: bytes, *, fmt: str, filename: str, domain: str
+    ) -> tuple[str, int, str, dict[str, Any], dict[str, Any]]:
         if fmt == "pdf":
             return self._extract_pdf(data)
         if fmt == "text":
-            return data.decode("utf-8").strip(), 1, "utf8_text"
+            return data.decode("utf-8").strip(), 1, "utf8_text", {}, {}
+        if fmt == "html":
+            parser = _SafeHtmlExtractor()
+            parser.feed(data.decode("utf-8"))
+            parser.close()
+            return parser.get_text(), 1, "html_clean_native", {}, {}
+        if fmt == "docx":
+            txt, pg, eng = _extract_docx_bytes(data)
+            return txt, pg, eng, {}, {}
+        if fmt == "xlsx":
+            txt, pg, eng = _extract_xlsx_bytes(data)
+            return txt, pg, eng, {}, {}
+        if fmt == "pptx":
+            txt, pg, eng = _extract_pptx_bytes(data)
+            return txt, pg, eng, {}, {}
         try:
             with Image.open(io.BytesIO(data)) as im:
-                text, engine = self._ocr_fn(im)
-                return text.strip(), 1, engine
+                enhanced, q_report = enhance_document_image(im)
+                q_dict = q_report.to_dict()
+                text, engine = self._ocr_fn(enhanced)
+                cat = classify_document_category(
+                    text, fmt=fmt, domain=domain, ocr_engine=engine
+                )
+                vlm_out = (
+                    self._vlm_caller(enhanced, cat)
+                    if self._vlm_caller is not None
+                    else _route_openai_vlm_endpoint(image=enhanced, category=cat)
+                )
+                scene_details: dict[str, Any] = {}
+                if vlm_out and str(vlm_out.get("text", "")).strip():
+                    text = str(vlm_out["text"]).strip()
+                    engine = str(vlm_out.get("engine_used", engine))
+                    raw_scene = vlm_out.get("scene_details")
+                    if isinstance(raw_scene, dict) and raw_scene:
+                        scene_details = raw_scene
+                if cat == "GENERAL_PICTURE" and not scene_details:
+                    scene_details = _build_local_scene_details(
+                        text, quality=q_dict, filename=filename
+                    )
+                    if not text.strip():
+                        text = str(scene_details["scene_summary"])
+                return text.strip(), 1, engine, q_dict, scene_details
         except Exception as exc:
             raise DocumentValidationError(
                 f"Corrupted or unreadable image payload: {exc}", status_code=400
@@ -715,17 +1185,53 @@ class DocumentAIProcessor:
         mt_stage: BaseMT | None = None,
         tts_stage: BaseTTS | None = None,
     ) -> DocumentAnalysisResult:
-        """Ingest, OCR, parse, redact, translate, and optionally synthesize audio in RAM."""
+        """Ingest, enhance, classify, OCR/VLM, validate checksums, redact PII & translate."""
         t0 = time.perf_counter()
         fmt = detect_document_format(data, filename)
-        parsed_domain = self.tone_adapter.parse_domain(domain).value
+        domain_clean = domain.strip().lower()
+        tone_domain = "general" if domain_clean in {"picture", "scene", "id", "id_kyc"} else domain
+        parsed_domain = self.tone_adapter.parse_domain(tone_domain).value
         target_match = self.resolver.resolve(target_lang)
         tgt_lang = target_match.language
 
-        raw_text, page_count, ocr_engine = self._extract_raw_text(data, fmt=fmt)
+        raw_text, page_count, ocr_engine, quality_report, scene_details = (
+            self._extract_raw_content(
+                data, fmt=fmt, filename=filename, domain=domain_clean
+            )
+        )
+        doc_category = classify_document_category(
+            raw_text, fmt=fmt, domain=domain_clean, ocr_engine=ocr_engine
+        )
+        blocks_pre, fields_pre, _ = parse_document_layout(raw_text)
+        tables_pre = [
+            b.table.to_dict() for b in blocks_pre if b.kind == "table" and b.table is not None
+        ]
+        # Stage 3 runs BEFORE PII redaction on authentic RAM digits without echoing raw IDs
+        validation_report = run_indian_validation_suite(raw_text, fields_pre, tables_pre)
+
         redacted_count = 0
         if redact_pii:
             raw_text, redacted_count = redact_document_pii(raw_text)
+            if scene_details:
+                scrubbed_scene: dict[str, Any] = {}
+                for sk, sv in scene_details.items():
+                    if isinstance(sv, str):
+                        clean_sv, sn = redact_document_pii(sv)
+                        redacted_count += sn
+                        scrubbed_scene[sk] = clean_sv
+                    elif isinstance(sv, list):
+                        clean_list: list[Any] = []
+                        for item in sv:
+                            if isinstance(item, str):
+                                ci, cn = redact_document_pii(item)
+                                redacted_count += cn
+                                clean_list.append(ci)
+                            else:
+                                clean_list.append(item)
+                        scrubbed_scene[sk] = clean_list
+                    else:
+                        scrubbed_scene[sk] = sv
+                scene_details = scrubbed_scene
 
         src_flores = detect_script_flores(raw_text)
         blocks, fields, doc_type = parse_document_layout(raw_text)
@@ -781,6 +1287,7 @@ class DocumentAIProcessor:
             target_lang_name=tgt_lang.name,
             domain=parsed_domain,
             document_type=doc_type,
+            doc_category=doc_category,
             ocr_engine=ocr_engine,
             redacted_pii=redact_pii,
             redacted_count=redacted_count,
@@ -801,4 +1308,7 @@ class DocumentAIProcessor:
             summary_for_speech=summary,
             audio_wav_b64=wav_b64,
             sample_rate_hz=sample_rate,
+            image_quality=quality_report,
+            validation_report=validation_report,
+            scene_details=scene_details,
         )
