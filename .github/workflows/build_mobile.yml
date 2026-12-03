@@ -82,7 +82,8 @@ jobs:
       - name: Build Unsigned iOS Release Bundle
         run: |
           if ! flutter build ios --release --no-codesign -v >/tmp/ios_build.log 2>&1; then
-            tail -n 140 /tmp/ios_build.log
+            grep -iE "Error:|Target .* failed|Exception|fatal:" /tmp/ios_build.log | tail -n 40 || true
+            tail -n 100 /tmp/ios_build.log
             exit 1
           fi
 
