@@ -1,0 +1,102 @@
+{
+  "mithi_cpu": [
+    {
+      "tier": "MIDRANGE_EDGE",
+      "repo_id": "Oomni/mithi-v1-flash",
+      "lang": "hi",
+      "voice": "charvi",
+      "sample_rate": 24000,
+      "audio_sec": 2.9,
+      "cpu_infer_ms": 5550.17,
+      "cpu_rtf": 1.9139,
+      "wav_file": "mithi_hi_charvi.wav",
+      "status": "ok",
+      "error": ""
+    },
+    {
+      "tier": "MIDRANGE_EDGE",
+      "repo_id": "Oomni/mithi-v1-flash",
+      "lang": "ta",
+      "voice": "charvi",
+      "sample_rate": 24000,
+      "audio_sec": 3.6,
+      "cpu_infer_ms": 10144.01,
+      "cpu_rtf": 2.8178,
+      "wav_file": "mithi_ta_charvi.wav",
+      "status": "ok",
+      "error": ""
+    },
+    {
+      "tier": "MIDRANGE_EDGE",
+      "repo_id": "Oomni/mithi-v1-flash",
+      "lang": "te",
+      "voice": "charvi",
+      "sample_rate": 24000,
+      "audio_sec": 3.325,
+      "cpu_infer_ms": 7729.32,
+      "cpu_rtf": 2.3246,
+      "wav_file": "mithi_te_charvi.wav",
+      "status": "ok",
+      "error": ""
+    },
+    {
+      "tier": "MIDRANGE_EDGE",
+      "repo_id": "Oomni/mithi-v1-flash",
+      "lang": "bn",
+      "voice": "charvi",
+      "sample_rate": 24000,
+      "audio_sec": 2.775,
+      "cpu_infer_ms": 8361.92,
+      "cpu_rtf": 3.0133,
+      "wav_file": "",
+      "status": "ok",
+      "error": ""
+    },
+    {
+      "tier": "MIDRANGE_EDGE",
+      "repo_id": "Oomni/mithi-v1-flash",
+      "lang": "mr",
+      "voice": "charvi",
+      "sample_rate": 24000,
+      "audio_sec": 2.775,
+      "cpu_infer_ms": 6691.52,
+      "cpu_rtf": 2.4114,
+      "wav_file": "",
+      "status": "ok",
+      "error": ""
+    },
+    {
+      "tier": "MIDRANGE_EDGE",
+      "repo_id": "Oomni/mithi-v1-flash",
+      "lang": "en",
+      "voice": "satvik",
+      "sample_rate": 24000,
+      "audio_sec": 3.25,
+      "cpu_infer_ms": 8818.89,
+      "cpu_rtf": 2.7135,
+      "wav_file": "",
+      "status": "ok",
+      "error": ""
+    }
+  ],
+  "indic_speak_tier1": {
+    "repo_id": "adidsh/indic-speak-int8-onnx",
+    "vocos_int8_size_mb": 79.84,
+    "vocos_sha256_verified": true,
+    "vocos_cpu_ms_for_2s": 447.14,
+    "vocos_cpu_rtf": 0.2183,
+    "vocos_output_shape": [
+      1,
+      257,
+      385
+    ],
+    "gguf_q5_k_m_size_bytes": 2395219648,
+    "gguf_q5_k_m_sha256": "8e16a52a88713ed4172bc29f1f2a4d3c923dcf5e77fe25b51384a461e6d77b35",
+    "llama_cpp_mobile_binding": {
+      "backbone": "llama.cpp (Q5_K_M GGUF, ARM64 NEON / Metal)",
+      "snac_quantizer": "hubertsiuzdak/snac_24khz codebooks [c0, c1, c2] -> z_q [1,768,L]",
+      "vocoder": "onnxruntime vocos_backbone_int8.onnx -> 24 kHz PCM"
+    }
+  },
+  "all_passed": true
+}

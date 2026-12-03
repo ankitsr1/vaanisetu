@@ -1,0 +1,31 @@
+VaaniSetu (वाणीसेतु · वाणीसेतुः) — Third-Party Notices & Model Attributions
+===========================================================================
+
+Project Website: https://vaanisetu.pages.dev
+Legal Owner & Organization: Quantum Mind Network (https://www.quantummindnetwork.com)
+Principal Architect & Author: Ankit Srivastava (ankit.srivastava@quantummindnetwork.com)
+Copyright © 2026 Quantum Mind Network. All rights reserved for VaaniSetu original source code under MIT License.
+
+Mandatory Open-Source AI Model & Dataset Attributions:
+
+1. Bodhan AI / AI4Bharat — Indic-Transcribe-core & Indic-Speak
+   Built with Indic-Transcribe-core and Indic-Speak from Bodhan AI / AI4Bharat
+   (Indic Open Model License v1.0). Upstream LICENSE and NOTICE terms apply to
+   model weights and community INT8 ONNX / GGUF derivatives.
+
+2. AI4Bharat — IndicTrans2, IndicConformer & Cadence-Fast
+   Licensed under the MIT License (IndicConformer English FastConformer component
+   under NVIDIA NeMo CC-BY-4.0).
+
+3. AI4Bharat — IndicVoices, indicvoices_r & IN22-Conv Datasets
+   Licensed under Creative Commons Attribution 4.0 International (CC-BY-4.0).
+
+4. Oomni — Mithi v1 Flash Voices (Charvi & Satvik)
+   Licensed under the Apache License, Version 2.0.
+
+5. Silero Team — Silero VAD v5
+   Licensed under the MIT License.
+
+6. Non-Commercial Exclusion Policy
+   VaaniSetu strictly excludes and programmatically blocks CC-BY-NC-4.0 checkpoints
+   (such as Meta MMS non-commercial weights) from production serving and Edge packs.

@@ -1,0 +1,11 @@
+pair,hometown_query,src_lang,tgt_lang,tts_speaker,asr_text,detected_lid,lid_confidence,translated_text,roundtrip_asr_text,roundtrip_lid,roundtrip_cer,input_duration_sec,tts_duration_sec,asr_ms,mt_ms,ttfa_ms,tts_ms,rtf,wav_chunks,sample_wav_file,status,error
+hi->ta,Madurai,hi,ta,Anitha,स्थानीय कला रूप या शिल्प होशंगाबाद ज़िले के लिए एक,hi,0.9984,ஹோஷங்காபாத் மாவட்டத்திற்கான உள்ளூர் கலை வடிவம் அல்லது கைவினை,ஹோஷங்காபாத் மாவட்டத்திற்கான உள்ளூர் கலை வடிவம் அல்லது கைவினை,ta,0.0,5.729,5.205,610.74,625.62,2980.27,15611.31,2.9991,6,ws_hi_to_ta.wav,ok,
+en->hi,Kanpur,en,hi,Kavya,MISTER QUILTER IS THE APOSTLE OF THE MIDDLE CLASSES AND WE ARE GLAD TO WELCOME HIS GOSPEL,en,1.0,,,,1.0,5.855,0.0,0.0,0.0,0.0,0.0,0.0,0,,error,"RuntimeError: GatedRepoError: 403 Client Error. (Request ID: Root=1-6b100ef5-2706f232202225fd14382df6;8e3abbc4-f4bd-4e36-a579-236261498e3a)
+
+Cannot access gated repo for url https://huggingface.co/ai4bharat/indictrans2-en-indic-dist-200M/resolve/2cfd0a20057756d756bf3e53528f492afc52f91a/.gitattributes.
+Access to model ai4bharat/indictrans2-en-indic-dist-200M is restricted and you are not in the authorized list. Visit https://huggingface.co/ai4bharat/indictrans2-en-indic-dist-200M to ask for access."
+hi->en,Shillong,hi,en,Kavya,स्थानीय कला रूप या शिल्प होशंगाबाद ज़िले के लिए एक,hi,0.9984,,,,1.0,5.729,0.0,0.0,0.0,0.0,0.0,0.0,0,,error,"RuntimeError: GatedRepoError: 403 Client Error. (Request ID: Root=1-6b100efc-1c341e9a1860fb472a734efa;d33ffc37-1dee-469c-b631-31d63b1c2453)
+
+Cannot access gated repo for url https://huggingface.co/ai4bharat/indictrans2-indic-en-dist-200M/resolve/d66a2122ad6d28184f3dc3797b652bd80ae3f65f/.gitattributes.
+Access to model ai4bharat/indictrans2-indic-en-dist-200M is restricted and you are not in the authorized list. Visit https://huggingface.co/ai4bharat/indictrans2-indic-en-dist-200M to ask for access."
+te->mr,Pune,te,mr,Anagha,అమెరికా ఇంగ్లాండ్ ఇండియా రష్యా జపాన్,te,0.9357,अमेरिका इंग्लंड भारत रशिया जपान,अमेरिका इंग्लंड भारत रशिया जपान,mr,0.0,4.649,3.328,1109.88,21695.63,24905.58,9765.95,2.9345,4,ws_te_to_mr.wav,ok,

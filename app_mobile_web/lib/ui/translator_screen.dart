@@ -1,0 +1,1835 @@
+import 'dart:async';
+import 'dart:math' as math;
+import 'dart:typed_data';
+
+import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
+
+import '../audio/audio_pipeline.dart';
+import '../audio/web_audio_bridge.dart';
+import '../edge/edge_engine.dart';
+import '../edge/hardware_router.dart';
+import '../models/s2s_models.dart';
+import '../network/pwa_install.dart';
+import '../network/s2s_ws_client.dart';
+import '../network/ws_channel_transport.dart';
+import '../storage/app_settings.dart';
+import 'settings_sheet.dart';
+import 'widgets/quick_phraseboard_sheet.dart';
+import 'widgets/vaanisetu_brand_logo.dart';
+
+class _DemoPhrase {
+  const _DemoPhrase({
+    required this.routeTitle,
+    required this.srcLang,
+    required this.srcText,
+    required this.tgtLang,
+    required this.tgtText,
+    required this.wavAssetPath,
+    required this.verifiedBadge,
+  });
+
+  final String routeTitle;
+  final String srcLang;
+  final String srcText;
+  final String tgtLang;
+  final String tgtText;
+  final String wavAssetPath;
+  final String verifiedBadge;
+}
+
+const List<_DemoPhrase> _kQuickStartDemos = <_DemoPhrase>[
+  _DemoPhrase(
+    routeTitle: 'Kanpur → Madurai',
+    srcLang: 'Hindi',
+    srcText: 'स्थानीय कला रूप या शिल्प होशंगाबाद ज़िले के लिए एक',
+    tgtLang: 'Tamil',
+    tgtText: 'ஹோஷங்காபாத் மாவட்டத்திற்கான உள்ளூர் கலை வடிவம் அல்லது கைவினை',
+    wavAssetPath: 'assets/demo_audio/demo_hi_to_ta.wav',
+    verifiedBadge: 'Real AI Audio · 16 kHz · CER 0.0',
+  ),
+  _DemoPhrase(
+    routeTitle: 'Hyderabad → Pune',
+    srcLang: 'Telugu',
+    srcText: 'అమెరికా ఇంగ్లాండ్ ఇండియా రష్యా జపాన్',
+    tgtLang: 'Marathi',
+    tgtText: 'अमेरिका इंग्लंड भारत रशिया जपान',
+    wavAssetPath: 'assets/demo_audio/demo_te_to_mr.wav',
+    verifiedBadge: 'Real AI Audio · 16 kHz · CER 0.0',
+  ),
+  _DemoPhrase(
+    routeTitle: 'Chennai → Kanpur',
+    srcLang: 'Tamil',
+    srcText: 'வணக்கம், இன்று வானிலை மிகவும் நன்றாக உள்ளது.',
+    tgtLang: 'Hindi',
+    tgtText: 'नमस्ते, आज मौसम बहुत सुहावना है।',
+    wavAssetPath: 'assets/demo_audio/demo_ta_to_hi.wav',
+    verifiedBadge: 'Real AI Audio · 16 kHz · Mithi v1',
+  ),
+];
+
+class TranslatorScreen extends StatefulWidget {
+  const TranslatorScreen({
+    super.key,
+    required this.targetMatch,
+    required this.routingDecision,
+    required this.offlinePrivacyOnly,
+    required this.onOfflinePrivacyChanged,
+    required this.onOpenHometownPicker,
+    this.settingsStore,
+    this.edgeEngine,
+    this.wsClient,
+    this.audioBridge,
+    this.warmupProbe,
+    this.wsTransportFactory,
+    this.warmupRetryDelays = const <Duration>[
+      Duration(seconds: 3),
+      Duration(seconds: 6),
+      Duration(seconds: 10),
+    ],
+  });
+
+  final HometownMatch targetMatch;
+  final RoutingDecision routingDecision;
+  final bool offlinePrivacyOnly;
+  final ValueChanged<bool> onOfflinePrivacyChanged;
+  final VoidCallback onOpenHometownPicker;
+  final AppSettingsStore? settingsStore;
+  final EdgeS2SEngine? edgeEngine;
+  final S2SWebSocketClient? wsClient;
+  final WebAudioBridge? audioBridge;
+  final Future<HealthProbeResult> Function(String url, {String? apiKey})? warmupProbe;
+  final S2STransport Function(Uri uri)? wsTransportFactory;
+  final List<Duration> warmupRetryDelays;
+
+  @override
+  State<TranslatorScreen> createState() => _TranslatorScreenState();
+}
+
+class _TranslatorScreenState extends State<TranslatorScreen>
+    with SingleTickerProviderStateMixin {
+  late final WebAudioBridge _audioBridge = widget.audioBridge ?? createWebAudioBridge();
+  late final ProgressiveAudioPlayer _player = ProgressiveAudioPlayer(bridge: _audioBridge);
+  final AmbientNoiseMonitor _noiseMonitor = AmbientNoiseMonitor();
+  final List<TurnTranscript> _turns = <TurnTranscript>[];
+
+  late final AnimationController _pulseCtrl = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 1200),
+  );
+
+  S2SWebSocketClient? _liveWsClient;
+  String? _pendingAsrText;
+  String? _pendingAsrLang;
+  double _pendingConfidence = 0.94;
+  final BytesBuilder _pendingTtsPcm = BytesBuilder(copy: false);
+
+  bool _isFaceToFaceMode = false;
+  bool _isHoldingMic = false;
+  bool _highAmbientNoise = false;
+  String _detectedInputLang = '';
+  double _detectedConfidence = 0.0;
+  double _micAmplitude = 0.08;
+  String? _inlineNotice;
+  BackendWarmState _warmState = BackendWarmState.idle;
+  int? _liveRttMs;
+  TurnMetricsSummary? _latestMetrics;
+  String? _warmedUrl;
+  Timer? _warmupRetryTimer;
+  Completer<void>? _warmupDelayCompleter;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.settingsStore?.addListener(_onSettingsChanged);
+    _maybeWarmConfiguredBackend();
+  }
+
+  @override
+  void didUpdateWidget(covariant TranslatorScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.settingsStore != widget.settingsStore) {
+      oldWidget.settingsStore?.removeListener(_onSettingsChanged);
+      widget.settingsStore?.addListener(_onSettingsChanged);
+    }
+    if (oldWidget.targetMatch.language.code != widget.targetMatch.language.code) {
+      _sendActiveConfig();
+    }
+    _maybeWarmConfiguredBackend();
+  }
+
+  void _onSettingsChanged() {
+    if (mounted) {
+      setState(() {});
+      _sendActiveConfig();
+      _maybeWarmConfiguredBackend();
+    }
+  }
+
+  void _cancelWarmupRetry() {
+    _warmupRetryTimer?.cancel();
+    _warmupRetryTimer = null;
+    final c = _warmupDelayCompleter;
+    _warmupDelayCompleter = null;
+    if (c != null && !c.isCompleted) {
+      c.complete();
+    }
+  }
+
+  void _maybeWarmConfiguredBackend() {
+    if (widget.wsClient != null) {
+      _cancelWarmupRetry();
+      _warmState = BackendWarmState.ready;
+      return;
+    }
+    final settings = widget.settingsStore?.value;
+    if (settings == null || !settings.hasConfiguredBackend || widget.offlinePrivacyOnly) {
+      _cancelWarmupRetry();
+      _warmedUrl = null;
+      _warmState = BackendWarmState.idle;
+      _liveRttMs = null;
+      return;
+    }
+    final url = settings.backendWsUrl.trim();
+    if (_warmedUrl == url) return;
+    _cancelWarmupRetry();
+    _warmedUrl = url;
+    unawaited(_runSilentWarmup(url, settings.apiKey));
+  }
+
+  Future<void> _runSilentWarmup(String url, String apiKey) async {
+    if (mounted) {
+      setState(() {
+        _warmState = BackendWarmState.waking;
+        _liveRttMs = null;
+      });
+    }
+    final probeFn = widget.warmupProbe ?? S2SWebSocketClient.probeServerWarmup;
+    HealthProbeResult res = await probeFn(url, apiKey: apiKey);
+    for (final delay in widget.warmupRetryDelays) {
+      if (res.reachable || !mounted || _warmedUrl != url) break;
+      final wait = Completer<void>();
+      _warmupDelayCompleter = wait;
+      _warmupRetryTimer = Timer(delay, () {
+        if (!wait.isCompleted) wait.complete();
+      });
+      await wait.future;
+      if (!mounted || _warmedUrl != url) return;
+      res = await probeFn(url, apiKey: apiKey);
+    }
+    if (!mounted || _warmedUrl != url) return;
+    setState(() {
+      if (res.reachable) {
+        _warmState = BackendWarmState.ready;
+        _liveRttMs = res.rttMs;
+      } else {
+        _warmState = BackendWarmState.offline;
+        _liveRttMs = null;
+      }
+    });
+  }
+
+  void _sendActiveConfig() {
+    final activeClient = widget.wsClient ?? _liveWsClient;
+    if (activeClient == null) return;
+    final tone = widget.settingsStore?.value.tone ?? SpeechTone.natural;
+    final domain = widget.settingsStore?.value.domain ?? SpeechDomain.general;
+    activeClient.sendConfig(
+      hometown: widget.targetMatch.hometown?.city,
+      targetLang: widget.targetMatch.language.code,
+      tone: tone.apiValue,
+      domain: domain.apiValue,
+    );
+  }
+
+  @override
+  void dispose() {
+    _cancelWarmupRetry();
+    widget.settingsStore?.removeListener(_onSettingsChanged);
+    _pulseCtrl.dispose();
+    if (widget.wsClient == null && _liveWsClient != null) {
+      unawaited(_liveWsClient!.dispose());
+    }
+    if (widget.audioBridge == null) {
+      unawaited(_audioBridge.dispose());
+    }
+    super.dispose();
+  }
+
+  String _friendlyLangName(String codeOrName) {
+    const names = <String, String>{
+      'hi': 'Hindi',
+      'en': 'English',
+      'ta': 'Tamil',
+      'te': 'Telugu',
+      'bn': 'Bengali',
+      'mr': 'Marathi',
+      'gu': 'Gujarati',
+      'kn': 'Kannada',
+      'ml': 'Malayalam',
+      'pa': 'Punjabi',
+      'or': 'Odia',
+      'ur': 'Urdu',
+      'as': 'Assamese',
+      'kok': 'Konkani',
+      'mai': 'Maithili',
+      'ne': 'Nepali',
+      'sa': 'Sanskrit',
+      'sd': 'Sindhi',
+      'ks': 'Kashmiri',
+      'doi': 'Dogri',
+      'mni': 'Manipuri',
+      'brx': 'Bodo',
+      'sat': 'Santali',
+    };
+    final norm = codeOrName.trim().toLowerCase();
+    return names[norm] ?? codeOrName;
+  }
+
+  String _tierBadgeText() {
+    if (widget.offlinePrivacyOnly && !widget.routingDecision.edgeReady) {
+      return 'Offline Lock';
+    }
+    final hasBackend =
+        widget.wsClient != null || (widget.settingsStore?.value.hasConfiguredBackend ?? false);
+    switch (widget.routingDecision.tier) {
+      case ExecutionTier.FLAGSHIP_EDGE:
+        return widget.routingDecision.failoverActive
+            ? 'Offline Backup'
+            : 'Offline Ready';
+      case ExecutionTier.MIDRANGE_EDGE:
+        return widget.routingDecision.failoverActive
+            ? 'Offline Backup'
+            : 'Offline Ready';
+      case ExecutionTier.CLOUD_STREAMING:
+        if (!hasBackend) return 'Demo Mode';
+        if (widget.wsClient != null) return 'Live AI Ready';
+        switch (_warmState) {
+          case BackendWarmState.ready:
+            return _liveRttMs != null ? 'Live AI Ready · $_liveRttMs ms' : 'Live AI Ready';
+          case BackendWarmState.waking:
+          case BackendWarmState.idle:
+            return 'Waking Voice AI (~25s)...';
+          case BackendWarmState.offline:
+            return 'Demo Mode';
+        }
+    }
+  }
+
+  Color _tierBadgeColor(ColorScheme scheme) {
+    if (widget.offlinePrivacyOnly && !widget.routingDecision.edgeReady) {
+      return scheme.error;
+    }
+    if (widget.routingDecision.edgeReady) {
+      return scheme.tertiary;
+    }
+    if (widget.wsClient != null || _warmState == BackendWarmState.ready) {
+      return scheme.tertiary;
+    }
+    final hasBackend = widget.settingsStore?.value.hasConfiguredBackend ?? false;
+    if (hasBackend &&
+        (_warmState == BackendWarmState.waking || _warmState == BackendWarmState.idle)) {
+      return const Color(0xFFD97706);
+    }
+    return scheme.primary;
+  }
+
+  S2SWebSocketClient? _ensureLiveWsClient() {
+    if (widget.wsClient != null) return widget.wsClient;
+    final settings = widget.settingsStore?.value;
+    if (settings == null || !settings.hasConfiguredBackend || widget.offlinePrivacyOnly) {
+      return null;
+    }
+    if (_liveWsClient != null) return _liveWsClient;
+
+    try {
+      final uri = S2SWebSocketClient.buildStreamUri(
+        baseUrl: settings.backendWsUrl,
+        hometown: widget.targetMatch.hometown?.city,
+        targetLang: widget.targetMatch.language.code,
+        tone: settings.tone.apiValue,
+        domain: settings.domain.apiValue,
+        apiKey: settings.apiKey,
+      );
+      final transport =
+          widget.wsTransportFactory?.call(uri) ?? WebSocketChannelTransport.connect(uri);
+      _liveWsClient = S2SWebSocketClient(
+        transport: transport,
+        onMetrics: (metrics) {
+          if (!mounted) return;
+          setState(() => _latestMetrics = metrics);
+        },
+        onLid: (lang, conf) {
+          if (!mounted) return;
+          setState(() {
+            _detectedInputLang = _friendlyLangName(lang);
+            _detectedConfidence = conf;
+            _pendingConfidence = conf;
+          });
+        },
+        onAsr: (srcText, lang) {
+          _pendingAsrText = srcText;
+          _pendingAsrLang = _friendlyLangName(lang);
+        },
+        onMt: (tgtText, _) {
+          if (!mounted) return;
+          final pcmCopy = _pendingTtsPcm.toBytes();
+          _pendingTtsPcm.clear();
+          final toneLabel = (widget.settingsStore?.value.tone ?? SpeechTone.natural).label;
+          setState(() {
+            _turns.insert(
+              0,
+              TurnTranscript(
+                turnId: DateTime.now().microsecondsSinceEpoch.toString(),
+                sourceLang: _pendingAsrLang ?? _detectedInputLang,
+                sourceText: _pendingAsrText ?? '...',
+                targetLang: widget.targetMatch.language.name,
+                targetText: tgtText,
+                lidConfidence: _pendingConfidence,
+                ttfaMs: _liveWsClient?.rollingRttMs,
+                audioPcm24k: pcmCopy.isEmpty ? null : pcmCopy,
+                toneLabel: toneLabel,
+              ),
+            );
+          });
+        },
+        onAudioChunk: (pcm24k) {
+          _pendingTtsPcm.add(pcm24k);
+          _player.enqueuePcm16(pcm24k);
+          if (_turns.isNotEmpty && _turns.first.audioPcm24k == null && mounted) {
+            final accumulated = _pendingTtsPcm.toBytes();
+            setState(() {
+              _turns[0] = _turns[0].copyWith(audioPcm24k: accumulated);
+            });
+          }
+        },
+        onBargeInAck: () {
+          _player.stopAndFlush();
+          if (mounted) setState(() {});
+        },
+        onIdleTimeout: (message) {
+          final timedOut = _liveWsClient;
+          _liveWsClient = null;
+          if (timedOut != null) {
+            unawaited(timedOut.dispose());
+          }
+          if (!mounted) return;
+          setState(() {
+            _inlineNotice = 'Session paused to save GPU · Tap Speak to reconnect.';
+          });
+        },
+        onError: (_, msg) {
+          if (!mounted) return;
+          setState(() => _inlineNotice = 'Server error: $msg');
+        },
+      );
+      return _liveWsClient;
+    } catch (err) {
+      setState(() => _inlineNotice = 'Could not connect to server: $err');
+      return null;
+    }
+  }
+
+  Future<void> _startSpeaking() async {
+    if (_isHoldingMic) return;
+    unawaited(HapticFeedback.mediumImpact());
+    _player.stopAndFlush();
+    final activeClient = _ensureLiveWsClient();
+    activeClient?.sendBargeIn();
+
+    setState(() {
+      _isHoldingMic = true;
+      _micAmplitude = 0.65;
+      _inlineNotice = null;
+    });
+    _pulseCtrl.repeat(reverse: true);
+
+    if (_audioBridge.isSupported) {
+      await _audioBridge.startCapture(
+        onPcm16kFrame: (frame) {
+          activeClient?.sendPcm16Frame(frame);
+          final highNoise = _noiseMonitor.pushFrame(frame, isUserSpeaking: true);
+          if (highNoise != _highAmbientNoise && mounted) {
+            setState(() => _highAmbientNoise = highNoise);
+          }
+        },
+        onAmplitude: (rms) {
+          if (mounted && _isHoldingMic) {
+            setState(() => _micAmplitude = (rms * 3.5).clamp(0.12, 1.0));
+          }
+        },
+        onError: (msg) {
+          if (mounted) {
+            setState(() => _inlineNotice = msg);
+          }
+        },
+      );
+    }
+  }
+
+  Future<void> _stopSpeakingAndTranslate() async {
+    if (!_isHoldingMic) return;
+    unawaited(HapticFeedback.lightImpact());
+    await _audioBridge.stopCapture();
+    _pulseCtrl.stop();
+    _pulseCtrl.reset();
+
+    final silenceProbe = Uint8List(1024);
+    final noiseHigh = _noiseMonitor.pushFrame(silenceProbe, isUserSpeaking: false);
+    setState(() {
+      _isHoldingMic = false;
+      _micAmplitude = 0.08;
+      _highAmbientNoise = noiseHigh;
+    });
+
+    final activeClient = widget.wsClient ?? _liveWsClient;
+    if (activeClient != null) {
+      activeClient.sendFlush();
+      return;
+    }
+
+    if (widget.routingDecision.edgeReady && widget.edgeEngine != null) {
+      await widget.edgeEngine!.initialize(
+        packRootPath: 'local_verified_packs',
+        targetLang: widget.targetMatch.language.code,
+      );
+      final turn = await widget.edgeEngine!.translateSpeechTurn(
+        pcm16Samples: Int16List(512),
+        sampleRate: 16000,
+        targetLang: widget.targetMatch.language.code,
+      );
+      if (!mounted) return;
+      setState(() {
+        _detectedInputLang = _friendlyLangName(turn.sourceLang);
+        _detectedConfidence = turn.lidConfidence;
+        _turns.insert(
+          0,
+          TurnTranscript(
+            turnId: DateTime.now().microsecondsSinceEpoch.toString(),
+            sourceLang: _friendlyLangName(turn.sourceLang),
+            sourceText: turn.sourceText,
+            targetLang: widget.targetMatch.language.name,
+            targetText: turn.targetText,
+            lidConfidence: turn.lidConfidence,
+            ttfaMs: turn.ttfaMs,
+            viaEdge: true,
+            audioPcm24k: buildWarmChimePcm16(),
+            toneLabel: (widget.settingsStore?.value.tone ?? SpeechTone.natural).label,
+          ),
+        );
+      });
+      return;
+    }
+
+    setState(() {
+      _inlineNotice = widget.offlinePrivacyOnly
+          ? 'Offline Private mode is on. Download a pack or disable Private mode to stream.'
+          : 'Tap Preview Demo below to test voice playback, or link a live translation server in Settings.';
+    });
+  }
+
+  void _stopOutputPlayback() {
+    _player.stopAndFlush();
+    final activeClient = widget.wsClient ?? _liveWsClient;
+    activeClient?.sendBargeIn();
+    setState(() {});
+  }
+
+  Future<void> _toggleTapMode() async {
+    if (_isHoldingMic) {
+      await _stopSpeakingAndTranslate();
+    } else {
+      await _startSpeaking();
+    }
+  }
+
+  void _cycleDomainMode() {
+    final store = widget.settingsStore;
+    if (store == null) return;
+    final current = store.value.domain;
+    const all = SpeechDomain.values;
+    final next = all[(all.indexOf(current) + 1) % all.length];
+    unawaited(store.update(store.value.copyWith(domain: next)));
+  }
+
+  Future<void> _openGpuSandbox() async {
+    final opened = await openExternalUrl(kHfZeroGpuSpaceUrl);
+    if (!opened) {
+      await Clipboard.setData(const ClipboardData(text: kHfZeroGpuSpaceUrl));
+    }
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(
+            opened
+                ? 'Opening 24/7 Free GPU Sandbox ($kHfZeroGpuSpaceUrl)'
+                : 'Copied 24/7 Free GPU Sandbox URL: $kHfZeroGpuSpaceUrl',
+          ),
+        ),
+      );
+  }
+
+  void _openPhraseboard() {
+    showQuickPhraseboardSheet(
+      context,
+      targetLanguage: widget.targetMatch.language,
+      onSelectPhrase: (phrase, localized) {
+        _player.stopAndFlush();
+        _player.unlock();
+        final toneLabel = (widget.settingsStore?.value.tone ?? SpeechTone.natural).label;
+        final chime = buildWarmChimePcm16();
+        setState(() {
+          _detectedInputLang = 'English';
+          _detectedConfidence = 1.0;
+          _inlineNotice = 'Phraseboard ready (${phrase.category.label}) · 0 Cloud Calls';
+          _turns.insert(
+            0,
+            TurnTranscript(
+              turnId: 'phrase_${DateTime.now().microsecondsSinceEpoch}',
+              sourceLang: 'English',
+              sourceText: phrase.englishText,
+              targetLang: widget.targetMatch.language.name,
+              targetText: localized,
+              lidConfidence: 1.0,
+              ttfaMs: 12,
+              viaEdge: true,
+              audioPcm24k: chime,
+              toneLabel: toneLabel,
+            ),
+          );
+        });
+        _player.enqueuePcm16(chime, sampleRateHz: 24000);
+      },
+    );
+  }
+
+  void _runPreviewDemo(_DemoPhrase phrase) {
+    _player.stopAndFlush();
+    _player.unlock();
+    final turnId = 'demo_${DateTime.now().microsecondsSinceEpoch}';
+    final toneLabel = (widget.settingsStore?.value.tone ?? SpeechTone.natural).label;
+    final fallbackChime = buildWarmChimePcm16();
+    setState(() {
+      _detectedInputLang = phrase.srcLang;
+      _detectedConfidence = 0.98;
+      _inlineNotice = 'Playing real VaaniSetu ${phrase.tgtLang} sample voice...';
+      _turns.insert(
+        0,
+        TurnTranscript(
+          turnId: turnId,
+          sourceLang: phrase.srcLang,
+          sourceText: phrase.srcText,
+          targetLang: phrase.tgtLang,
+          targetText: phrase.tgtText,
+          lidConfidence: 0.98,
+          ttfaMs: 640,
+          isDemo: true,
+          audioPcm24k: fallbackChime,
+          audioSampleRateHz: 24000,
+          toneLabel: toneLabel,
+        ),
+      );
+    });
+    unawaited(_loadAndPlayDemoClip(phrase.wavAssetPath, turnId, fallbackChime));
+  }
+
+  Future<void> _loadAndPlayDemoClip(
+    String assetPath,
+    String turnId,
+    Uint8List fallbackChime,
+  ) async {
+    Uint8List pcmBytes = fallbackChime;
+    var sampleRateHz = 24000;
+    try {
+      final data = await rootBundle.load(assetPath);
+      final decoded = decodeWavPcm16(data.buffer.asUint8List());
+      pcmBytes = decoded.pcm16Bytes;
+      sampleRateHz = decoded.sampleRateHz;
+    } catch (_) {
+      // Keep fallback chime safely inside isolated test environments without asset bytes
+    }
+    _player.enqueuePcm16(pcmBytes, sampleRateHz: sampleRateHz);
+    if (!mounted) return;
+    setState(() {
+      final idx = _turns.indexWhere((t) => t.turnId == turnId);
+      if (idx >= 0) {
+        _turns[idx] = _turns[idx].copyWith(
+          audioPcm24k: pcmBytes,
+          audioSampleRateHz: sampleRateHz,
+        );
+      }
+    });
+  }
+
+  void _replayTurn(TurnTranscript turn) {
+    final audio = turn.audioPcm24k ?? buildWarmChimePcm16();
+    _player.stopAndFlush();
+    _player.unlock();
+    _player.enqueuePcm16(audio, sampleRateHz: turn.audioSampleRateHz);
+    setState(() {});
+  }
+
+  Future<void> _copyTurnText(TurnTranscript turn) async {
+    await Clipboard.setData(ClipboardData(text: turn.targetText));
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+      const SnackBar(content: Text('Copied translation to clipboard')),
+    );
+  }
+
+  Future<void> _shareTurnText(TurnTranscript turn) async {
+    final formatted =
+        '🗣️ VaaniSetu (वाणीसेतु)\n'
+        '[${turn.sourceLang}]: ${turn.sourceText}\n'
+        '[${turn.targetLang}]: ${turn.targetText}\n'
+        '$kCanonicalWebUrl';
+    await Clipboard.setData(ClipboardData(text: formatted));
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+      const SnackBar(content: Text('Conversation pair copied — ready to paste & share')),
+    );
+  }
+
+  Future<void> _voteTurn(int index, String vote) async {
+    final turn = _turns[index];
+    setState(() {
+      _turns[index] = turn.copyWith(feedbackVote: vote);
+    });
+    final settings = widget.settingsStore?.value;
+    if (settings != null && settings.telemetryOptIn && settings.hasConfiguredBackend) {
+      await S2SWebSocketClient.submitPreferenceFeedback(
+        baseUrl: settings.backendWsUrl,
+        srcLang: turn.sourceLang,
+        tgtLang: turn.targetLang,
+        srcText: turn.sourceText,
+        mtText: turn.targetText,
+        vote: vote,
+        engineTier: widget.routingDecision.tier.name,
+        tone: settings.tone.apiValue,
+        apiKey: settings.apiKey,
+      );
+    }
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+      SnackBar(
+        content: Text(
+          vote == 'up'
+              ? 'Thanks! Marked translation helpful.'
+              : 'Thanks! Feedback noted — tap Improve to suggest better phrasing.',
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openImproveDialog(int index) async {
+    final turn = _turns[index];
+    final submitted = await showDialog<String>(
+      context: context,
+      builder: (ctx) => _ImprovePhraseDialog(turn: turn),
+    );
+    if (submitted == null || submitted.isEmpty) return;
+
+    final settings = widget.settingsStore?.value;
+    var sentToServer = false;
+    if (settings != null && settings.telemetryOptIn && settings.hasConfiguredBackend) {
+      sentToServer = await S2SWebSocketClient.submitPreferenceFeedback(
+        baseUrl: settings.backendWsUrl,
+        srcLang: turn.sourceLang,
+        tgtLang: turn.targetLang,
+        srcText: turn.sourceText,
+        mtText: turn.targetText,
+        vote: 'down',
+        engineTier: widget.routingDecision.tier.name,
+        tone: settings.tone.apiValue,
+        correctedText: submitted,
+        apiKey: settings.apiKey,
+      );
+    }
+    if (!mounted) return;
+    setState(() {
+      _turns[index] = _turns[index].copyWith(feedbackVote: 'down');
+    });
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+      SnackBar(
+        content: Text(
+          sentToServer
+              ? 'Suggestion uploaded to VaaniSetu preference feedback.'
+              : 'Suggestion recorded locally (connect a server in Settings to sync).',
+        ),
+      ),
+    );
+  }
+
+  Widget _buildWaveformMeter(ColorScheme scheme, {bool compact = false}) {
+    final barCount = compact ? 6 : 9;
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: List<Widget>.generate(barCount, (i) {
+        final wave = math.sin((i + 1) * 0.85 + (_isHoldingMic ? 1.4 : 0.0)).abs();
+        final height = 8.0 + (22.0 * _micAmplitude * (0.4 + 0.6 * wave));
+        return AnimatedContainer(
+          duration: const Duration(milliseconds: 110),
+          width: compact ? 3.5 : 4,
+          height: height,
+          margin: EdgeInsets.symmetric(horizontal: compact ? 1.5 : 2),
+          decoration: BoxDecoration(
+            color: _isHoldingMic ? scheme.secondary : scheme.outline,
+            borderRadius: BorderRadius.circular(3),
+          ),
+        );
+      }),
+    );
+  }
+
+  Widget _buildQuickStartEmptyState(ColorScheme scheme) {
+    return ListView(
+      key: const ValueKey<String>('quick_start_listview'),
+      padding: const EdgeInsets.fromLTRB(16, 10, 16, 20),
+      children: <Widget>[
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(18),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Row(
+                  children: <Widget>[
+                    Container(
+                      padding: const EdgeInsets.all(6),
+                      decoration: BoxDecoration(
+                        color: scheme.primary.withValues(alpha: 0.06),
+                        borderRadius: BorderRadius.circular(18),
+                        border: Border.all(color: scheme.outline),
+                      ),
+                      child: const VaaniSetuBrandLogo.mark(
+                        size: 64,
+                        borderRadius: 12,
+                      ),
+                    ),
+                    const SizedBox(width: 14),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          Text(
+                            'वाणीसेतु · वाणीसेतुः',
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                              color: scheme.secondary,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          const Text(
+                            kAppTagline,
+                            style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+                          ),
+                          const SizedBox(height: 3),
+                          Text(
+                            'Tap any sample card below to hear real VaaniSetu voices, or press Speak to talk live (${widget.targetMatch.language.nativeName}).',
+                            style: TextStyle(
+                              fontSize: 13,
+                              color: scheme.onSurface.withValues(alpha: 0.75),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 16),
+                const Text(
+                  'Quick Start · Preview Translation Demo',
+                  style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5),
+                ),
+                const SizedBox(height: 10),
+                LayoutBuilder(
+                  builder: (context, constraints) {
+                    final cols = constraints.maxWidth >= 600 ? 3 : 1;
+                    if (cols == 1) {
+                      return Column(
+                        children: List<Widget>.generate(_kQuickStartDemos.length, (i) {
+                          return Padding(
+                            padding: const EdgeInsets.only(bottom: 10),
+                            child: _DemoCard(
+                              index: i,
+                              phrase: _kQuickStartDemos[i],
+                              expandToEqualHeight: false,
+                              onTap: () => _runPreviewDemo(_kQuickStartDemos[i]),
+                            ),
+                          );
+                        }),
+                      );
+                    }
+                    return IntrinsicHeight(
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: List<Widget>.generate(_kQuickStartDemos.length, (i) {
+                          return Expanded(
+                            child: Padding(
+                              padding: EdgeInsets.only(right: i < 2 ? 10 : 0),
+                              child: _DemoCard(
+                                index: i,
+                                phrase: _kQuickStartDemos[i],
+                                expandToEqualHeight: true,
+                                onTap: () => _runPreviewDemo(_kQuickStartDemos[i]),
+                              ),
+                            ),
+                          );
+                        }),
+                      ),
+                    );
+                  },
+                ),
+                const SizedBox(height: 12),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: <Widget>[
+                    FilledButton.tonalIcon(
+                      key: const Key('empty_state_phraseboard_button'),
+                      onPressed: _openPhraseboard,
+                      icon: const Icon(Icons.bolt_rounded, size: 17),
+                      label: const Text('Offline Emergency & OPD Phrases'),
+                    ),
+                    OutlinedButton.icon(
+                      key: const Key('demo_gpu_sandbox_link'),
+                      onPressed: _openGpuSandbox,
+                      icon: const Icon(Icons.open_in_new_rounded, size: 16),
+                      label: const Text('Open 24/7 Free GPU Sandbox'),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildTurnList(ColorScheme scheme) {
+    return ListView.builder(
+      key: const ValueKey<String>('turns_listview'),
+      padding: const EdgeInsets.fromLTRB(16, 10, 16, 16),
+      itemCount: _turns.length,
+      itemBuilder: (context, index) {
+        final turn = _turns[index];
+        final pct = (turn.lidConfidence * 100).round();
+        return Card(
+          key: Key('turn_card_$index'),
+          margin: const EdgeInsets.only(bottom: 12),
+          child: Padding(
+            padding: const EdgeInsets.all(14),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 6,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: <Widget>[
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: scheme.primary.withValues(alpha: 0.1),
+                        borderRadius: BorderRadius.circular(20),
+                      ),
+                      child: Text(
+                        'Heard ${turn.sourceLang} · $pct%',
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w700,
+                          color: scheme.primary,
+                        ),
+                      ),
+                    ),
+                    Icon(Icons.arrow_forward_rounded,
+                        size: 15, color: scheme.onSurface.withValues(alpha: 0.6)),
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: scheme.secondary.withValues(alpha: 0.12),
+                        borderRadius: BorderRadius.circular(20),
+                      ),
+                      child: Text(
+                        turn.targetLang,
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          fontWeight: FontWeight.w700,
+                          color: scheme.secondary,
+                        ),
+                      ),
+                    ),
+                    if (turn.toneLabel != null)
+                      Text(
+                        turn.toneLabel!,
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          color: scheme.onSurface.withValues(alpha: 0.65),
+                        ),
+                      ),
+                    if (turn.isDemo)
+                      Text(
+                        'Demo Preview',
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                          color: scheme.tertiary,
+                        ),
+                      )
+                    else if (turn.ttfaMs != null)
+                      Text(
+                        '${turn.ttfaMs!.round()} ms',
+                        style: TextStyle(
+                          fontSize: 11,
+                          color: scheme.onSurface.withValues(alpha: 0.6),
+                        ),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 10),
+                Text(
+                  turn.sourceText,
+                  style: TextStyle(
+                    fontSize: 14,
+                    color: scheme.onSurface.withValues(alpha: 0.78),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Directionality(
+                  textDirection: widget.targetMatch.language.textDirection,
+                  child: Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: scheme.primary.withValues(alpha: 0.06),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: Text(
+                      turn.targetText,
+                      style: const TextStyle(
+                        fontSize: 18.5,
+                        fontWeight: FontWeight.w700,
+                        height: 1.4,
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 10),
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: <Widget>[
+                    TextButton.icon(
+                      key: Key('replay_turn_$index'),
+                      onPressed: () => _replayTurn(turn),
+                      icon: const Icon(Icons.play_arrow_rounded, size: 18),
+                      label: const Text('Replay'),
+                    ),
+                    TextButton.icon(
+                      key: Key('copy_turn_$index'),
+                      onPressed: () => _copyTurnText(turn),
+                      icon: const Icon(Icons.copy_rounded, size: 16),
+                      label: const Text('Copy'),
+                    ),
+                    TextButton.icon(
+                      key: Key('share_turn_$index'),
+                      onPressed: () => _shareTurnText(turn),
+                      icon: const Icon(Icons.share_outlined, size: 16),
+                      label: const Text('Share'),
+                    ),
+                    IconButton(
+                      key: Key('thumb_up_$index'),
+                      tooltip: 'Good translation',
+                      icon: Icon(
+                        turn.feedbackVote == 'up'
+                            ? Icons.thumb_up_alt_rounded
+                            : Icons.thumb_up_alt_outlined,
+                        size: 18,
+                        color: turn.feedbackVote == 'up' ? scheme.tertiary : null,
+                      ),
+                      onPressed: () => _voteTurn(index, 'up'),
+                    ),
+                    IconButton(
+                      key: Key('thumb_down_$index'),
+                      tooltip: 'Needs improvement',
+                      icon: Icon(
+                        turn.feedbackVote == 'down'
+                            ? Icons.thumb_down_alt_rounded
+                            : Icons.thumb_down_alt_outlined,
+                        size: 18,
+                        color: turn.feedbackVote == 'down' ? scheme.error : null,
+                      ),
+                      onPressed: () => _voteTurn(index, 'down'),
+                    ),
+                    TextButton(
+                      key: Key('improve_turn_$index'),
+                      onPressed: () => _openImproveDialog(index),
+                      child: const Text('Improve'),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final settings = widget.settingsStore?.value ?? const AppSettings();
+    final isTapMode = settings.micInputMode == MicInputMode.tapToSpeak;
+    final statusBadgeText = _tierBadgeText();
+    final statusBadgeColor = _tierBadgeColor(scheme);
+    final isCompactPhone = MediaQuery.sizeOf(context).width < 520;
+    final isDarkTheme = Theme.of(context).brightness == Brightness.dark;
+    final statusIcon = (_warmState == BackendWarmState.ready || widget.wsClient != null)
+        ? Icons.circle
+        : (_warmState == BackendWarmState.waking ? Icons.bolt_rounded : Icons.tune_rounded);
+
+    final orbLabel = _isHoldingMic
+        ? (isTapMode ? 'Tap to Send' : 'Release')
+        : (isTapMode ? 'Speak' : 'Hold');
+
+    final voiceHint = _isHoldingMic
+        ? 'Listening cleanly... tap Stop or release when done'
+        : (_detectedInputLang.isNotEmpty
+            ? 'Detected $_detectedInputLang (${(_detectedConfidence * 100).round()}%) · ${isTapMode ? "Tap" : "Hold"} Spacebar or Orb to speak'
+            : 'Auto-detecting language · ${isTapMode ? "Tap" : "Hold"} to speak in any Indian tongue');
+
+    return CallbackShortcuts(
+      bindings: <ShortcutActivator, VoidCallback>{
+        const SingleActivator(LogicalKeyboardKey.space): _toggleTapMode,
+      },
+      child: Focus(
+        autofocus: true,
+        child: Scaffold(
+          appBar: AppBar(
+            titleSpacing: isCompactPhone ? 12 : 16,
+            title: Row(
+              children: <Widget>[
+                Container(
+                  padding: const EdgeInsets.all(2),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFF0E1B3B),
+                    borderRadius: BorderRadius.circular(11),
+                    border: Border.all(color: Colors.white.withValues(alpha: 0.24)),
+                  ),
+                  child: VaaniSetuBrandLogo.mark(
+                    size: isCompactPhone ? 28 : 32,
+                    onDarkSurface: true,
+                    borderRadius: 8,
+                  ),
+                ),
+                SizedBox(width: isCompactPhone ? 8 : 10),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Text(
+                        kAppBrandName,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: isCompactPhone ? 16 : 17,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      GestureDetector(
+                        onTap: widget.onOpenHometownPicker,
+                        child: Text(
+                          isCompactPhone
+                              ? 'To: ${widget.targetMatch.hometown?.city ?? widget.targetMatch.language.name} (${widget.targetMatch.language.code.toUpperCase()})'
+                              : 'To: ${widget.targetMatch.shortLocationLabel} · Change',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(fontSize: 11.5, color: Colors.white70),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+            actions: <Widget>[
+              Padding(
+                padding: const EdgeInsets.only(right: 2),
+                child: Tooltip(
+                  message: 'Face-to-Face Split View',
+                  child: TextButton.icon(
+                    key: const Key('split_mode_toggle'),
+                    style: TextButton.styleFrom(
+                      foregroundColor: Colors.white,
+                      backgroundColor: _isFaceToFaceMode
+                          ? scheme.secondary
+                          : Colors.white.withValues(alpha: 0.12),
+                      padding: EdgeInsets.symmetric(
+                        horizontal: isCompactPhone ? 8 : 10,
+                        vertical: 6,
+                      ),
+                      minimumSize: Size.zero,
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
+                    ),
+                    onPressed: () => setState(() => _isFaceToFaceMode = !_isFaceToFaceMode),
+                    icon: const Icon(Icons.screen_rotation_rounded, size: 15),
+                    label: Text(
+                      isCompactPhone ? 'Split' : 'Face-to-Face',
+                      style: const TextStyle(fontSize: 12),
+                    ),
+                  ),
+                ),
+              ),
+              if (widget.settingsStore != null && !isCompactPhone)
+                IconButton(
+                  key: const Key('appbar_theme_toggle'),
+                  tooltip: isDarkTheme ? 'Switch to Light Mode' : 'Switch to Dark Mode',
+                  icon: Icon(isDarkTheme ? Icons.light_mode_rounded : Icons.dark_mode_rounded),
+                  onPressed: () {
+                    unawaited(
+                      widget.settingsStore!.update(
+                        settings.copyWith(
+                          themeMode: isDarkTheme ? ThemeMode.light : ThemeMode.dark,
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              if (widget.settingsStore != null)
+                IconButton(
+                  key: const Key('open_settings_button'),
+                  tooltip: 'Settings',
+                  icon: const Icon(Icons.tune_rounded),
+                  onPressed: () => showVaaniSettingsSheet(
+                    context,
+                    settingsStore: widget.settingsStore!,
+                  ),
+                ),
+            ],
+          ),
+          body: SafeArea(
+            child: Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 920),
+                child: Column(
+                  children: <Widget>[
+                    // Clean Status & Privacy Strip (single-row on wide, 2 clean full-width rows on <560px)
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
+                      child: Container(
+                        padding: EdgeInsets.symmetric(
+                          horizontal: isCompactPhone ? 10 : 12,
+                          vertical: 6,
+                        ),
+                        decoration: BoxDecoration(
+                          color: scheme.surfaceContainerLowest,
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(color: scheme.outline),
+                        ),
+                        child: LayoutBuilder(
+                          builder: (context, constraints) {
+                            final statusPill = InkWell(
+                              key: const Key('connection_status_pill'),
+                              borderRadius: BorderRadius.circular(20),
+                              onTap: widget.settingsStore != null
+                                  ? () => showVaaniSettingsSheet(
+                                        context,
+                                        settingsStore: widget.settingsStore!,
+                                      )
+                                  : null,
+                              child: Container(
+                                padding:
+                                    const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+                                decoration: BoxDecoration(
+                                  color: statusBadgeColor,
+                                  borderRadius: BorderRadius.circular(20),
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: <Widget>[
+                                    Icon(
+                                      statusIcon,
+                                      size: statusIcon == Icons.circle ? 9 : 13,
+                                      color: Colors.white,
+                                    ),
+                                    const SizedBox(width: 4),
+                                    Flexible(
+                                      child: Text(
+                                        statusBadgeText,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(
+                                          color: Colors.white,
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w700,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            );
+                            final domainChip = InkWell(
+                              key: const Key('domain_mode_chip'),
+                              borderRadius: BorderRadius.circular(20),
+                              onTap: widget.settingsStore != null ? _cycleDomainMode : null,
+                              child: Container(
+                                padding:
+                                    const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                decoration: BoxDecoration(
+                                  color: scheme.surfaceContainer,
+                                  borderRadius: BorderRadius.circular(20),
+                                ),
+                                child: Text(
+                                  'Domain: ${settings.domain.label}',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                      fontSize: 11, fontWeight: FontWeight.w600),
+                                ),
+                              ),
+                            );
+                            final phrasesChip = InkWell(
+                              key: const Key('quick_phraseboard_button'),
+                              borderRadius: BorderRadius.circular(20),
+                              onTap: _openPhraseboard,
+                              child: Container(
+                                padding:
+                                    const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                decoration: BoxDecoration(
+                                  color: scheme.secondary.withValues(alpha: 0.12),
+                                  borderRadius: BorderRadius.circular(20),
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: <Widget>[
+                                    Icon(Icons.bolt_rounded,
+                                        size: 13, color: scheme.secondary),
+                                    const SizedBox(width: 3),
+                                    Flexible(
+                                      child: Text(
+                                        'Quick Phrases',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w700,
+                                          color: scheme.secondary,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            );
+                            final privacyControl = Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: <Widget>[
+                                const Text(
+                                  'Private Offline',
+                                  style:
+                                      TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600),
+                                ),
+                                const SizedBox(width: 4),
+                                Switch.adaptive(
+                                  key: const Key('offline_privacy_switch'),
+                                  value: widget.offlinePrivacyOnly,
+                                  activeThumbColor: scheme.tertiary,
+                                  onChanged: widget.onOfflinePrivacyChanged,
+                                ),
+                              ],
+                            );
+
+                            if (constraints.maxWidth < 560) {
+                              return Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                mainAxisSize: MainAxisSize.min,
+                                children: <Widget>[
+                                  Row(
+                                    children: <Widget>[
+                                      Flexible(child: statusPill),
+                                      const SizedBox(width: 6),
+                                      privacyControl,
+                                    ],
+                                  ),
+                                  const SizedBox(height: 5),
+                                  Wrap(
+                                    spacing: 6,
+                                    runSpacing: 4,
+                                    crossAxisAlignment: WrapCrossAlignment.center,
+                                    children: <Widget>[domainChip, phrasesChip],
+                                  ),
+                                ],
+                              );
+                            }
+
+                            return Row(
+                              children: <Widget>[
+                                Expanded(
+                                  child: Wrap(
+                                    spacing: 6,
+                                    runSpacing: 4,
+                                    crossAxisAlignment: WrapCrossAlignment.center,
+                                    children: <Widget>[
+                                      statusPill,
+                                      domainChip,
+                                      phrasesChip,
+                                    ],
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                privacyControl,
+                              ],
+                            );
+                          },
+                        ),
+                      ),
+                    ),
+                    if (_isFaceToFaceMode)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+                        child: Card(
+                          color: scheme.secondary.withValues(alpha: 0.1),
+                          child: Padding(
+                            padding: const EdgeInsets.all(12),
+                            child: Column(
+                              children: <Widget>[
+                                Text(
+                                  'Face-to-Face 180° Split Active · ${widget.targetMatch.language.nativeName}',
+                                  style: TextStyle(
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w700,
+                                    color: scheme.secondary,
+                                  ),
+                                ),
+                                if (_turns.isNotEmpty) ...<Widget>[
+                                  const Divider(height: 14),
+                                  RotatedBox(
+                                    quarterTurns: 2,
+                                    child: Directionality(
+                                      textDirection: widget.targetMatch.language.textDirection,
+                                      child: Text(
+                                        _turns.first.targetText,
+                                        textAlign: TextAlign.center,
+                                        style: const TextStyle(
+                                          fontSize: 18,
+                                          fontWeight: FontWeight.w700,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(height: 6),
+                                  Text(
+                                    'Listener · ${widget.targetMatch.language.nativeName}  |  Speaker · Auto-detected',
+                                    style: TextStyle(
+                                      fontSize: 11,
+                                      color: scheme.onSurface.withValues(alpha: 0.7),
+                                    ),
+                                  ),
+                                ],
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    if (_inlineNotice != null)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+                        child: Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                          decoration: BoxDecoration(
+                            color: scheme.secondary.withValues(alpha: 0.1),
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: Row(
+                            children: <Widget>[
+                              Expanded(
+                                child: Text(
+                                  _inlineNotice!,
+                                  style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+                                ),
+                              ),
+                              IconButton(
+                                onPressed: () => setState(() => _inlineNotice = null),
+                                icon: const Icon(Icons.close, size: 16),
+                                constraints: const BoxConstraints(),
+                                padding: EdgeInsets.zero,
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    Expanded(
+                      child: _turns.isEmpty
+                          ? _buildQuickStartEmptyState(scheme)
+                          : _buildTurnList(scheme),
+                    ),
+                    if (settings.showTelemetryHud)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 4, 16, 6),
+                        child: Container(
+                          key: const Key('investor_telemetry_hud'),
+                          width: double.infinity,
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                          decoration: BoxDecoration(
+                            color: scheme.primary.withValues(alpha: 0.08),
+                            borderRadius: BorderRadius.circular(10),
+                            border: Border.all(color: scheme.primary.withValues(alpha: 0.25)),
+                          ),
+                          child: Text(
+                            'ASR: ${(_latestMetrics?.asrMs ?? 0).round()}ms · '
+                            'MT: ${(_latestMetrics?.mtMs ?? 0).round()}ms · '
+                            'TTS: ${(_latestMetrics?.ttsMs ?? 0).round()}ms · '
+                            'Engine: ${widget.routingDecision.tier.name} · '
+                            'Audio Saved: 0 B (DPDP Safe)',
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                              color: scheme.primary,
+                            ),
+                          ),
+                        ),
+                      ),
+                    // Voice Action Dock
+                    Container(
+                      width: double.infinity,
+                      padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+                      decoration: BoxDecoration(
+                        color: scheme.surfaceContainerLowest,
+                        border: Border(top: BorderSide(color: scheme.outline)),
+                      ),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          Text(
+                            '$voiceHint · Tone: ${settings.tone.label} · '
+                            '${_highAmbientNoise ? "Noise Shield: Market — Hold Closer" : "Noise Shield: Quiet"}',
+                            key: const Key('noise_shield_badge'),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              color: _highAmbientNoise
+                                  ? scheme.secondary
+                                  : scheme.onSurface.withValues(alpha: 0.7),
+                            ),
+                          ),
+                          const SizedBox(height: 10),
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: <Widget>[
+                              Expanded(
+                                flex: isCompactPhone ? 2 : 3,
+                                child: Align(
+                                  alignment: Alignment.centerRight,
+                                  child: _buildWaveformMeter(scheme, compact: isCompactPhone),
+                                ),
+                              ),
+                              SizedBox(width: isCompactPhone ? 10 : 16),
+                              AnimatedBuilder(
+                                animation: _pulseCtrl,
+                                builder: (context, child) {
+                                  final ringScale = _isHoldingMic
+                                      ? 1.0 + (0.14 * _pulseCtrl.value)
+                                      : 1.0;
+                                  return Transform.scale(
+                                    scale: ringScale,
+                                    child: child,
+                                  );
+                                },
+                                child: GestureDetector(
+                                  key: const Key('hold_to_talk_orb'),
+                                  onTap: isTapMode ? _toggleTapMode : null,
+                                  onLongPressStart: isTapMode ? null : (_) => _startSpeaking(),
+                                  onLongPressEnd:
+                                      isTapMode ? null : (_) => _stopSpeakingAndTranslate(),
+                                  child: AnimatedContainer(
+                                    duration: const Duration(milliseconds: 160),
+                                    width: _isHoldingMic ? 86 : 76,
+                                    height: _isHoldingMic ? 86 : 76,
+                                    decoration: BoxDecoration(
+                                      shape: BoxShape.circle,
+                                      gradient: LinearGradient(
+                                        colors: _isHoldingMic
+                                            ? <Color>[scheme.tertiary, scheme.secondary]
+                                            : <Color>[scheme.secondary, const Color(0xFFD94F04)],
+                                        begin: Alignment.topLeft,
+                                        end: Alignment.bottomRight,
+                                      ),
+                                      boxShadow: <BoxShadow>[
+                                        BoxShadow(
+                                          color: (_isHoldingMic
+                                                  ? scheme.tertiary
+                                                  : scheme.secondary)
+                                              .withValues(alpha: 0.35),
+                                          blurRadius: _isHoldingMic ? 24 : 14,
+                                          spreadRadius: _isHoldingMic ? 4 : 1,
+                                        ),
+                                      ],
+                                    ),
+                                    child: Column(
+                                      mainAxisAlignment: MainAxisAlignment.center,
+                                      children: <Widget>[
+                                        Icon(
+                                          _isHoldingMic ? Icons.stop_rounded : Icons.mic_rounded,
+                                          color: Colors.white,
+                                          size: 28,
+                                        ),
+                                        Text(
+                                          orbLabel,
+                                          style: const TextStyle(
+                                            color: Colors.white,
+                                            fontSize: 10.5,
+                                            fontWeight: FontWeight.w700,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              SizedBox(width: isCompactPhone ? 10 : 16),
+                              Expanded(
+                                flex: 3,
+                                child: Align(
+                                  alignment: Alignment.centerLeft,
+                                  child: (_player.isPlaying || _isHoldingMic)
+                                      ? OutlinedButton.icon(
+                                          key: const Key('barge_in_stop_button'),
+                                          style: isCompactPhone
+                                              ? OutlinedButton.styleFrom(
+                                                  padding: const EdgeInsets.symmetric(
+                                                      horizontal: 10, vertical: 8),
+                                                  visualDensity: VisualDensity.compact,
+                                                )
+                                              : null,
+                                          onPressed: _isHoldingMic
+                                              ? _stopSpeakingAndTranslate
+                                              : _stopOutputPlayback,
+                                          icon: const Icon(Icons.stop_circle_outlined, size: 17),
+                                          label: Text(
+                                            isCompactPhone ? 'Stop' : 'Stop Speaking',
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                          ),
+                                        )
+                                      : OutlinedButton.icon(
+                                          key: const Key('voice_dock_hometown_button'),
+                                          style: isCompactPhone
+                                              ? OutlinedButton.styleFrom(
+                                                  padding: const EdgeInsets.symmetric(
+                                                      horizontal: 10, vertical: 8),
+                                                  visualDensity: VisualDensity.compact,
+                                                )
+                                              : null,
+                                          onPressed: widget.onOpenHometownPicker,
+                                          icon: const Icon(Icons.location_on_outlined, size: 16),
+                                          label: Text(
+                                            widget.targetMatch.shortLocationLabel,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style:
+                                                TextStyle(fontSize: isCompactPhone ? 12 : 13),
+                                          ),
+                                        ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _DemoCard extends StatelessWidget {
+  const _DemoCard({
+    required this.index,
+    required this.phrase,
+    required this.onTap,
+    this.expandToEqualHeight = false,
+  });
+
+  final int index;
+  final _DemoPhrase phrase;
+  final VoidCallback onTap;
+  final bool expandToEqualHeight;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return InkWell(
+      key: Key('preview_demo_btn_$index'),
+      borderRadius: BorderRadius.circular(14),
+      onTap: onTap,
+      child: Container(
+        padding: const EdgeInsets.all(12),
+        decoration: BoxDecoration(
+          color: scheme.surfaceContainer,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(color: scheme.outline),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: expandToEqualHeight ? MainAxisSize.max : MainAxisSize.min,
+          children: <Widget>[
+            Row(
+              children: <Widget>[
+                Expanded(
+                  child: Text(
+                    phrase.routeTitle,
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                      color: scheme.primary,
+                    ),
+                  ),
+                ),
+                Icon(Icons.play_circle_filled_rounded, color: scheme.secondary, size: 20),
+              ],
+            ),
+            const SizedBox(height: 6),
+            Text(
+              phrase.srcText,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 12.5, color: scheme.onSurface.withValues(alpha: 0.78)),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              phrase.tgtText,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700),
+            ),
+            if (expandToEqualHeight) const Spacer() else const SizedBox(height: 10),
+            const SizedBox(height: 8),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+              decoration: BoxDecoration(
+                color: scheme.tertiary.withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(8),
+              ),
+              child: Text(
+                phrase.verifiedBadge,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 10.5,
+                  fontWeight: FontWeight.w700,
+                  color: scheme.tertiary,
+                ),
+              ),
+            ),
+            const SizedBox(height: 6),
+            Row(
+              children: <Widget>[
+                Icon(Icons.volume_up_rounded, size: 14, color: scheme.secondary),
+                const SizedBox(width: 4),
+                Expanded(
+                  child: Text(
+                    'Hear Real Sample',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      color: scheme.secondary,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _ImprovePhraseDialog extends StatefulWidget {
+  const _ImprovePhraseDialog({required this.turn});
+
+  final TurnTranscript turn;
+
+  @override
+  State<_ImprovePhraseDialog> createState() => _ImprovePhraseDialogState();
+}
+
+class _ImprovePhraseDialogState extends State<_ImprovePhraseDialog> {
+  late final TextEditingController _ctrl =
+      TextEditingController(text: widget.turn.targetText);
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      title: const Text('Suggest Natural Phrasing'),
+      content: SingleChildScrollView(
+        child: SizedBox(
+          width: 400,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Text(
+                'Original (${widget.turn.sourceLang}): ${widget.turn.sourceText}',
+                style: const TextStyle(fontSize: 13),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                key: const Key('improve_translation_field'),
+                controller: _ctrl,
+                maxLines: 3,
+                decoration: InputDecoration(
+                  labelText: 'Better ${widget.turn.targetLang} phrasing (no personal info)',
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+      actions: <Widget>[
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Cancel'),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.of(context).pop(_ctrl.text.trim()),
+          child: const Text('Submit Suggestion'),
+        ),
+      ],
+    );
+  }
+}

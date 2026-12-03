@@ -1,0 +1,96 @@
+name: VaaniSetu Mobile Offline Builds (Android APK & iOS)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "app_mobile_web/**"
+      - ".github/workflows/build_mobile.yml"
+
+jobs:
+  build-android-apk:
+    name: Build Android Release APK (ARM64 Offline FFI)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: app_mobile_web
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Flutter Stable
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Install Dart & Native Dependencies
+        run: flutter pub get
+
+      - name: Run Static Analyzer
+        run: flutter analyze
+
+      - name: Run Flutter Widget & Offline Tests
+        run: flutter test
+
+      - name: Build Android Split-Per-ABI Release APK
+        run: flutter build apk --release --split-per-abi
+
+      - name: Rename Canonical ARM64 Release APK
+        run: |
+          cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk \
+             build/app/outputs/flutter-apk/VaaniSetu-v1.0-arm64-v8a.apk
+
+      - name: Upload VaaniSetu Android APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: VaaniSetu-v1.0-android-apk
+          path: |
+            app_mobile_web/build/app/outputs/flutter-apk/VaaniSetu-v1.0-arm64-v8a.apk
+            app_mobile_web/build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk
+          if-no-files-found: error
+
+  build-ios-unsigned:
+    name: Build iOS Unsigned Bundle (TestFlight Ready)
+    runs-on: macos-latest
+    defaults:
+      run:
+        working-directory: app_mobile_web
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Flutter Stable
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Install Dependencies
+        run: flutter pub get
+
+      - name: Analyze & Test iOS Build Target
+        run: flutter analyze && flutter test
+
+      - name: Build Unsigned iOS Release Bundle
+        run: flutter build ios --release --no-codesign
+
+      - name: Package Unsigned Payload IPA
+        run: |
+          mkdir -p build/ios/ipa/Payload
+          cp -r build/ios/iphoneos/Runner.app build/ios/ipa/Payload/
+          cd build/ios/ipa && zip -r VaaniSetu-v1.0-unsigned.ipa Payload
+
+      - name: Upload Unsigned iOS IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: VaaniSetu-v1.0-ios-unsigned
+          path: app_mobile_web/build/ios/ipa/VaaniSetu-v1.0-unsigned.ipa
+          if-no-files-found: error

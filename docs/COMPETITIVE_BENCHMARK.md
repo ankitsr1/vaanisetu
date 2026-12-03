@@ -1,0 +1,21 @@
+# VaaniSetu Competitive Benchmark Matrix (December 2026)
+
+> **Scope:** Honest engineering comparison across offline execution, all 22 scheduled Indian languages, unit economics, and DPDP compliance—grounded strictly in verified VaaniSetu repository measurements.
+
+| Dimension | **VaaniSetu (`Quantum Mind Network`)** | **Google Translate + Gemini 4 Live** *(Dec 2026)* | **Sarvam AI** | **Bhashini** |
+| --- | --- | --- | --- | --- |
+| **True Offline Mobile S2S (Airplane Mode)** | **Yes** (`sherpa-onnx` IndicConformer INT8 `188.44 MB`/lang + CT2 INT8 `330.67 MB` + Mithi `197 MB`) | Tightly restricted (offline text/camera across 59 langs; offline live S2S locked to flagship Pixel Hindi–English) | Cloud API focus | Cloud API / public research focus |
+| **22 Scheduled Direct Indic-to-Indic** | **Yes (`22×22 + En`):** Direct Indic-Indic CT2 INT8 (`0.00%` chrF++ quantization drop) without English pivot | Global 70+ live speech langs optimized around major hubs; uneven depth on Santali, Bodo, Dogri, Maithili, Manipuri | Strong on top ~10–11 Indian languages | Broad academic coverage via heterogeneous endpoints |
+| **UX for Tier-2/3 & Non-Literate Users** | **Hometown / 6-digit PIN picker once** + 100% Auto-LID + Offline OPD/Travel Quick Phraseboard + 180° Face-to-Face Split | Multi-mode UI (Text / Camera / Conversation / Headphone Live Translate) | Developer SDKs & enterprise bots | Portal / developer utility APIs |
+| **Verified Edge CPU Latency** | ASR CPU RTF **`0.17–0.26`** (`3.9–5.8×` faster than real-time) · MT CPU **`511–1123 ms`** | Sub-2s cloud streaming *(requires online connection)* | Cloud API streaming (~500–900 ms) | Variable across third-party backends |
+| **Air-Gapped On-Prem / Hospital Kiosk** | **Yes** (RAM-only audio, `VAANISETU_LICENSE_MODE=commercial_clean` MIT/Apache-2.0 stack + Docker) | No (consumer app & cloud-only APIs) | Enterprise contracts / VPC cloud | Public internet APIs |
+| **DPDP Act 2023 Audio Governance** | **`zero_disk_audio: true`**, no cloud audio persistence, PII auto-redaction (`[REDACTED_PHONE]`, `[REDACTED_ID]`, `[REDACTED_UPI]`) before optional text RL export | Cloud speech retention / account telemetry settings | Tenant cloud logs / contracts | Varies by integrating agency |
+| **Vertical Glossaries & Counter Mode** | Built-in **`Medical OPD`**, **`Travel`**, **`Banking/KYC`** (`< 1 ms` glossary engine) + **Ambient Noise Shield** + **180° Split View** | General-purpose conversational & headphone focus | Custom enterprise voice agents | General domain models |
+| **Unit Economics (1M translated turns)** | **`~$0` marginal COGS** on Edge Tier 1/2 (`$0` per active offline phone); Cloud L4 scales to zero (`min-instances=0`) | Subsidized consumer loss leader / standard Cloud API per-char + STT/TTS billing | Usage-based INR per-minute / API tier | Public grant-subsidized shared capacity |
+
+---
+
+## Key Competitive Defensibility Summary
+1. **Offline + Air-Gapped Wedge:** Hospitals, transport depots, rural clinics, and factories cannot depend on uninterrupted 4G/5G or send sensitive citizen voice outside premises. VaaniSetu runs identically offline on `$120` Android phones via verified `188 MB` per-language ASR + `331 MB` shared `22×22` INT8 MT packs.
+2. **Instant Counter UX Beats Feature Bloat:** Replacing source/target language dropdown anxiety with **6-digit PIN / Hometown selection**, **Offline Emergency/OPD Phraseboard**, and **180° Face-to-Face split display** enables zero-training counter adoption.
+3. **IP Compliance Built Into Runtime Code:** Enforced `validate_model_license()` circuit breaker (`CC-BY-NC` blocked) and strict **`commercial_clean`** (`MIT` + `Apache-2.0`) execution profile eliminate procurement blockers during B2B diligence.

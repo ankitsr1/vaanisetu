@@ -1,0 +1,290 @@
+import 'dart:async';
+
+import 'package:flutter/services.dart' show rootBundle;
+import 'package:material_ui/material_ui.dart';
+
+import 'core/hometown_resolver.dart';
+import 'edge/edge_engine.dart';
+import 'edge/hardware_router.dart';
+import 'models/s2s_models.dart';
+import 'network/s2s_ws_client.dart';
+import 'storage/app_settings.dart';
+import 'storage/pack_manager.dart';
+import 'storage/pack_storage_io.dart';
+import 'theme/app_theme.dart';
+import 'ui/hometown_picker_screen.dart';
+import 'ui/pack_manager_screen.dart';
+import 'ui/translator_screen.dart';
+import 'ui/widgets/vaanisetu_brand_logo.dart';
+
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+
+  final rawHometownJson = await rootBundle.loadString('assets/hometown_to_lang_india.json');
+  final resolver = HometownResolver.fromJsonString(rawHometownJson);
+
+  var bundledPacks = const <EdgePack>[];
+  try {
+    final rawManifest = await rootBundle.loadString('assets/phase3_pack_manifest.json');
+    bundledPacks = PackManagerService.parseManifestJson(rawManifest);
+  } catch (_) {
+    bundledPacks = const <EdgePack>[];
+  }
+
+  final settingsStore = AppSettingsStore();
+  await settingsStore.load();
+
+  runApp(
+    VaaniSetuApp(
+      resolver: resolver,
+      initialPacks: bundledPacks,
+      settingsStore: settingsStore,
+    ),
+  );
+}
+
+class VaaniSetuApp extends StatefulWidget {
+  const VaaniSetuApp({
+    super.key,
+    required this.resolver,
+    this.packManager,
+    this.edgeEngine,
+    this.initialPacks = const <EdgePack>[],
+    this.settingsStore,
+    this.wsClient,
+  });
+
+  final HometownResolver resolver;
+  final PackManagerService? packManager;
+  final EdgeS2SEngine? edgeEngine;
+  final List<EdgePack> initialPacks;
+  final AppSettingsStore? settingsStore;
+  final S2SWebSocketClient? wsClient;
+
+  @override
+  State<VaaniSetuApp> createState() => _VaaniSetuAppState();
+}
+
+class _VaaniSetuAppState extends State<VaaniSetuApp> {
+  final HardwareRouter _router = const HardwareRouter();
+  late final PackManagerService _packManager =
+      widget.packManager ?? PackManagerService(storageIo: createPlatformPackStorageIo());
+  late final AppSettingsStore _settingsStore =
+      widget.settingsStore ?? AppSettingsStore(useSharedPreferences: false);
+
+  late HometownMatch _selectedTarget;
+  late List<EdgePack> _packs;
+  int _tabIndex = 1; // Speak tab active immediately on launch
+
+  @override
+  void initState() {
+    super.initState();
+    _packs = widget.initialPacks;
+    _selectedTarget = widget.resolver.resolve(_settingsStore.value.selectedTargetQuery);
+    _settingsStore.addListener(_onSettingsUpdated);
+    if (_packs.isNotEmpty) {
+      unawaited(_restoreLocalPacks());
+      unawaited(_syncRemotePacksInBackground());
+    }
+  }
+
+  Future<void> _restoreLocalPacks() async {
+    await _packManager.restoreInstalledPacks(_packs);
+    if (mounted) setState(() {});
+  }
+
+  @override
+  void dispose() {
+    _settingsStore.removeListener(_onSettingsUpdated);
+    super.dispose();
+  }
+
+  void _onSettingsUpdated() {
+    if (mounted) {
+      setState(() {});
+    }
+  }
+
+  Future<void> _syncRemotePacksInBackground() async {
+    final refreshed = await PackManagerService.fetchRemoteCatalog(
+      backendBaseUrl: _settingsStore.value.backendWsUrl,
+    );
+    if (refreshed != null && refreshed.isNotEmpty && mounted) {
+      setState(() => _packs = refreshed);
+    }
+  }
+
+  RoutingDecision _computeDecision() {
+    return _router.selectTier(
+      DeviceTelemetry(
+        totalRamGb: 6.0,
+        freeRamGb: 2.6,
+        freeStorageGb: 8.0,
+        downloadedPacks: _packManager.installedPackIds.toList(growable: false),
+        targetLang: _selectedTarget.language.code,
+        offlinePrivacyOnly: _settingsStore.value.offlinePrivacyOnly,
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final decision = _computeDecision();
+    final settings = _settingsStore.value;
+
+    final pages = <Widget>[
+      HometownPickerScreen(
+        resolver: widget.resolver,
+        initialSelection: _selectedTarget,
+        onTargetSelected: (match) {
+          setState(() {
+            _selectedTarget = match;
+            _tabIndex = 1;
+          });
+          unawaited(
+            _settingsStore.update(
+              settings.copyWith(selectedTargetQuery: match.hometown?.city ?? match.language.code),
+            ),
+          );
+        },
+      ),
+      TranslatorScreen(
+        targetMatch: _selectedTarget,
+        routingDecision: decision,
+        offlinePrivacyOnly: settings.offlinePrivacyOnly,
+        onOfflinePrivacyChanged: (val) {
+          unawaited(_settingsStore.update(settings.copyWith(offlinePrivacyOnly: val)));
+          setState(() {});
+        },
+        onOpenHometownPicker: () => setState(() => _tabIndex = 0),
+        settingsStore: _settingsStore,
+        edgeEngine: widget.edgeEngine ?? Tier2SherpaMithiEngine(),
+        wsClient: widget.wsClient,
+      ),
+      PackManagerScreen(
+        packs: _packs,
+        packManager: _packManager,
+        backendBaseUrl: settings.backendWsUrl,
+        onPacksChanged: () => setState(() {}),
+      ),
+    ];
+
+    return MaterialApp(
+      title: kAppBrandName,
+      debugShowCheckedModeBanner: false,
+      theme: AppTheme.lightTheme(),
+      darkTheme: AppTheme.darkTheme(),
+      themeMode: settings.themeMode,
+      home: LayoutBuilder(
+        builder: (context, constraints) {
+          final isWide = constraints.maxWidth >= 768;
+          if (isWide) {
+            return Scaffold(
+              body: Row(
+                children: <Widget>[
+                  NavigationRail(
+                    key: const Key('desktop_navigation_rail'),
+                    selectedIndex: _tabIndex,
+                    labelType: NavigationRailLabelType.all,
+                    leading: const Padding(
+                      padding: EdgeInsets.symmetric(vertical: 14),
+                      child: Column(
+                        children: <Widget>[
+                          VaaniSetuBrandLogo.mark(size: 36),
+                          SizedBox(height: 5),
+                          Text(
+                            kAppBrandName,
+                            style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w700),
+                          ),
+                          Text(
+                            'वाणीसेतु',
+                            style: TextStyle(fontSize: 9.5, fontWeight: FontWeight.w600),
+                          ),
+                        ],
+                      ),
+                    ),
+                    onDestinationSelected: (idx) => setState(() => _tabIndex = idx),
+                    destinations: const <NavigationRailDestination>[
+                      NavigationRailDestination(
+                        icon: Icon(Icons.location_on_outlined),
+                        selectedIcon: Icon(Icons.location_on),
+                        label: Text('Hometown'),
+                      ),
+                      NavigationRailDestination(
+                        icon: Icon(Icons.mic_none_rounded),
+                        selectedIcon: Icon(Icons.mic_rounded),
+                        label: Text('Speak'),
+                      ),
+                      NavigationRailDestination(
+                        icon: Icon(Icons.download_for_offline_outlined),
+                        selectedIcon: Icon(Icons.download_for_offline),
+                        label: Text('Packs'),
+                      ),
+                    ],
+                    trailing: Expanded(
+                      child: Align(
+                        alignment: Alignment.bottomCenter,
+                        child: Padding(
+                          padding: const EdgeInsets.only(bottom: 14),
+                          child: IconButton(
+                            key: const Key('rail_theme_toggle'),
+                            tooltip: settings.themeMode == ThemeMode.dark
+                                ? 'Switch to Light Mode'
+                                : 'Switch to Dark Mode',
+                            icon: Icon(
+                              settings.themeMode == ThemeMode.dark
+                                  ? Icons.light_mode_rounded
+                                  : Icons.dark_mode_rounded,
+                            ),
+                            onPressed: () {
+                              final nextMode = settings.themeMode == ThemeMode.dark
+                                  ? ThemeMode.light
+                                  : ThemeMode.dark;
+                              unawaited(
+                                _settingsStore.update(settings.copyWith(themeMode: nextMode)),
+                              );
+                            },
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                  const VerticalDivider(width: 1, thickness: 1),
+                  Expanded(
+                    child: IndexedStack(index: _tabIndex, children: pages),
+                  ),
+                ],
+              ),
+            );
+          }
+
+          return Scaffold(
+            body: IndexedStack(index: _tabIndex, children: pages),
+            bottomNavigationBar: NavigationBar(
+              key: const Key('mobile_navigation_bar'),
+              selectedIndex: _tabIndex,
+              onDestinationSelected: (idx) => setState(() => _tabIndex = idx),
+              destinations: const <NavigationDestination>[
+                NavigationDestination(
+                  icon: Icon(Icons.location_on_outlined),
+                  selectedIcon: Icon(Icons.location_on),
+                  label: 'Hometown',
+                ),
+                NavigationDestination(
+                  icon: Icon(Icons.mic_none_rounded),
+                  selectedIcon: Icon(Icons.mic_rounded),
+                  label: 'Speak',
+                ),
+                NavigationDestination(
+                  icon: Icon(Icons.download_for_offline_outlined),
+                  selectedIcon: Icon(Icons.download_for_offline),
+                  label: 'Packs',
+                ),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+  }
+}

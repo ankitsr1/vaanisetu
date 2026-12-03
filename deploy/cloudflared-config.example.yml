@@ -1,0 +1,21 @@
+# Copy this template to ~/.cloudflared/config.yml on your GPU host or Colab tunnel VM
+# Replace TUNNEL_UUID, YOUR_ACCOUNT_CREDENTIALS_PATH, and your hostname before starting.
+# Run with: cloudflared tunnel run vaanisetu-s2s
+
+tunnel: <TUNNEL_UUID>
+credentials-file: ~/.cloudflared/<TUNNEL_UUID>.json
+
+ingress:
+  # Primary VaaniSetu WebSocket + REST backend (zero open firewall ports required)
+  - hostname: api.vaanisetu.quantummindnetwork.com
+    service: http://127.0.0.1:8000
+    originRequest:
+      noTLSVerify: false
+      connectTimeout: 15s
+      tlsTimeout: 15s
+      keepAliveTimeout: 90s
+      keepAliveConnections: 64
+      tcpKeepAlive: 30s
+      httpHostHeader: 127.0.0.1:8000
+      disableChunkedEncoding: false
+  - service: http_status:404

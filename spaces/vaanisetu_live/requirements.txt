@@ -1,0 +1,17 @@
+gradio>=5.12.0
+spaces>=0.31.0
+torch>=2.4.0
+transformers==4.46.3
+accelerate>=0.34.0
+ctranslate2>=4.5.0
+sherpa-onnx>=1.10.28
+indic-nlp-library-itt
+sacrebleu
+IndicTransToolkit>=1.0.2
+huggingface_hub>=0.28.0
+sentencepiece>=0.2.0
+sacremoses>=0.1.1
+einops>=0.8.0
+numpy>=1.26.0
+scipy>=1.13.0
+soundfile>=0.12.1

@@ -1,0 +1,413 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>VaaniSetu (वाणीसेतु · वाणीसेतुः) — Hometown Speech Translator</title>
+  <style>
+    :root {
+      --bg: #0c1017;
+      --surface: #151c27;
+      --surface-alt: #1d2635;
+      --border: #2a364b;
+      --text: #eef2f7;
+      --muted: #93a3b8;
+      --accent: #ff8c38;
+      --accent-soft: rgba(255, 140, 56, 0.14);
+      --ok: #2ecc71;
+      --danger: #e74c3c;
+      --font: "Inter", "Segoe UI", system-ui, sans-serif;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      font-family: var(--font);
+      background: radial-gradient(circle at top right, #1b2738, var(--bg) 60%);
+      color: var(--text);
+      padding: 24px 16px;
+    }
+    .shell {
+      max-width: 880px;
+      margin: 0 auto;
+      display: grid;
+      gap: 16px;
+    }
+    header {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      flex-wrap: wrap;
+      gap: 8px;
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 12px;
+    }
+    h1 { margin: 0; font-size: 1.4rem; letter-spacing: -0.02em; }
+    .badge {
+      background: var(--accent-soft);
+      color: var(--accent);
+      border: 1px solid rgba(255, 140, 56, 0.35);
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 0.78rem;
+      font-weight: 600;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 16px;
+    }
+    label {
+      display: block;
+      font-size: 0.84rem;
+      color: var(--muted);
+      margin-bottom: 6px;
+    }
+    input[type="text"], select {
+      width: 100%;
+      padding: 10px 12px;
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      color: var(--text);
+      font-size: 0.96rem;
+    }
+    .row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    @media (max-width: 640px) { .row { grid-template-columns: 1fr; } }
+    .suggestions {
+      margin-top: 8px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .chip {
+      background: var(--surface-alt);
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: 999px;
+      padding: 5px 11px;
+      font-size: 0.8rem;
+      cursor: pointer;
+    }
+    .chip:hover { border-color: var(--accent); color: var(--accent); }
+    .controls {
+      display: flex;
+      gap: 10px;
+      flex-wrap: wrap;
+      align-items: center;
+    }
+    button.primary {
+      background: var(--accent);
+      color: #111;
+      border: 0;
+      padding: 10px 18px;
+      border-radius: 8px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    button.secondary {
+      background: var(--surface-alt);
+      color: var(--text);
+      border: 1px solid var(--border);
+      padding: 10px 14px;
+      border-radius: 8px;
+      cursor: pointer;
+    }
+    button.danger {
+      background: rgba(231, 76, 60, 0.16);
+      color: #ff8e83;
+      border: 1px solid rgba(231, 76, 60, 0.4);
+      padding: 10px 14px;
+      border-radius: 8px;
+      cursor: pointer;
+    }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    .transcript-box {
+      min-height: 76px;
+      background: var(--surface-alt);
+      border-radius: 8px;
+      padding: 12px;
+      font-size: 1.05rem;
+      line-height: 1.5;
+    }
+    .metrics {
+      display: grid;
+      grid-template-columns: repeat(5, 1fr);
+      gap: 8px;
+    }
+    @media (max-width: 640px) { .metrics { grid-template-columns: repeat(2, 1fr); } }
+    .metric {
+      background: var(--surface-alt);
+      border-radius: 8px;
+      padding: 8px 10px;
+    }
+    .metric span { display: block; font-size: 0.72rem; color: var(--muted); }
+    .metric strong { font-size: 1rem; font-variant-numeric: tabular-nums; }
+    .status-line { font-size: 0.85rem; color: var(--muted); }
+  </style>
+</head>
+<body>
+  <main class="shell">
+    <header>
+      <div>
+        <h1>VaaniSetu (वाणीसेतु · वाणीसेतुः) — Hometown Voice Bridge</h1>
+        <div class="status-line">Pick only where you want to hear speech. Spoken language is auto-detected.</div>
+      </div>
+      <span id="connBadge" class="badge">Disconnected</span>
+    </header>
+
+    <section class="card">
+      <div class="row">
+        <div>
+          <label for="hometownInput">Your Hometown, PIN Code, or Output Language</label>
+          <input id="hometownInput" type="text" placeholder="e.g. Kanpur, 625001, Madurai, Kokrajhar, Bengali..." value="Madurai" />
+        </div>
+        <div>
+          <label for="voiceGender">Preferred Voice</label>
+          <select id="voiceGender">
+            <option value="auto">Default Natural Voice (Female)</option>
+            <option value="male">Male Voice</option>
+          </select>
+        </div>
+      </div>
+      <div id="suggestions" class="suggestions"></div>
+      <div id="resolvedBanner" class="status-line" style="margin-top: 10px;"></div>
+    </section>
+
+    <section class="card controls">
+      <button id="startBtn" class="primary">Start Mic &amp; Connect</button>
+      <button id="flushBtn" class="secondary" disabled>Finish Turn (Flush)</button>
+      <button id="bargeBtn" class="danger" disabled>Interrupt Playback (Barge-In)</button>
+      <button id="stopBtn" class="secondary" disabled>Disconnect</button>
+    </section>
+
+    <section class="row">
+      <div class="card">
+        <label>Detected Speech (Auto-LID: <strong id="lidText">—</strong>)</label>
+        <div id="asrBox" class="transcript-box">Waiting for speech...</div>
+      </div>
+      <div class="card">
+        <label>Translated Output (<strong id="tgtLabel">Tamil · Anitha</strong>)</label>
+        <div id="mtBox" class="transcript-box">—</div>
+      </div>
+    </section>
+
+    <section class="card metrics">
+      <div class="metric"><span>ASR (ms)</span><strong id="mAsr">—</strong></div>
+      <div class="metric"><span>MT (ms)</span><strong id="mMt">—</strong></div>
+      <div class="metric"><span>TTFA (ms)</span><strong id="mTtfa">—</strong></div>
+      <div class="metric"><span>TTS (ms)</span><strong id="mTts">—</strong></div>
+      <div class="metric"><span>RTF</span><strong id="mRtf">—</strong></div>
+    </section>
+  </main>
+
+  <script>
+    const hometownInput = document.getElementById("hometownInput");
+    const voiceGender = document.getElementById("voiceGender");
+    const suggestionsEl = document.getElementById("suggestions");
+    const resolvedBanner = document.getElementById("resolvedBanner");
+    const connBadge = document.getElementById("connBadge");
+    const startBtn = document.getElementById("startBtn");
+    const flushBtn = document.getElementById("flushBtn");
+    const bargeBtn = document.getElementById("bargeBtn");
+    const stopBtn = document.getElementById("stopBtn");
+    const lidText = document.getElementById("lidText");
+    const asrBox = document.getElementById("asrBox");
+    const mtBox = document.getElementById("mtBox");
+    const tgtLabel = document.getElementById("tgtLabel");
+
+    let ws = null;
+    let micStream = null;
+    let captureCtx = null;
+    let playCtx = null;
+    let processorNode = null;
+    let nextPlayTime = 0;
+    let activeSources = [];
+
+    function downsampleTo16k(float32Buf, inRate) {
+      if (inRate === 16000) return float32Buf;
+      const ratio = inRate / 16000;
+      const outLen = Math.floor(float32Buf.length / ratio);
+      const out = new Float32Array(outLen);
+      for (let i = 0; i < outLen; i++) {
+        out[i] = float32Buf[Math.floor(i * ratio)];
+      }
+      return out;
+    }
+
+    function floatToPcm16(float32Buf) {
+      const buf = new ArrayBuffer(float32Buf.length * 2);
+      const view = new DataView(buf);
+      for (let i = 0; i < float32Buf.length; i++) {
+        const s = Math.max(-1, Math.min(1, float32Buf[i]));
+        view.setInt16(i * 2, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+      }
+      return buf;
+    }
+
+    function stopPlayback() {
+      for (const src of activeSources) {
+        try { src.stop(); } catch (_) {}
+      }
+      activeSources = [];
+      if (playCtx) nextPlayTime = playCtx.currentTime;
+    }
+
+    function playPcm16Chunk(arrayBuffer) {
+      if (!playCtx) {
+        playCtx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 24000 });
+      }
+      if (playCtx.state === "suspended") playCtx.resume();
+      const view = new Int16Array(arrayBuffer);
+      if (view.length === 0) return;
+      const floatData = new Float32Array(view.length);
+      for (let i = 0; i < view.length; i++) {
+        floatData[i] = view[i] / 32768.0;
+      }
+      const audioBuf = playCtx.createBuffer(1, floatData.length, 24000);
+      audioBuf.copyToChannel(floatData, 0);
+      const src = playCtx.createBufferSource();
+      src.buffer = audioBuf;
+      src.connect(playCtx.destination);
+      const now = playCtx.currentTime;
+      if (nextPlayTime < now) nextPlayTime = now + 0.02;
+      src.start(nextPlayTime);
+      nextPlayTime += audioBuf.duration;
+      activeSources.push(src);
+      src.onended = () => {
+        activeSources = activeSources.filter((item) => item !== src);
+      };
+    }
+
+    async function refreshSuggestions(query) {
+      const res = await fetch(`/v1/hometowns?q=${encodeURIComponent(query)}&limit=6`);
+      if (!res.ok) return;
+      const data = await res.json();
+      suggestionsEl.innerHTML = "";
+      for (const item of data.matches || []) {
+        const label = item.hometown
+          ? `${item.hometown.city} (${item.hometown.state}) -> ${item.language.name}`
+          : `${item.language.name} (${item.language.native_name})`;
+        const btn = document.createElement("button");
+        btn.className = "chip";
+        btn.type = "button";
+        btn.textContent = label;
+        btn.onclick = () => {
+          hometownInput.value = item.hometown ? item.hometown.city : item.language.name;
+          pushConfig();
+        };
+        suggestionsEl.appendChild(btn);
+      }
+    }
+
+    function pushConfig() {
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({
+          type: "config",
+          hometown: hometownInput.value.trim(),
+          speaker: voiceGender.value,
+        }));
+      }
+    }
+
+    hometownInput.addEventListener("input", () => refreshSuggestions(hometownInput.value));
+    voiceGender.addEventListener("change", pushConfig);
+    refreshSuggestions(hometownInput.value);
+
+    startBtn.onclick = async () => {
+      const proto = location.protocol === "https:" ? "wss" : "ws";
+      const q = new URLSearchParams({
+        hometown: hometownInput.value.trim() || "hi",
+        speaker: voiceGender.value,
+      });
+      ws = new WebSocket(`${proto}://${location.host}/v1/s2s/stream?${q.toString()}`);
+      ws.binaryType = "arraybuffer";
+
+      ws.onopen = async () => {
+        connBadge.textContent = "Live";
+        startBtn.disabled = true;
+        flushBtn.disabled = false;
+        bargeBtn.disabled = false;
+        stopBtn.disabled = false;
+
+        try {
+          micStream = await navigator.mediaDevices.getUserMedia({
+            audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 },
+          });
+          captureCtx = new (window.AudioContext || window.webkitAudioContext)();
+          const source = captureCtx.createMediaStreamSource(micStream);
+          processorNode = captureCtx.createScriptProcessor(2048, 1, 1);
+          processorNode.onaudioprocess = (ev) => {
+            if (!ws || ws.readyState !== WebSocket.OPEN) return;
+            const raw = ev.inputBuffer.getChannelData(0);
+            const ds = downsampleTo16k(raw, captureCtx.sampleRate);
+            ws.send(floatToPcm16(ds));
+          };
+          source.connect(processorNode);
+          processorNode.connect(captureCtx.destination);
+        } catch (err) {
+          resolvedBanner.textContent = `Mic capture error: ${err.message}`;
+        }
+      };
+
+      ws.onmessage = (ev) => {
+        if (ev.data instanceof ArrayBuffer) {
+          playPcm16Chunk(ev.data);
+          return;
+        }
+        const msg = JSON.parse(ev.data);
+        if (msg.type === "ready" || msg.type === "config_ack") {
+          const l = msg.target.language;
+          tgtLabel.textContent = `${l.name} · ${msg.speaker}`;
+          mtBox.setAttribute("dir", l.rtl ? "rtl" : "ltr");
+          resolvedBanner.textContent = `Output target: ${l.name} (${l.native_name}) [${l.tier}] via ${msg.speaker}`;
+        } else if (msg.type === "lid") {
+          lidText.textContent = `${msg.lang} (${(msg.confidence * 100).toFixed(0)}%)`;
+        } else if (msg.type === "asr") {
+          asrBox.textContent = msg.text;
+        } else if (msg.type === "mt") {
+          mtBox.textContent = msg.text;
+        } else if (msg.type === "metrics") {
+          document.getElementById("mAsr").textContent = Math.round(msg.asr_ms);
+          document.getElementById("mMt").textContent = Math.round(msg.mt_ms);
+          document.getElementById("mTtfa").textContent = Math.round(msg.ttfa_ms);
+          document.getElementById("mTts").textContent = Math.round(msg.tts_ms);
+          document.getElementById("mRtf").textContent = Number(msg.rtf).toFixed(2);
+        } else if (msg.type === "error") {
+          resolvedBanner.textContent = `Error: ${msg.detail}`;
+        }
+      };
+
+      ws.onclose = () => {
+        connBadge.textContent = "Disconnected";
+        startBtn.disabled = false;
+        flushBtn.disabled = true;
+        bargeBtn.disabled = true;
+        stopBtn.disabled = true;
+        if (processorNode) processorNode.disconnect();
+        if (captureCtx) captureCtx.close();
+        if (micStream) micStream.getTracks().forEach((t) => t.stop());
+      };
+    };
+
+    flushBtn.onclick = () => {
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: "flush" }));
+      }
+    };
+
+    bargeBtn.onclick = () => {
+      stopPlayback();
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: "barge_in" }));
+      }
+    };
+
+    stopBtn.onclick = () => {
+      stopPlayback();
+      if (ws) ws.close();
+    };
+  </script>
+</body>
+</html>

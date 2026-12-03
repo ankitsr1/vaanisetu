@@ -1,0 +1,76 @@
+# VaaniSetu (`वाणीसेतु · वाणीसेतुः`) — Pre-Seed VC Data Room (`2026`)
+
+> **Company:** Quantum Mind Network (`https://www.quantummindnetwork.com`)  
+> **Founder & Principal Architect:** Ankit Srivastava (`ankit.srivastava@quantummindnetwork.com`)  
+> **Live Web App:** `https://vaanisetu.pages.dev/`  
+> **Stage:** Pre-Seed (`$500K–$1M` / 18-Month Runway) · **Verification Baseline:** `129+` automated Python + Flutter tests (expanding to `140+` in Phase 11) · `< 10 MB` local repo footprint
+
+---
+
+## 1. Market Timing & Post-Gemini 4 Live Reality
+
+On **December 2–3, 2026**, Google shipped **Gemini 4 Live & Gemini 4 Live Translate**, cutting cloud translation latency below 2 seconds across 70+ global languages with headphone integration. Competing head-on as a generic ad-supported consumer cloud app is non-viable.
+
+**VaaniSetu does not compete with Google on consumer cloud headphones.** Instead, **VaaniSetu wins the structural Indian infrastructure, enterprise, and edge-first markets that centralized cloud apps cannot close:**
+
+1. **Zero-COGS Offline Edge (`$0` Marginal Cloud Cost):** Runs full Speech-to-Speech on mid-range Android devices in **Airplane Mode** inside rural hospital OPDs, factory floors, highways, and Tier-2/3 clinics—whereas Google's downloadable offline S2S remains tightly restricted (e.g., Pixel 9–11 English–Hindi pairs).
+2. **All 22 Scheduled Indian Languages Direct (`22×22`, Zero English Pivot):** Includes Bodo (`brx`), Dogri (`doi`), Kashmiri (`ks`), Konkani (`kok`), Maithili (`mai`), Manipuri (`mni`), Nepali (`ne`), Sanskrit (`sa`), Santali (`sat`), and Sindhi (`sd`) without forcing English pivot distortion.
+3. **DPDP Act 2023 Air-Gapped Sovereignty:** Ephemeral RAM-only audio lifecycle (`zero_disk_audio: true`), on-device **Private Offline Lock**, and deployable on-prem Docker / hospital kiosk binaries where patient voice never crosses public internet boundaries.
+
+---
+
+## 2. Verified Engineering & Performance Metrics (Measured in Repo)
+
+| Stage / Benchmark | Verified Implementation | Measured Result (Repo Artifacts) |
+| --- | --- | --- |
+| **Mid-Range Edge ASR** | `NiranjanYadavIN/indicconformer-sherpa-onnx` INT8 (`model.int8.onnx`) | `188.44 MB`/lang · CPU RTF **`0.1717–0.2561`** (`3.9–5.8×` real-time on CPU: `ta 0.1717`, `hi 0.1730`, `bn 0.1762`, `te 0.2561`) |
+| **Direct 22×22 MT (INT8)** | `ai4bharat/indictrans2-indic-indic-dist-320M` (CTranslate2 INT8) | **`330.67 MB`** (`346.7 MB` `.tar`) · **`chrf_pp: 100.0`**, **`rel_drop: 0.0`** (`0.00%` parity drop vs PyTorch FP32 on `hi->ta`, `ta->hi`, `bn->mr` prompts) · `511–1123 ms` CPU (`3–6.5×` faster than `1818–7337 ms` PyTorch ref) |
+| **English ↔ Indic MT (INT8)** | `indictrans2-en-indic-dist-200M` & `indic-en-dist-200M` (CT2 INT8) | **`217.11 MB`** each, hosted SHA-256 verified on `ankitsrhbtu/vaanisetu-edge-packs` |
+| **Fast Edge Neural TTS** | `Oomni/mithi-v1-flash` (`Apache-2.0`, 24 kHz Charvi & Satvik) | `197 MB` weights (`222.4 MB` `decoder.safetensors`), verified on `hi`, `ta`, `te`, `bn`, `mr`, `en` |
+| **Flagship Edge Vocoder** | `adidsh/indic-speak-int8-onnx` Vocos INT8 + Q5_K_M GGUF | Vocos INT8 **`79.84 MB`**, **`0.2183` CPU RTF** (`447.14 ms` for 2s audio) · GGUF **`2.23 GiB`** (`2,395,219,648` B) |
+| **Cloud / GPU WS E2E** | Streaming `/v1/s2s/stream` (T4 Phase 2 verified baseline) | `roundtrip_cer: 0.0` on `hi->ta` (`asr 610.74 ms`, `mt 625.62 ms`) & `te->mr`; `L4` & `local_rtx_8gb` (`<= 5.5 GB` VRAM) production profiles ready |
+| **Data Flywheel Hygiene** | Opt-in text-only feedback (`scripts/export_rl_preferences.py`) | Auto-redacts phones, Aadhaar/card IDs, emails, and UPI handles before DPO/GRPO JSONL export; prioritizes 10 Beta low-resource tongues |
+
+---
+
+## 3. Commercial IP & License Cleanliness Matrix
+
+| Deployment Mode | Active Pipeline Components | License Posture | B2B SaaS / OEM Commercial Suitability |
+| --- | --- | --- | --- |
+| **`commercial_clean`** (`VAANISETU_LICENSE_MODE=commercial_clean`) | `Silero VAD` (MIT) + `IndicConformer` (`sherpa-onnx`, MIT) + `IndicTrans2 CT2 INT8` (MIT) + `Mithi v1 Flash` (Apache-2.0) | **100% MIT / Apache-2.0** (Bodhan AI checkpoints blocked at startup) | **Zero IP friction** for Enterprise B2B APIs, OEM licensing, & Healthcare/BFSI contracts |
+| **Open Full-22 Hybrid (`open`)** | Above MIT/Apache-2.0 core + `bodhan-ai/indic-transcribe-core` & `indic-speak` (`Indic Open Model License v1.0`) | Permissive Open Model / MIT / Apache-2.0 (`CC-BY-NC-4.0` strictly rejected by `validate_model_license`) | Self-hosted / research / customer-deployed containers until bespoke Bodhan commercial agreement is signed |
+
+---
+
+## 4. Unit Economics & Beachhead Wedge
+
+### Target Beachhead: Tier-2/3 Multi-Specialty Hospital OPDs & Diagnostic Counters
+- **Pain Point:** Out-of-state patients and migrant workers struggling at OPD registration, pharmacy counters, consent desks, and triage nurses where mobile connectivity inside hospital basements is weak and sending clinical audio to foreign consumer clouds violates **DPDP Act 2023** governance.
+- **VaaniSetu Solution:** Dedicated tablet / Android APK running **Medical OPD Domain Mode** (`OPD`, `ICU`, `BP`, `ECG`, `SpO2`, `CT scan`), **Offline Quick Phraseboard**, **180° Face-to-Face Counter Split Screen**, and **Private Offline Lock**.
+- **Sample Pricing & Margin Math:**
+  - `₹15,000 / month` per hospital branch (on-device APK + kiosk license + custom clinical glossary)
+  - Cloud GPU COGS for ~80% on-device + 20% fallback L4 burst = **`< ₹450 / branch / month`** (**> 95% gross software margin** vs cloud-only APIs charging `$0.015–$0.03/min`).
+  - `500` hospital branches = **`₹9.0 Cr ARR` (~`$1.08M ARR`)**.
+
+---
+
+## 5. 10-Slide Investor Narrative Outline
+
+1. **Title & Live QR:** `VaaniSetu` — scan QR to test `https://vaanisetu.pages.dev` live in the room.
+2. **The Problem:** Regional language healthcare/logistics/field bottlenecks + indoor dead zones + DPDP Act restrictions.
+3. **Why Google Translate Cannot Close This:** Cloud-first consumer strategy vs Edge-first Sovereign Indic Infrastructure.
+4. **Live Demo (`2 Min`):** (a) Phone-to-phone Hindi↔Tamil live stream + (b) Android APK in Airplane Mode.
+5. **Deep Tech Moat:** `0.00%` chrF++ CT2 quantization drop, `0.17–0.26` CPU RTF, custom `22×22` routing + PII-scrubbed DPO flywheel.
+6. **Beachhead GTM:** Hospital OPD & Inter-State Logistics (`₹15K/mo` per site).
+7. **IP Hygiene:** Verified **MIT / Apache-2.0 `commercial_clean`** runtime + runtime `CC-BY-NC` circuit breaker.
+8. **90-Day Traction Plan:** Ship Android `.apk` -> 3 Hospital/Logistics LOIs -> 10,000 consented DPO turns -> Paid PoCs.
+9. **Team:** **Ankit Srivastava** — 16+ years AI/Systems engineering leadership (IIM Jammu, HBTU Kanpur), rapid full-stack delivery.
+10. **The Ask (`$500K–$1M` Pre-Seed / 18 Months):** 50% Core Edge Speech ML (distilling MIT/Apache-2.0 22-lang voices + denoising), 30% Android/iOS Offline SDK & EHR/Kiosk connectors, 20% 10+ Paid Pilot Deployments.
+
+---
+
+## 6. Non-Dilutive Credits & Grants Checklist (`$0` Dilution)
+- [ ] **Google for Startups Cloud Program** (`$2,000` Start Tier / AI Startup up to `$350K` with backed round) — cover `asia-southeast1` Cloud Run L4 burst capacity.
+- [ ] **NVIDIA Inception** — L4/Blackwell inference optimization, NIM / TensorRT support & VC intros (`$0` equity).
+- [ ] **AWS Activate Founders** (`$1,000–$5,000` credits) — redundant Mumbai `ap-south-1` failover & S3 mirror.
+- [ ] **IndiaAI Mission / Bhashini Grand Challenge** — align custom low-resource (`brx`, `doi`, `sat`, `ks`) voice distillation datasets.

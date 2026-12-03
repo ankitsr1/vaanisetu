@@ -1,0 +1,389 @@
+{
+  "schema_version": "1.0.0",
+  "vectors": [
+    {
+      "name": "flagship_8gb_offline_pack_ready",
+      "telemetry": {
+        "total_ram_gb": 8.0,
+        "free_ram_gb": 4.2,
+        "free_storage_gb": 12.0,
+        "network_rtt_ms": 80.0,
+        "is_offline": false,
+        "ws_disconnected": false,
+        "downloaded_packs": ["tier1-flagship-all22"],
+        "target_lang": "brx",
+        "battery_percent": 90.0,
+        "thermal_throttled": false,
+        "prefer_edge": true,
+        "offline_privacy_only": false
+      },
+      "expected": {
+        "tier": "FLAGSHIP_EDGE",
+        "asr_backend": "adidsh/indic-transcribe-core-int8-onnx",
+        "tts_backend": "adidsh/indic-speak-int8-onnx",
+        "failover_active": false,
+        "edge_ready": true
+      }
+    },
+    {
+      "name": "flagship_high_rtt_auto_failover",
+      "telemetry": {
+        "total_ram_gb": 12.0,
+        "free_ram_gb": 6.0,
+        "free_storage_gb": 20.0,
+        "network_rtt_ms": 620.0,
+        "is_offline": false,
+        "ws_disconnected": false,
+        "downloaded_packs": ["tier1-flagship-all22"],
+        "target_lang": "sat",
+        "battery_percent": 80.0,
+        "thermal_throttled": false,
+        "prefer_edge": false,
+        "offline_privacy_only": false
+      },
+      "expected": {
+        "tier": "FLAGSHIP_EDGE",
+        "asr_backend": "adidsh/indic-transcribe-core-int8-onnx",
+        "tts_backend": "adidsh/indic-speak-int8-onnx",
+        "failover_active": true,
+        "edge_ready": true
+      }
+    },
+    {
+      "name": "flagship_low_free_ram_drops_to_midrange",
+      "telemetry": {
+        "total_ram_gb": 8.0,
+        "free_ram_gb": 2.4,
+        "free_storage_gb": 8.0,
+        "network_rtt_ms": 90.0,
+        "is_offline": false,
+        "ws_disconnected": false,
+        "downloaded_packs": ["tier1-flagship-all22", "tier2-midrange-ta"],
+        "target_lang": "ta",
+        "battery_percent": 85.0,
+        "thermal_throttled": false,
+        "prefer_edge": true,
+        "offline_privacy_only": false
+      },
+      "expected": {
+        "tier": "MIDRANGE_EDGE",
+        "asr_backend": "NiranjanYadavIN/indicconformer-sherpa-onnx/ta",
+        "tts_backend": "Oomni/mithi-v1-flash",
+        "failover_active": false,
+        "edge_ready": true
+      }
+    },
+    {
+      "name": "midrange_6gb_tamil_ready",
+      "telemetry": {
+        "total_ram_gb": 6.0,
+        "free_ram_gb": 2.5,
+        "free_storage_gb": 5.0,
+        "network_rtt_ms": 70.0,
+        "is_offline": false,
+        "ws_disconnected": false,
+        "downloaded_packs": ["tier2-midrange-ta"],
+        "target_lang": "ta",
+        "battery_percent": 75.0,
+        "thermal_throttled": false,
+        "prefer_edge": true,
+        "offline_privacy_only": false
+      },
+      "expected": {
+        "tier": "MIDRANGE_EDGE",
+        "asr_backend": "NiranjanYadavIN/indicconformer-sherpa-onnx/ta",
+        "tts_backend": "Oomni/mithi-v1-flash",
+        "failover_active": false,
+        "edge_ready": true
+      }
+    },
+    {
+      "name": "midrange_low_resource_bodo_uses_cloud",
+      "telemetry": {
+        "total_ram_gb": 6.0,
+        "free_ram_gb": 2.4,
+        "free_storage_gb": 4.0,
+        "network_rtt_ms": 60.0,
+        "is_offline": false,
+        "ws_disconnected": false,
+        "downloaded_packs": ["tier2-midrange-ta"],
+        "target_lang": "brx",
+        "battery_percent": 85.0,
+        "thermal_throttled": false,
+        "prefer_edge": true,
+        "offline_privacy_only": false
+      },
+      "expected": {
+        "tier": "CLOUD_STREAMING",
+        "asr_backend": "cloud:bodhan-ai/indic-transcribe-core",
+        "tts_backend": "cloud:bodhan-ai/indic-speak-stream",
+        "failover_active": false,
+        "edge_ready": false
+      }
+    },
+    {
+      "name": "midrange_4gb_exact_boundary",
+      "telemetry": {
+        "total_ram_gb": 4.0,
+        "free_ram_gb": 1.8,
+        "free_storage_gb": 2.0,
+        "network_rtt_ms": 110.0,
+        "is_offline": false,
+        "ws_disconnected": false,
+        "downloaded_packs": ["tier2-midrange-hi"],
+        "target_lang": "hi",
+        "battery_percent": 50.0,
+        "thermal_throttled": false,
+        "prefer_edge": true,
+        "offline_privacy_only": false
+      },
+      "expected": {
+        "tier": "MIDRANGE_EDGE",
+        "asr_backend": "NiranjanYadavIN/indicconformer-sherpa-onnx/hi",
+        "tts_backend": "Oomni/mithi-v1-flash",
+        "failover_active": false,
+        "edge_ready": true
+      }
+    },
+    {
+      "name": "budget_3gb_routes_cloud",
+      "telemetry": {
+        "total_ram_gb": 3.0,
+        "free_ram_gb": 1.9,
+        "free_storage_gb": 2.0,
+        "network_rtt_ms": 95.0,
+        "is_offline": false,
+        "ws_disconnected": false,
+        "downloaded_packs": ["tier2-midrange-hi"],
+        "target_lang": "hi",
+        "battery_percent": 90.0,
+        "thermal_throttled": false,
+        "prefer_edge": true,
+        "offline_privacy_only": false
+      },
+      "expected": {
+        "tier": "CLOUD_STREAMING",
+        "asr_backend": "cloud:bodhan-ai/indic-transcribe-core",
+        "tts_backend": "cloud:bodhan-ai/indic-speak-stream",
+        "failover_active": false,
+        "edge_ready": false
+      }
+    },
+    {
+      "name": "insufficient_free_ram_routes_cloud",
+      "telemetry": {
+        "total_ram_gb": 6.0,
+        "free_ram_gb": 1.2,
+        "free_storage_gb": 3.0,
+        "network_rtt_ms": 65.0,
+        "is_offline": false,
+        "ws_disconnected": false,
+        "downloaded_packs": ["tier2-midrange-bn"],
+        "target_lang": "bn",
+        "battery_percent": 80.0,
+        "thermal_throttled": false,
+        "prefer_edge": true,
+        "offline_privacy_only": false
+      },
+      "expected": {
+        "tier": "CLOUD_STREAMING",
+        "asr_backend": "cloud:bodhan-ai/indic-transcribe-core",
+        "tts_backend": "cloud:bodhan-ai/indic-speak-stream",
+        "failover_active": false,
+        "edge_ready": false
+      }
+    },
+    {
+      "name": "thermal_throttle_offloads_cloud",
+      "telemetry": {
+        "total_ram_gb": 8.0,
+        "free_ram_gb": 4.5,
+        "free_storage_gb": 10.0,
+        "network_rtt_ms": 60.0,
+        "is_offline": false,
+        "ws_disconnected": false,
+        "downloaded_packs": ["tier1-flagship-all22"],
+        "target_lang": "hi",
+        "battery_percent": 75.0,
+        "thermal_throttled": true,
+        "prefer_edge": true,
+        "offline_privacy_only": false
+      },
+      "expected": {
+        "tier": "CLOUD_STREAMING",
+        "asr_backend": "cloud:bodhan-ai/indic-transcribe-core",
+        "tts_backend": "cloud:bodhan-ai/indic-speak-stream",
+        "failover_active": false,
+        "edge_ready": false
+      }
+    },
+    {
+      "name": "critical_battery_offloads_cloud",
+      "telemetry": {
+        "total_ram_gb": 8.0,
+        "free_ram_gb": 4.5,
+        "free_storage_gb": 10.0,
+        "network_rtt_ms": 80.0,
+        "is_offline": false,
+        "ws_disconnected": false,
+        "downloaded_packs": ["tier1-flagship-all22"],
+        "target_lang": "te",
+        "battery_percent": 9.0,
+        "thermal_throttled": false,
+        "prefer_edge": true,
+        "offline_privacy_only": false
+      },
+      "expected": {
+        "tier": "CLOUD_STREAMING",
+        "asr_backend": "cloud:bodhan-ai/indic-transcribe-core",
+        "tts_backend": "cloud:bodhan-ai/indic-speak-stream",
+        "failover_active": false,
+        "edge_ready": false
+      }
+    },
+    {
+      "name": "rtt_over_450ms_midrange_failover",
+      "telemetry": {
+        "total_ram_gb": 6.0,
+        "free_ram_gb": 2.2,
+        "free_storage_gb": 4.0,
+        "network_rtt_ms": 520.0,
+        "is_offline": false,
+        "ws_disconnected": false,
+        "downloaded_packs": ["tier2-midrange-hi"],
+        "target_lang": "hi",
+        "battery_percent": 65.0,
+        "thermal_throttled": false,
+        "prefer_edge": false,
+        "offline_privacy_only": false
+      },
+      "expected": {
+        "tier": "MIDRANGE_EDGE",
+        "asr_backend": "NiranjanYadavIN/indicconformer-sherpa-onnx/hi",
+        "tts_backend": "Oomni/mithi-v1-flash",
+        "failover_active": true,
+        "edge_ready": true
+      }
+    },
+    {
+      "name": "ws_disconnected_midrange_failover",
+      "telemetry": {
+        "total_ram_gb": 6.0,
+        "free_ram_gb": 2.4,
+        "free_storage_gb": 3.0,
+        "network_rtt_ms": 90.0,
+        "is_offline": false,
+        "ws_disconnected": true,
+        "downloaded_packs": ["tier2-midrange-mr"],
+        "target_lang": "mr",
+        "battery_percent": 60.0,
+        "thermal_throttled": false,
+        "prefer_edge": false,
+        "offline_privacy_only": false
+      },
+      "expected": {
+        "tier": "MIDRANGE_EDGE",
+        "asr_backend": "NiranjanYadavIN/indicconformer-sherpa-onnx/mr",
+        "tts_backend": "Oomni/mithi-v1-flash",
+        "failover_active": true,
+        "edge_ready": true
+      }
+    },
+    {
+      "name": "prefer_cloud_with_healthy_ws",
+      "telemetry": {
+        "total_ram_gb": 6.0,
+        "free_ram_gb": 2.6,
+        "free_storage_gb": 5.0,
+        "network_rtt_ms": 60.0,
+        "is_offline": false,
+        "ws_disconnected": false,
+        "downloaded_packs": ["tier2-midrange-te"],
+        "target_lang": "te",
+        "battery_percent": 90.0,
+        "thermal_throttled": false,
+        "prefer_edge": false,
+        "offline_privacy_only": false
+      },
+      "expected": {
+        "tier": "CLOUD_STREAMING",
+        "asr_backend": "cloud:bodhan-ai/indic-transcribe-core",
+        "tts_backend": "cloud:bodhan-ai/indic-speak-stream",
+        "failover_active": false,
+        "edge_ready": false
+      }
+    },
+    {
+      "name": "offline_without_pack_unavailable",
+      "telemetry": {
+        "total_ram_gb": 6.0,
+        "free_ram_gb": 2.4,
+        "free_storage_gb": 3.0,
+        "network_rtt_ms": null,
+        "is_offline": true,
+        "ws_disconnected": true,
+        "downloaded_packs": [],
+        "target_lang": "kn",
+        "battery_percent": 80.0,
+        "thermal_throttled": false,
+        "prefer_edge": true,
+        "offline_privacy_only": false
+      },
+      "expected": {
+        "tier": "CLOUD_STREAMING",
+        "asr_backend": "unavailable_offline",
+        "tts_backend": "unavailable_offline",
+        "failover_active": false,
+        "edge_ready": false
+      }
+    },
+    {
+      "name": "offline_privacy_only_overrides_thermal_cloud_offload",
+      "telemetry": {
+        "total_ram_gb": 6.0,
+        "free_ram_gb": 2.4,
+        "free_storage_gb": 4.0,
+        "network_rtt_ms": 50.0,
+        "is_offline": false,
+        "ws_disconnected": false,
+        "downloaded_packs": ["tier2-midrange-ta"],
+        "target_lang": "ta",
+        "battery_percent": 9.0,
+        "thermal_throttled": true,
+        "prefer_edge": false,
+        "offline_privacy_only": true
+      },
+      "expected": {
+        "tier": "MIDRANGE_EDGE",
+        "asr_backend": "NiranjanYadavIN/indicconformer-sherpa-onnx/ta",
+        "tts_backend": "Oomni/mithi-v1-flash",
+        "failover_active": false,
+        "edge_ready": true
+      }
+    },
+    {
+      "name": "offline_privacy_only_blocks_cloud_when_uncached",
+      "telemetry": {
+        "total_ram_gb": 6.0,
+        "free_ram_gb": 2.5,
+        "free_storage_gb": 5.0,
+        "network_rtt_ms": 40.0,
+        "is_offline": false,
+        "ws_disconnected": false,
+        "downloaded_packs": ["tier2-midrange-ta"],
+        "target_lang": "brx",
+        "battery_percent": 90.0,
+        "thermal_throttled": false,
+        "prefer_edge": true,
+        "offline_privacy_only": true
+      },
+      "expected": {
+        "tier": "CLOUD_STREAMING",
+        "asr_backend": "unavailable_offline",
+        "tts_backend": "unavailable_offline",
+        "failover_active": false,
+        "edge_ready": false
+      }
+    }
+  ]
+}

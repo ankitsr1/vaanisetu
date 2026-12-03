@@ -1,0 +1,225 @@
+"""Cybersecurity controls: Origin allowlist, optional API key, rate limits & frame caps."""
+
+from __future__ import annotations
+
+import hmac
+import os
+import threading
+import time
+from collections import defaultdict, deque
+from urllib.parse import urlparse
+
+from fastapi import Request, WebSocket
+
+DEFAULT_ALLOWED_ORIGINS: tuple[str, ...] = (
+    "https://vaanisetu.pages.dev",
+    "https://bhashasetu-s2s.pages.dev",
+    "https://www.quantummindnetwork.com",
+    "https://quantummindnetwork.com",
+    "http://localhost",
+    "http://127.0.0.1",
+)
+MAX_WS_BINARY_FRAME_BYTES = 65_536  # 64 KiB cap prevents large-frame memory DoS
+MAX_CONCURRENT_WS_SESSIONS_DEFAULT = 32
+DEFAULT_WS_IDLE_TIMEOUT_SEC = 90.0
+DEFAULT_WS_MAX_SESSION_SEC = 300.0
+DEFAULT_WARMUP_PER_MIN_LIMIT = 4
+DEFAULT_WS_STARTS_PER_HOUR_LIMIT = 12
+
+
+def assert_https_url(url: str) -> str:
+    """Enforce strict HTTPS CDN URLs for all downloadable packs."""
+    cleaned = url.strip()
+    parsed = urlparse(cleaned)
+    if parsed.scheme != "https" or not parsed.netloc:
+        raise ValueError(f"Pack URL must use valid HTTPS scheme: {url!r}")
+    return cleaned
+
+
+class SlidingWindowRateLimiter:
+    """Thread-safe per-client-IP sliding-window HTTP rate limiter."""
+
+    def __init__(self, *, max_requests: int = 60, window_seconds: float = 60.0) -> None:
+        self.max_requests = max_requests
+        self.window_seconds = window_seconds
+        self._lock = threading.Lock()
+        self._events: dict[str, deque[float]] = defaultdict(deque)
+
+    def allow(self, client_key: str) -> bool:
+        """Return True if client_key is within quota; record timestamp atomically."""
+        now = time.monotonic()
+        cutoff = now - self.window_seconds
+        with self._lock:
+            q = self._events[client_key]
+            while q and q[0] < cutoff:
+                q.popleft()
+            if len(q) >= self.max_requests:
+                return False
+            q.append(now)
+            return True
+
+
+class SessionAdmissionGuard:
+    """Bound concurrent active WebSocket sessions to prevent GPU/CPU exhaustion."""
+
+    def __init__(self, *, max_sessions: int = MAX_CONCURRENT_WS_SESSIONS_DEFAULT) -> None:
+        self.max_sessions = max_sessions
+        self._lock = threading.Lock()
+        self._active = 0
+
+    @property
+    def active_count(self) -> int:
+        with self._lock:
+            return self._active
+
+    def try_acquire(self) -> bool:
+        with self._lock:
+            if self._active >= self.max_sessions:
+                return False
+            self._active += 1
+            return True
+
+    def release(self) -> None:
+        with self._lock:
+            self._active = max(0, self._active - 1)
+
+
+class SecurityPolicy:
+    """Origin allowlist and optional bearer/query API key validator."""
+
+    def __init__(
+        self,
+        *,
+        allowed_origins: tuple[str, ...] | None = None,
+        api_key: str | None = None,
+        require_origin: bool = False,
+        max_binary_frame_bytes: int = MAX_WS_BINARY_FRAME_BYTES,
+        ws_idle_timeout_sec: float | None = None,
+        ws_max_session_sec: float | None = None,
+    ) -> None:
+        if allowed_origins is not None:
+            self.allowed_origins = tuple(
+                o.strip().rstrip("/") for o in allowed_origins if o.strip()
+            )
+        else:
+            env_origins = os.environ.get("ALLOWED_ORIGINS", "").strip()
+            if env_origins:
+                self.allowed_origins = tuple(
+                    o.strip().rstrip("/") for o in env_origins.split(",") if o.strip()
+                )
+            else:
+                self.allowed_origins = DEFAULT_ALLOWED_ORIGINS
+
+        self.api_key = (
+            api_key if api_key is not None else os.environ.get("S2S_API_KEY", "")
+        ).strip()
+        self.require_origin = require_origin or os.environ.get("S2S_REQUIRE_ORIGIN", "0") == "1"
+        self.max_binary_frame_bytes = max_binary_frame_bytes
+        self.ws_idle_timeout_sec = (
+            ws_idle_timeout_sec
+            if ws_idle_timeout_sec is not None
+            else float(os.environ.get("WS_IDLE_TIMEOUT_SEC", str(DEFAULT_WS_IDLE_TIMEOUT_SEC)))
+        )
+        raw_max_session = os.environ.get("WS_MAX_SESSION_SEC", str(DEFAULT_WS_MAX_SESSION_SEC))
+        self.ws_max_session_sec = (
+            ws_max_session_sec
+            if ws_max_session_sec is not None
+            else float(raw_max_session)
+        )
+
+    def is_origin_allowed(self, origin: str | None) -> bool:
+        """Validate Origin against allowlist, preview Pages subdomains, and localhost ports."""
+        if not origin:
+            return not self.require_origin
+        norm = origin.strip().rstrip("/")
+        if norm in self.allowed_origins or norm == "https://quantummindnetwork.com":
+            return True
+        parsed = urlparse(norm)
+        host = (parsed.hostname or "").lower()
+        if parsed.scheme in {"http", "https"} and host in {"localhost", "127.0.0.1"}:
+            return True
+        if parsed.scheme == "https" and (
+            host.endswith(".vaanisetu.pages.dev") or host.endswith(".bhashasetu-s2s.pages.dev")
+        ):
+            return True
+        return False
+
+    def is_api_key_valid(self, provided_key: str | None) -> bool:
+        """Verify S2S_API_KEY in constant time when configured (open if unset)."""
+        if not self.api_key:
+            return True
+        if not provided_key:
+            return False
+        return hmac.compare_digest(provided_key.strip(), self.api_key)
+
+    @staticmethod
+    def extract_client_ip(conn: Request | WebSocket) -> str:
+        """Extract bounded client IP from Cloud Run X-Forwarded-For or socket peer."""
+        forwarded = conn.headers.get("x-forwarded-for", "")
+        if forwarded:
+            first_hop = forwarded.split(",", 1)[0].strip()
+            if first_hop:
+                return first_hop[:64]
+        client = getattr(conn, "client", None)
+        host = getattr(client, "host", None) if client is not None else None
+        return str(host)[:64] if host else "unknown"
+
+    @staticmethod
+    def extract_key_from_request(request: Request) -> str | None:
+        auth = request.headers.get("authorization", "")
+        if auth.lower().startswith("bearer "):
+            return auth[7:].strip()
+        return (
+            request.headers.get("x-api-key")
+            or request.query_params.get("api_key")
+            or request.query_params.get("token")
+        )
+
+    @staticmethod
+    def extract_key_from_ws(websocket: WebSocket) -> str | None:
+        auth = websocket.headers.get("authorization", "")
+        if auth.lower().startswith("bearer "):
+            return auth[7:].strip()
+        return (
+            websocket.headers.get("x-api-key")
+            or websocket.query_params.get("api_key")
+            or websocket.query_params.get("token")
+        )
+
+    def validate_warmup_access(self, request: Request) -> tuple[bool, str]:
+        """Require trusted non-empty Origin on GET /warmup unless valid S2S_API_KEY is supplied."""
+        provided_key = self.extract_key_from_request(request)
+        if self.api_key and provided_key:
+            if hmac.compare_digest(provided_key.strip(), self.api_key):
+                return True, ""
+            return False, "Unauthorized: invalid S2S API key"
+        origin = request.headers.get("origin")
+        if not origin or not origin.strip():
+            return False, "Forbidden: missing Origin header on GPU warmup"
+        norm = origin.strip().rstrip("/")
+        # Explicitly check non-empty origin allowlist regardless of require_origin flag.
+        if norm in self.allowed_origins or norm == "https://quantummindnetwork.com":
+            return True, ""
+        parsed = urlparse(norm)
+        host = (parsed.hostname or "").lower()
+        if parsed.scheme in {"http", "https"} and host in {"localhost", "127.0.0.1"}:
+            return True, ""
+        if parsed.scheme == "https" and (
+            host.endswith(".vaanisetu.pages.dev") or host.endswith(".bhashasetu-s2s.pages.dev")
+        ):
+            return True, ""
+        return False, f"Forbidden HTTP Origin for GPU warmup: {origin!r}"
+
+    def validate_ws_handshake(self, websocket: WebSocket) -> tuple[bool, str]:
+        """Validate WebSocket Origin and optional API key before upgrade/processing."""
+        origin = websocket.headers.get("origin")
+        if not self.is_origin_allowed(origin):
+            return False, f"Forbidden WebSocket Origin: {origin!r}"
+        key = self.extract_key_from_ws(websocket)
+        if not self.is_api_key_valid(key):
+            return False, "Unauthorized: invalid or missing S2S API key"
+        return True, ""
+
+    def validate_http_key(self, request: Request) -> bool:
+        """Validate API key for protected HTTP mutation routes when S2S_API_KEY is set."""
+        return self.is_api_key_valid(self.extract_key_from_request(request))

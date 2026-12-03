@@ -1,0 +1,185 @@
+{
+  "exports": [
+    {
+      "model_id": "ai4bharat/indictrans2-indic-indic-dist-320M",
+      "output_dir": "/content/drive/MyDrive/BhashaSetu_S2S/edge_packs/mt_ct2_int8/indictrans2-indic-indic-dist-320M",
+      "size_mb": 330.67,
+      "passed_size_gate": true
+    },
+    {
+      "model_id": "ai4bharat/indictrans2-en-indic-dist-200M",
+      "output_dir": "/content/drive/MyDrive/BhashaSetu_S2S/edge_packs/mt_ct2_int8/indictrans2-en-indic-dist-200M",
+      "size_mb": 217.11,
+      "passed_size_gate": true
+    },
+    {
+      "model_id": "ai4bharat/indictrans2-indic-en-dist-200M",
+      "output_dir": "/content/drive/MyDrive/BhashaSetu_S2S/edge_packs/mt_ct2_int8/indictrans2-indic-en-dist-200M",
+      "size_mb": 217.11,
+      "passed_size_gate": true
+    }
+  ],
+  "parity": [
+    {
+      "src_lang": "hi",
+      "tgt_lang": "ta",
+      "model_id": "ai4bharat/indictrans2-indic-indic-dist-320M",
+      "ref_translation": "உள்ளூர் கலை வடிவங்கள் அல்லது கைவினைப்பொருட்கள் ஹொசங்காபாத் மாவட்டத்திற்கு தனித்துவமானவை.",
+      "int8_translation": "உள்ளூர் கலை வடிவங்கள் அல்லது கைவினைப்பொருட்கள் ஹொசங்காபாத் மாவட்டத்திற்கு தனித்துவமானவை.",
+      "chrf_pp": 100.0,
+      "rel_drop": 0.0,
+      "unicode_gate_ok": true,
+      "ref_ms": 7336.93,
+      "int8_ms": 1122.67,
+      "passed": true,
+      "error": ""
+    },
+    {
+      "src_lang": "hi",
+      "tgt_lang": "ta",
+      "model_id": "ai4bharat/indictrans2-indic-indic-dist-320M",
+      "ref_translation": "இந்தியாவில் பல்வேறு மொழிகளும் கலாச்சாரங்களும் ஒன்றாக வாழ்கின்றன.",
+      "int8_translation": "இந்தியாவில் பல்வேறு மொழிகளும் கலாச்சாரங்களும் ஒன்றாக வாழ்கின்றன.",
+      "chrf_pp": 100.0,
+      "rel_drop": 0.0,
+      "unicode_gate_ok": true,
+      "ref_ms": 1948.23,
+      "int8_ms": 618.49,
+      "passed": true,
+      "error": ""
+    },
+    {
+      "src_lang": "ta",
+      "tgt_lang": "hi",
+      "model_id": "ai4bharat/indictrans2-indic-indic-dist-320M",
+      "ref_translation": "मैं सुबह रेलवे स्टेशन गया और टिकट खरीदी।",
+      "int8_translation": "मैं सुबह रेलवे स्टेशन गया और टिकट खरीदी।",
+      "chrf_pp": 100.0,
+      "rel_drop": 0.0,
+      "unicode_gate_ok": true,
+      "ref_ms": 1817.85,
+      "int8_ms": 511.28,
+      "passed": true,
+      "error": ""
+    },
+    {
+      "src_lang": "ta",
+      "tgt_lang": "hi",
+      "model_id": "ai4bharat/indictrans2-indic-indic-dist-320M",
+      "ref_translation": "हमारे शहर में बारिश के कारण मौसम बहुत ठंडा है।",
+      "int8_translation": "हमारे शहर में बारिश के कारण मौसम बहुत ठंडा है।",
+      "chrf_pp": 100.0,
+      "rel_drop": 0.0,
+      "unicode_gate_ok": true,
+      "ref_ms": 2190.48,
+      "int8_ms": 665.27,
+      "passed": true,
+      "error": ""
+    },
+    {
+      "src_lang": "bn",
+      "tgt_lang": "mr",
+      "model_id": "ai4bharat/indictrans2-indic-indic-dist-320M",
+      "ref_translation": "विविध भाषा आणि संस्कृती भारतातील विविध राज्यांमध्ये आढळतात.",
+      "int8_translation": "विविध भाषा आणि संस्कृती भारतातील विविध राज्यांमध्ये आढळतात.",
+      "chrf_pp": 100.0,
+      "rel_drop": 0.0,
+      "unicode_gate_ok": true,
+      "ref_ms": 1944.74,
+      "int8_ms": 585.4,
+      "passed": true,
+      "error": ""
+    },
+    {
+      "src_lang": "bn",
+      "tgt_lang": "mr",
+      "model_id": "ai4bharat/indictrans2-indic-indic-dist-320M",
+      "ref_translation": "आज हवामान खूप छान आहे आणि आम्ही बाहेर फिरणार आहोत.",
+      "int8_translation": "आज हवामान खूप छान आहे आणि आम्ही बाहेर फिरणार आहोत.",
+      "chrf_pp": 100.0,
+      "rel_drop": 0.0,
+      "unicode_gate_ok": true,
+      "ref_ms": 1935.07,
+      "int8_ms": 664.15,
+      "passed": true,
+      "error": ""
+    },
+    {
+      "src_lang": "en",
+      "tgt_lang": "hi",
+      "model_id": "ai4bharat/indictrans2-en-indic-dist-200M",
+      "ref_translation": "नमस्ते, क्या आप कृपया निकटतम रेलवे स्टेशन खोजने में मेरी मदद कर सकते हैं?",
+      "int8_translation": "नमस्ते, क्या आप कृपया निकटतम रेलवे स्टेशन खोजने में मेरी मदद कर सकते हैं?",
+      "chrf_pp": 100.0,
+      "rel_drop": 0.0,
+      "unicode_gate_ok": true,
+      "ref_ms": 12173.72,
+      "int8_ms": 812.83,
+      "passed": true,
+      "error": ""
+    },
+    {
+      "src_lang": "en",
+      "tgt_lang": "hi",
+      "model_id": "ai4bharat/indictrans2-en-indic-dist-200M",
+      "ref_translation": "कृपया मुझे जल्द से जल्द अस्पताल जाने का रास्ता बताएँ।",
+      "int8_translation": "कृपया मुझे जल्द से जल्द अस्पताल जाने का रास्ता बताएँ।",
+      "chrf_pp": 100.0,
+      "rel_drop": 0.0,
+      "unicode_gate_ok": true,
+      "ref_ms": 4497.32,
+      "int8_ms": 631.51,
+      "passed": true,
+      "error": ""
+    },
+    {
+      "src_lang": "hi",
+      "tgt_lang": "en",
+      "model_id": "ai4bharat/indictrans2-indic-en-dist-200M",
+      "ref_translation": "Can you give me the route to the nearest railway station?",
+      "int8_translation": "Can you give me the route to the nearest railway station?",
+      "chrf_pp": 100.0,
+      "rel_drop": 0.0,
+      "unicode_gate_ok": true,
+      "ref_ms": 9636.86,
+      "int8_ms": 529.37,
+      "passed": true,
+      "error": ""
+    },
+    {
+      "src_lang": "hi",
+      "tgt_lang": "en",
+      "model_id": "ai4bharat/indictrans2-indic-en-dist-200M",
+      "ref_translation": "Today the weather in the city is very pleasant and calm.",
+      "int8_translation": "Today the weather in the city is very pleasant and calm.",
+      "chrf_pp": 100.0,
+      "rel_drop": 0.0,
+      "unicode_gate_ok": true,
+      "ref_ms": 1518.72,
+      "int8_ms": 577.34,
+      "passed": true,
+      "error": ""
+    }
+  ],
+  "corpus_summary": {
+    "ai4bharat/indictrans2-indic-indic-dist-320M": {
+      "corpus_fp32_chrf_pp": 74.12,
+      "corpus_int8_chrf_pp": 74.12,
+      "corpus_rel_drop": 0.0,
+      "passed": true
+    },
+    "ai4bharat/indictrans2-en-indic-dist-200M": {
+      "corpus_fp32_chrf_pp": 97.32,
+      "corpus_int8_chrf_pp": 97.32,
+      "corpus_rel_drop": 0.0,
+      "passed": true
+    },
+    "ai4bharat/indictrans2-indic-en-dist-200M": {
+      "corpus_fp32_chrf_pp": 88.32,
+      "corpus_int8_chrf_pp": 88.32,
+      "corpus_rel_drop": 0.0,
+      "passed": true
+    }
+  },
+  "all_passed": true
+}

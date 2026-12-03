@@ -1,0 +1,699 @@
+"""FastAPI REST & bidirectional WebSocket streaming S2S server."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import threading
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import HTMLResponse
+
+from backend.api.feedback import FeedbackStore, create_feedback_router
+from backend.api.pack_catalog import PackCatalog, create_edge_router
+from backend.core.hometown_resolver import HometownMatch, HometownResolver
+from backend.pipeline.asr_lid import IndicTranscribeASR
+from backend.pipeline.interfaces import (
+    BaseASR,
+    BaseMT,
+    BasePunctuator,
+    BaseTTS,
+    BaseVAD,
+    PipelineTurnMetrics,
+    TTSChunk,
+    VADSegment,
+)
+from backend.pipeline.punctuator import CadencePunctuator
+from backend.pipeline.register_agent import RegisterToneAdapter
+from backend.pipeline.translator import IsolatedIndicTrans2MT
+from backend.pipeline.tts_stream import IndicSpeakStreamingTTS
+from backend.pipeline.vad_endpointing import SileroVADEndpointing
+from backend.security.guard import (
+    DEFAULT_WARMUP_PER_MIN_LIMIT,
+    DEFAULT_WS_MAX_SESSION_SEC,
+    DEFAULT_WS_STARTS_PER_HOUR_LIMIT,
+    SecurityPolicy,
+    SessionAdmissionGuard,
+    SlidingWindowRateLimiter,
+)
+
+DEMO_HTML_PATH = Path(__file__).with_name("demo.html")
+DEFAULT_WS_IDLE_TIMEOUT_SEC = float(os.environ.get("WS_IDLE_TIMEOUT_SEC", "90.0"))
+
+
+@dataclass
+class PipelineRuntime:
+    """Shared pipeline stage instances used across sessions."""
+
+    vad_factory: Callable[[], BaseVAD]
+    asr: BaseASR
+    punctuator: BasePunctuator
+    mt: BaseMT
+    tts: BaseTTS
+
+
+PipelineFactory = Callable[[], PipelineRuntime]
+
+
+def build_default_runtime(
+    *,
+    models_dir: Path | None = None,
+    mt_python: Path | None = None,
+    device: str = "auto",
+    enable_punctuator: bool = False,
+    token_streaming: bool = True,
+    resolver: HometownResolver | None = None,
+) -> PipelineRuntime:
+    """Construct concrete GPU-backed S2S pipeline stages for Colab/server deployment."""
+    return PipelineRuntime(
+        vad_factory=lambda: SileroVADEndpointing(prefer_silero=True),
+        asr=IndicTranscribeASR(device=device, models_dir=models_dir),
+        punctuator=CadencePunctuator(
+            enabled=enable_punctuator, device=device, models_dir=models_dir
+        ),
+        mt=IsolatedIndicTrans2MT(
+            mt_python=mt_python, device=device, models_dir=models_dir
+        ),
+        tts=IndicSpeakStreamingTTS(
+            device=device,
+            models_dir=models_dir,
+            token_streaming=token_streaming,
+            resolver=resolver,
+        ),
+    )
+
+
+def _resolve_target(
+    resolver: HometownResolver,
+    *,
+    hometown: str | None,
+    target_lang: str | None,
+    speaker: str | None,
+) -> tuple[HometownMatch, str]:
+    query = (hometown or "").strip() or (target_lang or "").strip() or "hi"
+    match = resolver.resolve(query)
+    req_speaker = (speaker or "auto").strip().lower()
+    if req_speaker in {"", "auto", "female"}:
+        resolved_speaker = match.language.female_voice
+    elif req_speaker == "male":
+        resolved_speaker = match.language.male_voice
+    else:
+        valid = {
+            v.lower(): v
+            for lang in resolver.list_languages()
+            for v in (lang.female_voice, lang.male_voice)
+        }
+        canonical = valid.get(req_speaker)
+        if canonical is None:
+            raise ValueError(f"Unverified speaker {speaker!r}")
+        resolved_speaker = canonical
+    return match, resolved_speaker
+
+
+class S2SSessionHandler:
+    """Per-WebSocket full-duplex speech translation controller with barge-in."""
+
+    def __init__(
+        self,
+        websocket: WebSocket,
+        runtime: PipelineRuntime,
+        resolver: HometownResolver,
+        *,
+        initial_match: HometownMatch,
+        initial_speaker: str,
+        initial_tone: str = "neutral",
+        initial_domain: str = "general",
+        tone_adapter: RegisterToneAdapter | None = None,
+        max_binary_frame_bytes: int = 65_536,
+        idle_timeout_sec: float | None = None,
+        max_session_sec: float | None = None,
+        gpu_semaphore: asyncio.Semaphore | None = None,
+    ) -> None:
+        self.ws = websocket
+        self.runtime = runtime
+        self.resolver = resolver
+        self.vad = runtime.vad_factory()
+        self.target_match = initial_match
+        self.speaker = initial_speaker
+        self.tone_adapter = tone_adapter or RegisterToneAdapter()
+        self.tone = self.tone_adapter.parse_tone(initial_tone).value
+        self.domain = self.tone_adapter.parse_domain(initial_domain).value
+        self.max_binary_frame_bytes = max_binary_frame_bytes
+        self.idle_timeout_sec = (
+            DEFAULT_WS_IDLE_TIMEOUT_SEC if idle_timeout_sec is None else idle_timeout_sec
+        )
+        self.max_session_sec = (
+            DEFAULT_WS_MAX_SESSION_SEC if max_session_sec is None else max_session_sec
+        )
+        self._gpu_semaphore = gpu_semaphore or asyncio.Semaphore(
+            max(1, int(os.environ.get("VAANISETU_GPU_CONCURRENCY", "1")))
+        )
+        self._send_lock = asyncio.Lock()
+        self._turn_queue: asyncio.Queue[VADSegment | None] = asyncio.Queue()
+        self._active_cancel: threading.Event | None = None
+
+    async def _send_json(self, payload: dict[str, Any]) -> None:
+        async with self._send_lock:
+            await self.ws.send_text(json.dumps(payload, ensure_ascii=False))
+
+    async def _send_bytes(self, payload: bytes) -> None:
+        async with self._send_lock:
+            await self.ws.send_bytes(payload)
+
+    def trigger_barge_in(self) -> None:
+        """Cancel any active synthesis turn and drop queued unstarted turns."""
+        if self._active_cancel is not None:
+            self._active_cancel.set()
+        self.vad.reset()
+        while True:
+            try:
+                queued = self._turn_queue.get_nowait()
+            except asyncio.QueueEmpty:
+                break
+            if queued is None:
+                self._turn_queue.put_nowait(None)
+                break
+            self._turn_queue.task_done()
+
+    async def _process_turn(self, segment: VADSegment) -> None:
+        turn_start = time.perf_counter()
+        cancel_event = threading.Event()
+        self._active_cancel = cancel_event
+
+        try:
+            asr_res = await asyncio.to_thread(
+                self.runtime.asr.transcribe_pcm16,
+                segment.pcm16_bytes,
+                sample_rate=segment.sample_rate,
+                voiced_duration_sec=segment.voiced_duration_sec,
+            )
+            await self._send_json(
+                {
+                    "type": "lid",
+                    "lang": asr_res.lang,
+                    "confidence": round(asr_res.confidence, 4),
+                    "hysteresis_held": asr_res.hysteresis_held,
+                    "skipped_short_clip": asr_res.lid_skipped_short_clip,
+                }
+            )
+            if cancel_event.is_set() or not asr_res.text.strip():
+                return
+
+            await self._send_json(
+                {
+                    "type": "asr",
+                    "text": asr_res.text,
+                    "lang": asr_res.lang,
+                    "asr_ms": asr_res.asr_ms,
+                }
+            )
+            if cancel_event.is_set():
+                return
+
+            punctuated_text = await asyncio.to_thread(
+                self.runtime.punctuator.restore, asr_res.text, asr_res.lang
+            )
+            mt_input = self.tone_adapter.prepare_for_mt(
+                punctuated_text, tone=self.tone, domain=self.domain
+            )
+            src_info = self.resolver.get_language(asr_res.lang)
+            tgt_info = self.target_match.language
+
+            mt_t0 = time.perf_counter()
+            raw_translated = await asyncio.to_thread(
+                self.runtime.mt.translate,
+                mt_input,
+                src_info.flores_code,
+                tgt_info.flores_code,
+            )
+            translated = self.tone_adapter.post_process_mt(
+                raw_translated, tgt_lang=tgt_info.code, tone=self.tone
+            )
+            mt_ms = round((time.perf_counter() - mt_t0) * 1000.0, 2)
+            await self._send_json(
+                {
+                    "type": "mt",
+                    "text": translated,
+                    "src_flores": src_info.flores_code,
+                    "tgt_flores": tgt_info.flores_code,
+                    "mt_ms": mt_ms,
+                }
+            )
+            if cancel_event.is_set() or not translated.strip():
+                return
+
+            loop = asyncio.get_running_loop()
+            chunk_queue: asyncio.Queue[TTSChunk | BaseException | None] = asyncio.Queue()
+
+            def _tts_producer() -> None:
+                try:
+                    for chunk in self.runtime.tts.synthesize_stream(
+                        translated,
+                        tgt_lang=tgt_info.code,
+                        speaker=self.speaker,
+                        cancel_event=cancel_event,
+                    ):
+                        loop.call_soon_threadsafe(chunk_queue.put_nowait, chunk)
+                        if cancel_event.is_set():
+                            break
+                except BaseException as exc:
+                    loop.call_soon_threadsafe(chunk_queue.put_nowait, exc)
+                finally:
+                    loop.call_soon_threadsafe(chunk_queue.put_nowait, None)
+
+            tts_t0 = time.perf_counter()
+            ttfa_ms: float | None = None
+            total_audio_bytes = 0
+            producer_task = asyncio.create_task(asyncio.to_thread(_tts_producer))
+
+            while True:
+                item = await chunk_queue.get()
+                if item is None:
+                    break
+                if isinstance(item, BaseException):
+                    raise item
+                if cancel_event.is_set():
+                    continue
+                if ttfa_ms is None:
+                    ttfa_ms = round((time.perf_counter() - turn_start) * 1000.0, 2)
+                total_audio_bytes += len(item.pcm16_bytes)
+                await self._send_bytes(item.pcm16_bytes)
+
+            await producer_task
+            tts_ms = round((time.perf_counter() - tts_t0) * 1000.0, 2)
+            out_sec = (total_audio_bytes / 2) / float(self.runtime.tts.sample_rate)
+            rtf = round((tts_ms / 1000.0) / out_sec, 4) if out_sec > 0 else 0.0
+
+            await self._send_json({"type": "audio_end", "cancelled": cancel_event.is_set()})
+            if not cancel_event.is_set():
+                metrics = PipelineTurnMetrics(
+                    src_lang=src_info.code,
+                    tgt_lang=tgt_info.code,
+                    tts_speaker=self.speaker,
+                    asr_ms=asr_res.asr_ms,
+                    mt_ms=mt_ms,
+                    tts_ms=tts_ms,
+                    ttfa_ms=ttfa_ms if ttfa_ms is not None else round(tts_ms + mt_ms, 2),
+                    input_duration_sec=round(segment.duration_sec, 3),
+                    output_duration_sec=round(out_sec, 3),
+                    rtf=rtf,
+                )
+                await self._send_json(
+                    {
+                        "type": "metrics",
+                        **metrics.__dict__,
+                        "domain": self.domain,
+                        "profile": os.environ.get("VAANISETU_PROFILE", "cloud_l4"),
+                        "license_mode": os.environ.get("VAANISETU_LICENSE_MODE", "open"),
+                    }
+                )
+        finally:
+            if self._active_cancel is cancel_event:
+                self._active_cancel = None
+
+    async def _worker_loop(self) -> None:
+        while True:
+            segment = await self._turn_queue.get()
+            try:
+                if segment is None:
+                    return
+                async with self._gpu_semaphore:
+                    await self._process_turn(segment)
+            except Exception as exc:
+                await self._send_json({"type": "error", "detail": f"{type(exc).__name__}: {exc}"})
+            finally:
+                self._turn_queue.task_done()
+
+    async def run(self) -> None:
+        """Accept incoming WebSocket audio/control messages until disconnect."""
+        await self._send_json(
+            {
+                "type": "ready",
+                "target": self.target_match.to_dict(),
+                "speaker": self.speaker,
+            }
+        )
+        session_start = time.monotonic()
+        worker = asyncio.create_task(self._worker_loop())
+        try:
+            while True:
+                wait_timeout: float | None = None
+                timeout_reason = "idle_timeout"
+                cap_reached = False
+                if self.max_session_sec > 0:
+                    remaining_cap = self.max_session_sec - (time.monotonic() - session_start)
+                    if remaining_cap <= 0:
+                        if self._active_cancel is None and self._turn_queue.empty():
+                            await self._send_json(
+                                {
+                                    "type": "session_limit",
+                                    "message": (
+                                        "Session reached max duration to protect GPU credits; "
+                                        "tap Speak to reconnect."
+                                    ),
+                                }
+                            )
+                            await self.ws.close(code=1000)
+                            break
+                        cap_reached = True
+                        wait_timeout = 0.05
+                        timeout_reason = "session_limit"
+                    else:
+                        wait_timeout = remaining_cap
+                        timeout_reason = "session_limit"
+
+                if (
+                    not cap_reached
+                    and self.idle_timeout_sec > 0
+                    and (wait_timeout is None or self.idle_timeout_sec < wait_timeout)
+                ):
+                    wait_timeout = self.idle_timeout_sec
+                    timeout_reason = "idle_timeout"
+
+                if wait_timeout is not None:
+                    try:
+                        msg = await asyncio.wait_for(self.ws.receive(), timeout=wait_timeout)
+                    except TimeoutError:
+                        if self._active_cancel is not None or not self._turn_queue.empty():
+                            continue
+                        notice = (
+                            {
+                                "type": "session_limit",
+                                "message": (
+                                    "Session reached max duration to protect GPU credits; "
+                                    "tap Speak to reconnect."
+                                ),
+                            }
+                            if timeout_reason == "session_limit"
+                            else {
+                                "type": "idle_timeout",
+                                "message": (
+                                    "Session paused after inactivity to save GPU; "
+                                    "tap Speak to reconnect."
+                                ),
+                            }
+                        )
+                        await self._send_json(notice)
+                        await self.ws.close(code=1000)
+                        break
+                else:
+                    msg = await self.ws.receive()
+                if msg.get("type") == "websocket.disconnect":
+                    break
+
+                raw_bytes = msg.get("bytes")
+                if raw_bytes:
+                    if cap_reached:
+                        continue
+                    if len(raw_bytes) > self.max_binary_frame_bytes:
+                        await self._send_json(
+                            {
+                                "type": "error",
+                                "detail": (
+                                    f"Audio frame size {len(raw_bytes)} exceeds "
+                                    f"{self.max_binary_frame_bytes} byte safety limit"
+                                ),
+                            }
+                        )
+                        await self.ws.close(code=1009)
+                        break
+                    for seg in self.vad.process_frame(raw_bytes):
+                        await self._turn_queue.put(seg)
+                    continue
+
+                raw_text = msg.get("text")
+                if not raw_text:
+                    continue
+                try:
+                    cmd = json.loads(raw_text)
+                except json.JSONDecodeError:
+                    await self._send_json({"type": "error", "detail": "Invalid JSON control frame"})
+                    continue
+
+                kind = str(cmd.get("type", "")).lower()
+                if kind == "config":
+                    try:
+                        match, spk = _resolve_target(
+                            self.resolver,
+                            hometown=cmd.get("hometown"),
+                            target_lang=cmd.get("target_lang"),
+                            speaker=cmd.get("speaker") or self.speaker,
+                        )
+                        next_tone = self.tone_adapter.parse_tone(
+                            cmd.get("tone") or self.tone
+                        ).value
+                        next_domain = self.tone_adapter.parse_domain(
+                            cmd.get("domain") or self.domain
+                        ).value
+                        self.target_match = match
+                        self.speaker = spk
+                        self.tone = next_tone
+                        self.domain = next_domain
+                        await self._send_json(
+                            {
+                                "type": "config_ack",
+                                "target": match.to_dict(),
+                                "speaker": spk,
+                                "tone": next_tone,
+                                "domain": next_domain,
+                            }
+                        )
+                    except ValueError as exc:
+                        await self._send_json({"type": "error", "detail": str(exc)})
+                elif kind == "flush":
+                    flushed = self.vad.flush()
+                    if flushed is not None:
+                        await self._turn_queue.put(flushed)
+                elif kind == "barge_in":
+                    self.trigger_barge_in()
+                    await self._send_json({"type": "barge_in_ack"})
+                else:
+                    await self._send_json(
+                        {"type": "error", "detail": f"Unsupported control type {kind!r}"}
+                    )
+        except WebSocketDisconnect:
+            pass
+        finally:
+            self.trigger_barge_in()
+            self.runtime.asr.reset_session()
+            await self._turn_queue.put(None)
+            await worker
+
+
+def create_app(
+    *,
+    runtime: PipelineRuntime | None = None,
+    runtime_factory: PipelineFactory | None = None,
+    resolver: HometownResolver | None = None,
+    security_policy: SecurityPolicy | None = None,
+    feedback_store: FeedbackStore | None = None,
+    session_guard: SessionAdmissionGuard | None = None,
+    tone_adapter: RegisterToneAdapter | None = None,
+    idle_timeout_sec: float | None = None,
+    max_session_sec: float | None = None,
+    gpu_semaphore: asyncio.Semaphore | None = None,
+) -> FastAPI:
+    """Create the FastAPI VaaniSetu (वाणीसेतु · वाणीसेतुः) S2S application."""
+    app = FastAPI(title="VaaniSetu (वाणीसेतु · वाणीसेतुः) S2S Streaming Backend", version="1.0.0")
+    shared_resolver = resolver or HometownResolver()
+    shared_sec = security_policy or SecurityPolicy()
+    shared_guard = session_guard or SessionAdmissionGuard()
+    shared_tone = tone_adapter or RegisterToneAdapter()
+    http_rl = SlidingWindowRateLimiter(max_requests=120, window_seconds=60.0)
+    warmup_rl = SlidingWindowRateLimiter(
+        max_requests=DEFAULT_WARMUP_PER_MIN_LIMIT,
+        window_seconds=60.0,
+    )
+    ws_start_rl = SlidingWindowRateLimiter(
+        max_requests=DEFAULT_WS_STARTS_PER_HOUR_LIMIT,
+        window_seconds=3600.0,
+    )
+    shared_gpu_sem = gpu_semaphore or asyncio.Semaphore(
+        max(1, int(os.environ.get("VAANISETU_GPU_CONCURRENCY", "1")))
+    )
+    state_holder: dict[str, Any] = {"runtime": runtime, "warmed": False}
+    warm_lock = asyncio.Lock()
+    effective_idle_timeout = (
+        shared_sec.ws_idle_timeout_sec if idle_timeout_sec is None else idle_timeout_sec
+    )
+    effective_max_session = (
+        shared_sec.ws_max_session_sec if max_session_sec is None else max_session_sec
+    )
+
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=list(shared_sec.allowed_origins),
+        allow_origin_regex=(
+            r"^https://([a-z0-9-]+\.)?(vaanisetu|bhashasetu-s2s)\.pages\.dev$"
+            r"|^http://(localhost|127\.0\.0\.1)(:\d+)?$"
+        ),
+        allow_methods=["GET", "POST", "OPTIONS"],
+        allow_headers=["Authorization", "Content-Type", "X-API-Key"],
+    )
+
+    def _get_runtime() -> PipelineRuntime:
+        if state_holder["runtime"] is None:
+            if runtime_factory is not None:
+                state_holder["runtime"] = runtime_factory()
+            else:
+                state_holder["runtime"] = build_default_runtime(resolver=shared_resolver)
+        return state_holder["runtime"]
+
+    @app.get("/health")
+    async def health() -> dict[str, Any]:
+        return {
+            "status": "ok",
+            "version": "1.0.0",
+            "brand": "VaaniSetu (वाणीसेतु · वाणीसेतुः)",
+            "canonical_url": "https://vaanisetu.pages.dev",
+            "organization": "Quantum Mind Network",
+            "website": "https://www.quantummindnetwork.com",
+            "author": "Ankit Srivastava",
+            "email": "ankit.srivastava@quantummindnetwork.com",
+            "copyright": "© 2026 Quantum Mind Network",
+            "languages": len(shared_resolver.list_languages()),
+            "zero_disk_audio": True,
+            "cc_by_nc_blocked": True,
+            "profile": os.environ.get("VAANISETU_PROFILE", "cloud_l4"),
+            "license_mode": os.environ.get("VAANISETU_LICENSE_MODE", "open"),
+        }
+
+    def _warm_stages_blocking(rt: PipelineRuntime) -> None:
+        if hasattr(rt.asr, "_ensure_loaded") and getattr(rt.asr, "_model", None) is None:
+            rt.asr._ensure_loaded()
+        if hasattr(rt.mt, "warmup"):
+            rt.mt.warmup()
+        if hasattr(rt.tts, "_ensure_loaded") and getattr(rt.tts, "_tts", None) is None:
+            rt.tts._ensure_loaded()
+
+    def _detect_gpu_label() -> str:
+        try:
+            import torch  # noqa: PLC0415
+
+            if torch.cuda.is_available():
+                return torch.cuda.get_device_name(0)
+        except Exception:  # noqa: BLE001
+            pass
+        return os.environ.get("VAANISETU_DEVICE", "auto")
+
+    @app.get("/warmup")
+    async def warmup(request: Request) -> dict[str, Any]:
+        """Pre-warm runtime & model weights so serverless L4 containers load cleanly."""
+        ok, err_detail = shared_sec.validate_warmup_access(request)
+        if not ok:
+            raise HTTPException(status_code=403, detail=err_detail)
+        client_ip = shared_sec.extract_client_ip(request)
+        if not warmup_rl.allow(client_ip):
+            raise HTTPException(status_code=429, detail="Warmup rate limit exceeded")
+        t0 = time.perf_counter()
+        async with warm_lock:
+            rt = await asyncio.to_thread(_get_runtime)
+            if not state_holder["warmed"]:
+                await asyncio.to_thread(_warm_stages_blocking, rt)
+                state_holder["warmed"] = True
+        warm_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        return {
+            "status": "ready",
+            "gpu": _detect_gpu_label(),
+            "models_loaded": True,
+            "runtime_ready": rt is not None,
+            "version": "1.0.0",
+            "brand": "VaaniSetu (वाणीसेतु · वाणीसेतुः)",
+            "warm_ms": warm_ms,
+        }
+
+    @app.get("/v1/languages")
+    async def list_languages() -> dict[str, Any]:
+        return {
+            "count": len(shared_resolver.list_languages()),
+            "languages": [lang.to_dict() for lang in shared_resolver.list_languages()],
+        }
+
+    @app.get("/v1/hometowns")
+    async def search_hometowns(
+        q: str = Query(default=""),
+        limit: int = Query(default=10, ge=1, le=50),
+    ) -> dict[str, Any]:
+        matches = shared_resolver.search(q, limit=limit)
+        return {"query": q, "matches": [m.to_dict() for m in matches]}
+
+    @app.get("/demo", response_class=HTMLResponse)
+    async def demo_client() -> HTMLResponse:
+        return HTMLResponse(DEMO_HTML_PATH.read_text(encoding="utf-8"))
+
+    app.include_router(
+        create_edge_router(
+            catalog=PackCatalog(), resolver=shared_resolver, rate_limiter=http_rl
+        )
+    )
+    app.include_router(
+        create_feedback_router(store=feedback_store, security_policy=shared_sec)
+    )
+
+    @app.websocket("/v1/s2s/stream")
+    async def s2s_stream(
+        websocket: WebSocket,
+        target_lang: str | None = Query(default=None),
+        hometown: str | None = Query(default=None),
+        speaker: str = Query(default="auto"),
+        tone: str = Query(default="neutral"),
+        domain: str = Query(default="general"),
+    ) -> None:
+        ok, sec_err = shared_sec.validate_ws_handshake(websocket)
+        if not ok:
+            await websocket.close(code=1008, reason=sec_err[:120])
+            return
+        client_ip = shared_sec.extract_client_ip(websocket)
+        if not ws_start_rl.allow(client_ip):
+            await websocket.close(
+                code=1008,
+                reason="Rate limit: max WebSocket sessions per hour reached",
+            )
+            return
+        if not shared_guard.try_acquire():
+            await websocket.close(code=1013, reason="Server busy: max concurrent WS sessions")
+            return
+
+        await websocket.accept()
+        try:
+            try:
+                initial_match, resolved_speaker = _resolve_target(
+                    shared_resolver,
+                    hometown=hometown,
+                    target_lang=target_lang,
+                    speaker=speaker,
+                )
+                resolved_tone = shared_tone.parse_tone(tone).value
+                resolved_domain = shared_tone.parse_domain(domain).value
+            except ValueError as exc:
+                await websocket.send_text(json.dumps({"type": "error", "detail": str(exc)}))
+                await websocket.close(code=1008)
+                return
+
+            rt = _get_runtime()
+            handler = S2SSessionHandler(
+                websocket,
+                rt,
+                shared_resolver,
+                initial_match=initial_match,
+                initial_speaker=resolved_speaker,
+                initial_tone=resolved_tone,
+                initial_domain=resolved_domain,
+                tone_adapter=shared_tone,
+                max_binary_frame_bytes=shared_sec.max_binary_frame_bytes,
+                idle_timeout_sec=effective_idle_timeout,
+                max_session_sec=effective_max_session,
+                gpu_semaphore=shared_gpu_sem,
+            )
+            await handler.run()
+        finally:
+            shared_guard.release()
+
+    return app

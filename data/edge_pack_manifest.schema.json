@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://vaanisetu.pages.dev/schemas/edge_pack_manifest.schema.json",
+  "title": "VaaniSetu Edge Offline Pack Manifest",
+  "type": "object",
+  "required": ["schema_version", "generated_at", "packs"],
+  "properties": {
+    "schema_version": {"type": "string"},
+    "generated_at": {"type": "string"},
+    "packs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "pack_id",
+          "tier",
+          "role",
+          "languages",
+          "min_ram_gb",
+          "size_bytes",
+          "sha256",
+          "license",
+          "attribution",
+          "download_url"
+        ],
+        "properties": {
+          "pack_id": {"type": "string", "minLength": 3},
+          "tier": {"type": "string", "enum": ["FLAGSHIP_EDGE", "MIDRANGE_EDGE", "CLOUD_STREAMING"]},
+          "role": {"type": "string", "enum": ["asr", "mt", "tts", "vad", "bundle"]},
+          "languages": {"type": "array", "items": {"type": "string"}, "minItems": 1},
+          "min_ram_gb": {"type": "number", "minimum": 0},
+          "size_bytes": {"type": "integer", "minimum": 1},
+          "sha256": {"type": "string", "pattern": "^[a-fA-F0-9]{64}$"},
+          "license": {"type": "string", "minLength": 2},
+          "attribution": {"type": "string", "minLength": 5},
+          "download_url": {"type": "string", "pattern": "^https://"}
+        }
+      }
+    }
+  }
+}

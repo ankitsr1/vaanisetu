@@ -1,0 +1,12 @@
+# Install these dependencies inside your Google Colab GPU runtime, not on local Windows.
+torch>=2.4.0
+torchaudio>=2.4.0
+transformers>=5.0.0
+accelerate>=1.0.0
+sentencepiece>=0.2.0
+huggingface_hub>=1.0.0
+datasets[audio]>=3.0.0
+soundfile>=0.12.1
+librosa>=0.10.2
+snac>=1.2.0
+indictranstoolkit>=1.1.0

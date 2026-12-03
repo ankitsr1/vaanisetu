@@ -1,0 +1,23 @@
+# VaaniSetu (वाणीसेतु · वाणीसेतुः) Production GPU & GCS Seeder Dependencies
+fastapi>=0.115.0
+uvicorn[standard]>=0.32.0
+websockets>=13.0
+pydantic>=2.9.0
+numpy>=1.26.4,<2.0.0
+scipy>=1.13.0
+soundfile>=0.12.1
+librosa>=0.10.2
+huggingface-hub>=0.26.0
+python-dotenv>=1.0.1
+transformers>=5.0.0
+accelerate>=0.34.0
+silero-vad>=5.1.2
+snac>=1.2.1
+sentencepiece>=0.2.0
+sacremoses>=0.1.1
+pyyaml>=6.0
+einops>=0.8.0
+protobuf>=4.25.0
+onnxruntime-gpu>=1.19.0
+ctranslate2>=4.5.0
+google-cloud-storage>=2.18.0

@@ -1,0 +1,1537 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:math' as math;
+import 'dart:typed_data';
+
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:vaanisetu/audio/audio_pipeline.dart';
+import 'package:vaanisetu/audio/web_audio_bridge.dart';
+import 'package:vaanisetu/core/hometown_resolver.dart';
+import 'package:vaanisetu/edge/edge_engine.dart';
+import 'package:vaanisetu/edge/hardware_router.dart';
+import 'package:vaanisetu/main.dart';
+import 'package:vaanisetu/models/s2s_models.dart';
+import 'package:vaanisetu/network/s2s_ws_client.dart';
+import 'package:vaanisetu/storage/app_settings.dart';
+import 'package:vaanisetu/storage/pack_manager.dart';
+import 'package:vaanisetu/storage/pack_storage_io_native.dart';
+import 'package:vaanisetu/theme/app_theme.dart';
+import 'package:vaanisetu/ui/hometown_picker_screen.dart';
+import 'package:vaanisetu/ui/pack_manager_screen.dart';
+import 'package:vaanisetu/ui/translator_screen.dart';
+import 'package:vaanisetu/ui/widgets/vaanisetu_brand_logo.dart';
+
+class _SpyWebAudioBridge implements WebAudioBridge {
+  int unlockCalls = 0;
+  int playCalls = 0;
+  int? lastSampleRateHz;
+  Uint8List? lastPcm;
+  bool stopped = false;
+
+  @override
+  bool get isCapturing => false;
+
+  @override
+  bool get isSupported => true;
+
+  @override
+  void unlockPlayback() {
+    unlockCalls += 1;
+  }
+
+  @override
+  Future<void> playPcm16(Uint8List pcmBytes, {int sampleRateHz = 24000}) async {
+    playCalls += 1;
+    lastSampleRateHz = sampleRateHz;
+    lastPcm = pcmBytes;
+  }
+
+  @override
+  void stopPlayback() {
+    stopped = true;
+  }
+
+  @override
+  Future<void> startCapture({
+    required void Function(Uint8List pcm16kFrame) onPcm16kFrame,
+    required void Function(double rms) onAmplitude,
+    void Function(String errorMessage)? onError,
+  }) async {}
+
+  @override
+  Future<void> stopCapture() async {}
+
+  @override
+  Future<void> dispose() async {}
+}
+
+void main() {
+  final hometownJson = File('assets/hometown_to_lang_india.json').readAsStringSync();
+  final vectorsJson = File('assets/hardware_router_test_vectors.json').readAsStringSync();
+  final manifestJson = File('assets/phase3_pack_manifest.json').readAsStringSync();
+  final resolver = HometownResolver.fromJsonString(hometownJson);
+  final bundledPacks = PackManagerService.parseManifestJson(manifestJson);
+
+  test('1. Hometown & PIN lookup resolves 23 languages offline cleanly', () {
+    expect(resolver.listLanguages().length, 23);
+    expect(resolver.resolve('208001').language.code, 'hi');
+    expect(resolver.resolve('625001').language.code, 'ta');
+    expect(resolver.resolve('795001').language.code, 'mni');
+    expect(resolver.resolve('Imphal').language.code, 'mni');
+    expect(resolver.resolve('Maduraai').language.code, 'ta');
+    expect(resolver.resolve('Srinagar').language.rtl, isTrue);
+    expect(resolver.resolve('Urdu').language.textDirection, TextDirection.rtl);
+    expect(resolver.resolve('hi').language.textDirection, TextDirection.ltr);
+  });
+
+  test('2. HardwareRouter matches all 16 canonical cross-language vectors', () {
+    const router = HardwareRouter();
+    final decoded = jsonDecode(vectorsJson) as Map<String, dynamic>;
+    final vectors = decoded['vectors'] as List<dynamic>;
+    expect(vectors.length, greaterThanOrEqualTo(15));
+
+    for (final raw in vectors) {
+      final vec = raw as Map<String, dynamic>;
+      final telemetry = DeviceTelemetry.fromJson(vec['telemetry'] as Map<String, dynamic>);
+      final decision = router.selectTier(telemetry);
+      final exp = vec['expected'] as Map<String, dynamic>;
+
+      expect(decision.tier.name, exp['tier'], reason: vec['name'] as String);
+      expect(decision.asrBackend, exp['asr_backend'], reason: vec['name'] as String);
+      expect(decision.ttsBackend, exp['tts_backend'], reason: vec['name'] as String);
+      expect(decision.failoverActive, exp['failover_active'], reason: vec['name'] as String);
+      expect(decision.edgeReady, exp['edge_ready'], reason: vec['name'] as String);
+    }
+  });
+
+  test('3. PackManager verifies SHA-256, deletes corrupted downloads, honors Wi-Fi lock',
+      () async {
+    final io = InMemoryPackStorageIo();
+    final payload = Uint8List.fromList(utf8.encode('valid-onnx-model-bytes-v1'));
+    final sha = PackManagerService.computeSha256Hex(payload);
+    final packUrl = Uri.parse(
+      'https://huggingface.co/ankitsrhbtu/vaanisetu-edge-packs/resolve/main/test.tar',
+    );
+    io.remotePayloads[packUrl] = payload;
+
+    final manager = PackManagerService(storageIo: io, wifiOnly: true);
+    final goodPack = EdgePack(
+      packId: 'tier2-midrange-ta',
+      tier: 'MIDRANGE_EDGE',
+      role: 'asr',
+      languages: const <String>['ta'],
+      minRamGb: 4.0,
+      sizeBytes: payload.length,
+      sha256: sha,
+      license: 'MIT',
+      attribution: 'AI4Bharat',
+      downloadUrl: packUrl.toString(),
+    );
+
+    expect(
+      () => manager.downloadAndVerifyPack(goodPack, isOnWifi: false),
+      throwsA(isA<StateError>()),
+    );
+
+    await manager.downloadAndVerifyPack(goodPack, isOnWifi: true);
+    expect(manager.installedPackIds.contains('tier2-midrange-ta'), isTrue);
+    expect(io.isActivated('tier2-midrange-ta'), isTrue);
+
+    final corruptPack = EdgePack(
+      packId: 'tier2-midrange-hi',
+      tier: 'MIDRANGE_EDGE',
+      role: 'asr',
+      languages: const <String>['hi'],
+      minRamGb: 4.0,
+      sizeBytes: payload.length,
+      sha256: '0' * 64,
+      license: 'MIT',
+      attribution: 'AI4Bharat',
+      downloadUrl: packUrl.toString(),
+    );
+
+    await expectLater(
+      () => manager.downloadAndVerifyPack(corruptPack, isOnWifi: true),
+      throwsA(isA<PackVerificationException>()),
+    );
+    expect(manager.installedPackIds.contains('tier2-midrange-hi'), isFalse);
+    expect(io.isActivated('tier2-midrange-hi'), isFalse);
+
+    await manager.deletePack('tier2-midrange-ta');
+    expect(manager.installedPackIds, isEmpty);
+  });
+
+  test('4. Bundled manifest exposes 17 verified packs grouped into 3 clean categories', () {
+    expect(bundledPacks.length, 17);
+    final grouped = PackManagerService.groupPacksByCategory(bundledPacks);
+    expect(grouped[PackCategory.translation]!.length, 3);
+    expect(grouped[PackCategory.asr]!.length, 12);
+    expect(grouped[PackCategory.voice]!.length, 2);
+  });
+
+  test('5. AppSettingsStore validates backend URLs & parses ?backend= query override', () async {
+    expect(AppSettingsStore.sanitizeBackendUrl('javascript:alert(1)'), isEmpty);
+    expect(AppSettingsStore.sanitizeBackendUrl('ftp://example.com'), isEmpty);
+    expect(
+      AppSettingsStore.sanitizeBackendUrl('https://demo.trycloudflare.com/'),
+      'https://demo.trycloudflare.com',
+    );
+
+    final store = AppSettingsStore(useSharedPreferences: false);
+    await store.load(
+      overrideBaseUri: Uri.parse('https://vaanisetu.pages.dev/?backend=wss://vaani.trycloudflare.com'),
+    );
+    expect(store.value.backendWsUrl, 'wss://vaani.trycloudflare.com');
+    expect(store.value.hasConfiguredBackend, isTrue);
+
+    await store.update(store.value.copyWith(tone: SpeechTone.polite, themeMode: ThemeMode.dark));
+    expect(store.value.tone, SpeechTone.polite);
+    expect(store.value.themeMode, ThemeMode.dark);
+  });
+
+  test('6. S2SWebSocketClient builds tone-aware WSS URIs and handles barge-in & failover',
+      () async {
+    final builtUri = S2SWebSocketClient.buildStreamUri(
+      baseUrl: 'https://demo.trycloudflare.com',
+      hometown: 'Madurai',
+      tone: 'polite',
+      apiKey: 'secret123',
+    );
+    expect(builtUri.scheme, 'wss');
+    expect(builtUri.path, '/v1/s2s/stream');
+    expect(builtUri.queryParameters['hometown'], 'Madurai');
+    expect(builtUri.queryParameters['tone'], 'polite');
+    expect(builtUri.queryParameters['token'], 'secret123');
+
+    final transport = MockS2STransport();
+    final player = ProgressiveAudioPlayer();
+    final lidEvents = <String>[];
+    var bargeAcked = false;
+    var failoverTriggered = false;
+
+    final client = S2SWebSocketClient(
+      transport: transport,
+      onLid: (lang, _) => lidEvents.add(lang),
+      onAudioChunk: player.enqueuePcm16,
+      onRttUpdate: (_, shouldFailover) => failoverTriggered = shouldFailover,
+      onBargeInAck: () => bargeAcked = true,
+    );
+
+    client.sendConfig(hometown: 'Madurai', tone: 'polite');
+    final sentConfig = jsonDecode(transport.sentTextFrames.last) as Map<String, dynamic>;
+    expect(sentConfig['type'], 'config');
+    expect(sentConfig['tone'], 'polite');
+
+    transport.emitServerJson(<String, dynamic>{'type': 'lid', 'lang': 'te', 'confidence': 0.96});
+    transport.emitServerPcm16(Uint8List(960));
+    await Future<void>.delayed(Duration.zero);
+
+    expect(lidEvents, <String>['te']);
+    expect(player.isPlaying, isTrue);
+
+    player.stopAndFlush();
+    client.sendBargeIn();
+    transport.emitServerJson(<String, dynamic>{'type': 'barge_in_ack'});
+    await Future<void>.delayed(Duration.zero);
+
+    expect(player.isPlaying, isFalse);
+    expect(bargeAcked, isTrue);
+
+    client.recordMeasuredRtt(900.0);
+    client.recordMeasuredRtt(900.0);
+    expect(failoverTriggered, isTrue);
+
+    await client.dispose();
+  });
+
+  test('7. S2SWebSocketClient probes /health RTT and posts contract-aligned RL feedback',
+      () async {
+    final mockHttp = MockClient((req) async {
+      if (req.url.path == '/health') {
+        expect(req.headers['X-API-Key'], 'k1');
+        return http.Response(
+          jsonEncode(<String, dynamic>{'status': 'ok', 'brand': 'VaaniSetu', 'version': '0.7.0'}),
+          200,
+        );
+      }
+      if (req.url.path == '/v1/feedback/preference') {
+        final decoded = jsonDecode(req.body) as Map<String, dynamic>;
+        expect(decoded['rating'], 'down');
+        expect(decoded['corrected_mt_text'], 'आप आइए।');
+        expect(decoded['asr_text'], 'Please come.');
+        expect(decoded['engine_tier'], 'MIDRANGE_EDGE');
+        return http.Response(jsonEncode(<String, dynamic>{'accepted': true}), 200);
+      }
+      return http.Response('Not found', 404);
+    });
+
+    final probe = await S2SWebSocketClient.probeServerHealth(
+      'wss://demo.trycloudflare.com',
+      apiKey: 'k1',
+      client: mockHttp,
+    );
+    expect(probe.reachable, isTrue);
+    expect(probe.brand, 'VaaniSetu');
+
+    final fbOk = await S2SWebSocketClient.submitPreferenceFeedback(
+      baseUrl: 'wss://demo.trycloudflare.com',
+      srcLang: 'en',
+      tgtLang: 'hi',
+      srcText: 'Please come.',
+      mtText: 'तुम आओ।',
+      vote: 'down',
+      engineTier: 'MIDRANGE_EDGE',
+      tone: 'polite',
+      correctedText: 'आप आइए।',
+      apiKey: 'k1',
+      client: mockHttp,
+    );
+    expect(fbOk, isTrue);
+
+    final badProbe = await S2SWebSocketClient.probeServerHealth('not-a-url', client: mockHttp);
+    expect(badProbe.reachable, isFalse);
+  });
+
+  test('8. Audio helpers generate valid chime buffer and flag sustained ambient noise', () {
+    final chime = buildWarmChimePcm16(durationMs: 100);
+    expect(chime.lengthInBytes, 2400 * 2);
+    expect(computePcm16Rms(chime), greaterThan(0.05));
+
+    const cfg = AudioCaptureConfig();
+    expect(cfg.toPlatformHints()['sampleRate'], 16000);
+
+    final monitor = AmbientNoiseMonitor(highNoiseThreshold: 0.05, sustainedFramesThreshold: 2);
+    final loud = Int16List.fromList(List<int>.filled(512, 9000));
+    final loudBytes = Uint8List.view(loud.buffer);
+    expect(monitor.pushFrame(loudBytes, isUserSpeaking: false), isFalse);
+    expect(monitor.pushFrame(loudBytes, isUserSpeaking: false), isTrue);
+  });
+
+  test('9. Remote manifest fetch falls back cleanly and parses HF JSON', () async {
+    final mockHttp = MockClient((req) async {
+      if (req.url.host == 'huggingface.co') {
+        return http.Response(manifestJson, 200);
+      }
+      return http.Response('Unavailable', 503);
+    });
+    final fetched = await PackManagerService.fetchRemoteCatalog(
+      backendBaseUrl: 'https://offline.invalid',
+      client: mockHttp,
+    );
+    expect(fetched, isNotNull);
+    expect(fetched!.length, 17);
+  });
+
+  testWidgets('10. Speak UI shows VaaniSetu consumer copy with ZERO dev jargon & clean subtitle',
+      (tester) async {
+    await tester.pumpWidget(
+      VaaniSetuApp(
+        resolver: resolver,
+        initialPacks: bundledPacks,
+        settingsStore: AppSettingsStore(useSharedPreferences: false),
+      ),
+    );
+
+    expect(find.text('VaaniSetu'), findsWidgets);
+    expect(find.textContaining('Tap any sample card below to hear real VaaniSetu voices'),
+        findsOneWidget);
+    expect(find.textContaining('Auto-LID'), findsNothing);
+    expect(find.textContaining('Audio Amp'), findsNothing);
+    expect(find.textContaining('Barge-In'), findsNothing);
+    expect(find.byKey(const Key('hold_to_talk_orb')), findsOneWidget);
+    expect(find.byKey(const Key('offline_privacy_switch')), findsOneWidget);
+    expect(find.byKey(const Key('split_mode_toggle')), findsOneWidget);
+  });
+
+  testWidgets('11. Quick Start Interactive Preview Demo creates bubbles, copies, & accepts votes',
+      (tester) async {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(SystemChannels.platform, (MethodCall methodCall) async => null);
+
+    await tester.pumpWidget(
+      VaaniSetuApp(
+        resolver: resolver,
+        initialPacks: bundledPacks,
+        settingsStore: AppSettingsStore(useSharedPreferences: false),
+      ),
+    );
+
+    expect(find.text('Quick Start · Preview Translation Demo'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('preview_demo_btn_0')));
+    await tester.pump();
+
+    expect(find.byKey(const Key('turn_card_0')), findsOneWidget);
+    expect(find.textContaining('Heard Hindi'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('copy_turn_0')));
+    await tester.pump();
+    expect(find.text('Copied translation to clipboard'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('thumb_up_0')));
+    await tester.pump();
+    expect(find.textContaining('Marked translation helpful'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('barge_in_stop_button')));
+    await tester.pump();
+  });
+
+  testWidgets('12. Improve dialog lets users suggest phrasing without audio upload',
+      (tester) async {
+    await tester.pumpWidget(
+      VaaniSetuApp(
+        resolver: resolver,
+        initialPacks: bundledPacks,
+        settingsStore: AppSettingsStore(useSharedPreferences: false),
+      ),
+    );
+
+    await tester.ensureVisible(find.byKey(const Key('preview_demo_btn_1')));
+    await tester.tap(find.byKey(const Key('preview_demo_btn_1')));
+    await tester.pump();
+    await tester.tap(find.byKey(const Key('improve_turn_0')));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Suggest Natural Phrasing'), findsOneWidget);
+    await tester.enterText(
+      find.byKey(const Key('improve_translation_field')),
+      'कृपया बिल दे दीजिए।',
+    );
+    await tester.tap(find.text('Submit Suggestion'));
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('Suggestion recorded locally'), findsOneWidget);
+  });
+
+  testWidgets('13. Face-to-Face split mode renders opposite rotated bubble cleanly',
+      (tester) async {
+    await tester.pumpWidget(
+      VaaniSetuApp(
+        resolver: resolver,
+        initialPacks: bundledPacks,
+        settingsStore: AppSettingsStore(useSharedPreferences: false),
+      ),
+    );
+
+    await tester.tap(find.byKey(const Key('preview_demo_btn_0')));
+    await tester.pump();
+    await tester.tap(find.byKey(const Key('split_mode_toggle')));
+    await tester.pump();
+
+    expect(find.textContaining('Face-to-Face 180° Split Active'), findsOneWidget);
+    expect(find.byType(RotatedBox), findsOneWidget);
+  });
+
+  testWidgets(
+      '14. Offline Packs renders clean headings, wrapped filter chips, Pack Details modal, & attribution',
+      (tester) async {
+    await tester.pumpWidget(
+      VaaniSetuApp(
+        resolver: resolver,
+        initialPacks: bundledPacks,
+        settingsStore: AppSettingsStore(useSharedPreferences: false),
+      ),
+    );
+
+    await tester.tap(find.text('Packs'));
+    await tester.pumpAndSettle();
+
+    expect(find.byType(PackManagerScreen), findsOneWidget);
+    expect(find.textContaining('17 verified packs'), findsOneWidget);
+    expect(find.text('All Packs (17)'), findsOneWidget);
+    expect(find.text('Translation · CT2 INT8 (3)'), findsOneWidget);
+    expect(find.text('Speech Recognition (12)'), findsOneWidget);
+    expect(find.text('Offline Voices (2)'), findsOneWidget);
+    expect(find.text('Translation Packs (CT2 INT8) · 3 Packs'), findsOneWidget);
+
+    // Tapping a pack card opens interactive Pack Details & Verification Sheet
+    await tester.tap(find.byKey(const Key('pack_card_mt-ct2-indic-indic-320m-int8')));
+    await tester.pumpAndSettle();
+    expect(find.text('Full SHA-256 Digest'), findsOneWidget);
+    expect(find.byKey(const Key('copy_pack_url_mt-ct2-indic-indic-320m-int8')), findsOneWidget);
+    await tester.tap(find.byIcon(Icons.close).last);
+    await tester.pumpAndSettle();
+
+    final packsScroll = find.descendant(
+      of: find.byType(PackManagerScreen),
+      matching: find.byType(Scrollable),
+    );
+    await tester.scrollUntilVisible(
+      find.text('Offline Speech Recognition · 12 Packs'),
+      300,
+      scrollable: packsScroll.first,
+    );
+    expect(find.text('Offline Speech Recognition · 12 Packs'), findsOneWidget);
+
+    await tester.scrollUntilVisible(
+      find.text('Offline Voices (Mithi / Indic-Speak) · 2 Packs'),
+      350,
+      scrollable: packsScroll.first,
+    );
+    expect(find.text('Offline Voices (Mithi / Indic-Speak) · 2 Packs'), findsOneWidget);
+
+    await tester.scrollUntilVisible(
+      find.textContaining('Ankit Srivastava'),
+      350,
+      scrollable: packsScroll.first,
+    );
+    expect(find.textContaining('Quantum Mind Network'), findsWidgets);
+    expect(find.textContaining('Ankit Srivastava'), findsWidgets);
+
+    await tester.scrollUntilVisible(
+      find.byKey(const Key('wifi_only_switch')),
+      -500,
+      scrollable: packsScroll.first,
+    );
+    await tester.drag(packsScroll.first, const Offset(0, 300));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('pack_filter_translation')));
+    await tester.pumpAndSettle();
+    expect(find.text('Direct 22x22 Indian Translation'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('pack_filter_all')));
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('15. Hometown picker wraps all Popular Cities, filters HD/Beta tiers, & resolves RTL',
+      (tester) async {
+    await tester.pumpWidget(
+      VaaniSetuApp(
+        resolver: resolver,
+        initialPacks: bundledPacks,
+        settingsStore: AppSettingsStore(useSharedPreferences: false),
+      ),
+    );
+
+    await tester.tap(find.text('Hometown'));
+    await tester.pumpAndSettle();
+    expect(find.byType(HometownPickerScreen), findsOneWidget);
+    expect(find.text('Choose Output Language or Hometown'), findsOneWidget);
+    expect(find.byKey(const Key('popular_cities_wrap')), findsOneWidget);
+    for (final city in const <String>[
+      'Kanpur',
+      'Madurai',
+      'Hyderabad',
+      'Bengaluru',
+      'Mumbai',
+      'Kolkata',
+      'Imphal',
+      'Srinagar',
+      'Guwahati',
+    ]) {
+      expect(find.byKey(Key('popular_city_$city')), findsOneWidget);
+    }
+
+    final hometownScroll = find.descendant(
+      of: find.byType(HometownPickerScreen),
+      matching: find.byType(Scrollable),
+    );
+    // Scroll down into the Supported Languages section so tier chips render inside viewport
+    await tester.scrollUntilVisible(
+      find.byKey(const Key('lang_tier_beta')),
+      220,
+      scrollable: hometownScroll.first,
+    );
+    await tester.ensureVisible(find.byKey(const Key('lang_tier_beta')));
+    await tester.pumpAndSettle();
+
+    // Filter tier chips work cleanly (23 = 13 HD + 10 Beta)
+    expect(find.text('All (23)'), findsOneWidget);
+    expect(find.text('HD Production (13)'), findsOneWidget);
+    expect(find.text('Beta (10)'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('lang_tier_beta')));
+    await tester.pump();
+    await tester.tap(find.byKey(const Key('lang_tier_all')));
+    await tester.pump();
+
+    await tester.drag(hometownScroll.first, const Offset(0, 600));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byKey(const Key('hometown_search_field')), '625001');
+    await tester.pump();
+    expect(find.textContaining('Madurai'), findsWidgets);
+
+    await tester.enterText(find.byKey(const Key('hometown_search_field')), '');
+    await tester.pump();
+    await tester.scrollUntilVisible(
+      find.byKey(const Key('lang_tile_ur')),
+      260,
+      scrollable: hometownScroll.first,
+    );
+    await tester.ensureVisible(find.byKey(const Key('lang_tile_ur')));
+    await tester.tap(find.byKey(const Key('lang_tile_ur')));
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('اردو'), findsWidgets);
+  });
+
+  testWidgets('16. Settings sheet updates theme mode, speaking tone, and server URL cleanly',
+      (tester) async {
+    final settingsStore = AppSettingsStore(useSharedPreferences: false);
+    await tester.pumpWidget(
+      VaaniSetuApp(
+        resolver: resolver,
+        initialPacks: bundledPacks,
+        settingsStore: settingsStore,
+      ),
+    );
+
+    await tester.tap(find.byKey(const Key('open_settings_button')));
+    await tester.pumpAndSettle();
+    expect(find.text('VaaniSetu Settings'), findsOneWidget);
+
+    await tester.ensureVisible(find.text('Polite'));
+    await tester.tap(find.text('Polite'));
+    await tester.pump();
+    await tester.ensureVisible(find.text('Dark'));
+    await tester.tap(find.text('Dark'));
+    await tester.pumpAndSettle();
+
+    await tester.ensureVisible(find.byKey(const Key('advanced_server_tile')));
+    await tester.tap(find.byKey(const Key('advanced_server_tile')));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.byKey(const Key('server_url_field')));
+    await tester.enterText(
+      find.byKey(const Key('server_url_field')),
+      'wss://vaani-demo.trycloudflare.com',
+    );
+    await tester.ensureVisible(find.byKey(const Key('save_server_button')));
+    await tester.tap(find.byKey(const Key('save_server_button')));
+    await tester.pumpAndSettle();
+
+    expect(settingsStore.value.backendWsUrl, 'wss://vaani-demo.trycloudflare.com');
+    expect(settingsStore.value.tone, SpeechTone.polite);
+    expect(settingsStore.value.themeMode, ThemeMode.dark);
+  });
+
+  testWidgets('17. Mobile 390x844 viewport uses NavigationBar with zero overflow errors',
+      (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(
+      VaaniSetuApp(
+        resolver: resolver,
+        initialPacks: bundledPacks,
+        settingsStore: AppSettingsStore(useSharedPreferences: false),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('mobile_navigation_bar')), findsOneWidget);
+    expect(find.byKey(const Key('desktop_navigation_rail')), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('18. Tablet 768x1024 and Desktop 1440x900 use NavigationRail with zero overflow',
+      (tester) async {
+    for (final size in const <Size>[Size(768, 1024), Size(1440, 900)]) {
+      tester.view.physicalSize = size;
+      tester.view.devicePixelRatio = 1.0;
+
+      await tester.pumpWidget(
+        VaaniSetuApp(
+          resolver: resolver,
+          initialPacks: bundledPacks,
+          settingsStore: AppSettingsStore(useSharedPreferences: false),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('desktop_navigation_rail')), findsOneWidget);
+      expect(find.byKey(const Key('mobile_navigation_bar')), findsNothing);
+      expect(tester.takeException(), isNull);
+    }
+    addTearDown(tester.view.reset);
+  });
+
+  testWidgets('19. Privacy Lock switch updates translator status cleanly when no pack installed',
+      (tester) async {
+    await tester.pumpWidget(
+      VaaniSetuApp(
+        resolver: resolver,
+        initialPacks: bundledPacks,
+        settingsStore: AppSettingsStore(useSharedPreferences: false),
+      ),
+    );
+
+    await tester.tap(find.byKey(const Key('offline_privacy_switch')));
+    await tester.pump();
+    expect(find.text('Offline Lock'), findsOneWidget);
+  });
+
+  testWidgets('20. Edge engine fallback executes offline translation when pack is marked ready',
+      (tester) async {
+    final io = InMemoryPackStorageIo();
+    final payload = Uint8List.fromList(utf8.encode('edge-pack'));
+    final sha = PackManagerService.computeSha256Hex(payload);
+    final url =
+        Uri.parse('https://huggingface.co/ankitsrhbtu/vaanisetu-edge-packs/resolve/main/ta.onnx');
+    io.remotePayloads[url] = payload;
+    final packManager = PackManagerService(storageIo: io, wifiOnly: false);
+    await packManager.downloadAndVerifyPack(
+      EdgePack(
+        packId: 'tier2-midrange-ta',
+        tier: 'MIDRANGE_EDGE',
+        role: 'asr',
+        languages: const <String>['ta'],
+        minRamGb: 4.0,
+        sizeBytes: payload.length,
+        sha256: sha,
+        license: 'MIT',
+        attribution: 'AI4Bharat',
+        downloadUrl: url.toString(),
+      ),
+      isOnWifi: true,
+    );
+
+    final settingsStore = AppSettingsStore(
+      initialSettings: const AppSettings(micInputMode: MicInputMode.tapToSpeak),
+      useSharedPreferences: false,
+    );
+
+    await tester.pumpWidget(
+      VaaniSetuApp(
+        resolver: resolver,
+        packManager: packManager,
+        edgeEngine: MockEdgeS2SEngine(),
+        initialPacks: bundledPacks,
+        settingsStore: settingsStore,
+      ),
+    );
+
+    await tester.tap(find.byKey(const Key('hold_to_talk_orb')));
+    await tester.pump();
+    await tester.tap(find.byKey(const Key('hold_to_talk_orb')));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('turn_card_0')), findsOneWidget);
+  });
+
+  test('21. decodeWavPcm16 decodes real bundled VaaniSetu demo WAVs at 16 kHz', () {
+    for (final fileName in const <String>[
+      'assets/demo_audio/demo_hi_to_ta.wav',
+      'assets/demo_audio/demo_te_to_mr.wav',
+      'assets/demo_audio/demo_ta_to_hi.wav',
+    ]) {
+      final bytes = File(fileName).readAsBytesSync();
+      final decoded = decodeWavPcm16(bytes);
+      expect(decoded.sampleRateHz, 16000, reason: fileName);
+      expect(decoded.pcm16Bytes.lengthInBytes, greaterThan(16000), reason: fileName);
+    }
+  });
+
+  testWidgets('22. VaaniSetuBrandLogo switches light and dark official lockup & mark assets',
+      (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.lightTheme(),
+        home: const Scaffold(
+          body: Column(
+            children: <Widget>[
+              VaaniSetuBrandLogo.mark(size: 36),
+              VaaniSetuBrandLogo.lockup(height: 80),
+            ],
+          ),
+        ),
+      ),
+    );
+    expect(
+      (tester.widget<Image>(find.byKey(const Key('vaani_brand_mark'))).image as AssetImage)
+          .assetName,
+      VaaniSetuBrandLogo.lightMarkAsset,
+    );
+    expect(
+      (tester.widget<Image>(find.byKey(const Key('vaani_brand_lockup'))).image as AssetImage)
+          .assetName,
+      VaaniSetuBrandLogo.lightLockupAsset,
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.lightTheme(),
+        darkTheme: AppTheme.darkTheme(),
+        themeMode: ThemeMode.dark,
+        home: const Scaffold(
+          body: Column(
+            children: <Widget>[
+              VaaniSetuBrandLogo.mark(size: 36),
+              VaaniSetuBrandLogo.lockup(height: 80),
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      (tester.widget<Image>(find.byKey(const Key('vaani_brand_mark'))).image as AssetImage)
+          .assetName,
+      VaaniSetuBrandLogo.darkMarkAsset,
+    );
+    expect(
+      (tester.widget<Image>(find.byKey(const Key('vaani_brand_lockup'))).image as AssetImage)
+          .assetName,
+      VaaniSetuBrandLogo.darkLockupAsset,
+    );
+  });
+
+  testWidgets('23. Quick Start Hear Real Sample unlocks audio gesture & plays 16 kHz demo WAV',
+      (tester) async {
+    final spyBridge = _SpyWebAudioBridge();
+    final store = AppSettingsStore(useSharedPreferences: false);
+    const router = HardwareRouter();
+    final target = resolver.resolve('ta');
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.lightTheme(),
+        home: TranslatorScreen(
+          targetMatch: target,
+          routingDecision: router.selectTier(const DeviceTelemetry(
+            totalRamGb: 6.0,
+            freeRamGb: 2.6,
+            freeStorageGb: 8.0,
+            targetLang: 'ta',
+          )),
+          offlinePrivacyOnly: false,
+          onOfflinePrivacyChanged: (_) {},
+          onOpenHometownPicker: () {},
+          settingsStore: store,
+          audioBridge: spyBridge,
+        ),
+      ),
+    );
+
+    expect(find.text('Hear Real Sample'), findsWidgets);
+    await tester.tap(find.byKey(const Key('preview_demo_btn_0')));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('turn_card_0')), findsOneWidget);
+    expect(spyBridge.unlockCalls, greaterThanOrEqualTo(1));
+    expect(spyBridge.playCalls, greaterThanOrEqualTo(1));
+    expect(spyBridge.lastSampleRateHz, 16000);
+    expect(spyBridge.lastPcm, isNotNull);
+    expect(spyBridge.lastPcm!.lengthInBytes, greaterThan(16000));
+  });
+
+  testWidgets('24. Tapping Connection Status Pill opens VaaniSetu Settings sheet without emoji clip',
+      (tester) async {
+    await tester.pumpWidget(
+      VaaniSetuApp(
+        resolver: resolver,
+        initialPacks: bundledPacks,
+        settingsStore: AppSettingsStore(useSharedPreferences: false),
+      ),
+    );
+
+    expect(find.text('Demo Mode'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('connection_status_pill')));
+    await tester.pumpAndSettle();
+
+    expect(find.text('VaaniSetu Settings'), findsOneWidget);
+  });
+
+  testWidgets('25. WhatsApp Share formats bilingual VaaniSetu snippet with canonical vaanisetu.pages.dev',
+      (tester) async {
+    String? copiedClipboard;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(SystemChannels.platform, (MethodCall call) async {
+      if (call.method == 'Clipboard.setData') {
+        final args = call.arguments as Map<dynamic, dynamic>?;
+        copiedClipboard = args?['text'] as String?;
+      }
+      return null;
+    });
+
+    await tester.pumpWidget(
+      VaaniSetuApp(
+        resolver: resolver,
+        initialPacks: bundledPacks,
+        settingsStore: AppSettingsStore(useSharedPreferences: false),
+      ),
+    );
+
+    await tester.tap(find.byKey(const Key('preview_demo_btn_0')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('share_turn_0')));
+    await tester.pump();
+
+    expect(copiedClipboard, isNotNull);
+    expect(copiedClipboard, contains('VaaniSetu (वाणीसेतु)'));
+    expect(copiedClipboard, contains('https://vaanisetu.pages.dev'));
+  });
+
+  testWidgets('26. VaaniSetuApp displays dark mark and lockup in Dark Mode', (tester) async {
+    final store = AppSettingsStore(
+      initialSettings: const AppSettings(themeMode: ThemeMode.dark),
+      useSharedPreferences: false,
+    );
+    await tester.pumpWidget(
+      VaaniSetuApp(
+        resolver: resolver,
+        initialPacks: bundledPacks,
+        settingsStore: store,
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final speakMarks = tester.widgetList<Image>(find.byKey(const Key('vaani_brand_mark')));
+    expect(speakMarks, isNotEmpty);
+    expect(
+      (speakMarks.first.image as AssetImage).assetName,
+      VaaniSetuBrandLogo.darkMarkAsset,
+    );
+
+    await tester.tap(find.text('Packs'));
+    await tester.pumpAndSettle();
+    final packsScroll = find.descendant(
+      of: find.byType(PackManagerScreen),
+      matching: find.byType(Scrollable),
+    );
+    await tester.scrollUntilVisible(
+      find.byKey(const Key('vaani_brand_lockup')),
+      400,
+      scrollable: packsScroll.first,
+    );
+    final packLockups = tester.widgetList<Image>(find.byKey(const Key('vaani_brand_lockup')));
+    expect(packLockups, isNotEmpty);
+    expect(
+      (packLockups.first.image as AssetImage).assetName,
+      VaaniSetuBrandLogo.darkLockupAsset,
+    );
+  });
+
+  testWidgets('27. Zero RenderFlex overflow across 390x844, 768x1024, and 1440x900 on all 3 tabs',
+      (tester) async {
+    for (final size in const <Size>[Size(390, 844), Size(768, 1024), Size(1440, 900)]) {
+      tester.view.physicalSize = size;
+      tester.view.devicePixelRatio = 1.0;
+
+      await tester.pumpWidget(
+        VaaniSetuApp(
+          resolver: resolver,
+          initialPacks: bundledPacks,
+          settingsStore: AppSettingsStore(useSharedPreferences: false),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull, reason: 'Speak overflow at $size');
+
+      await tester.tap(find.text('Hometown'));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull, reason: 'Hometown overflow at $size');
+
+      await tester.tap(find.text('Packs'));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull, reason: 'Packs overflow at $size');
+    }
+    addTearDown(tester.view.reset);
+  });
+
+  testWidgets('28. About VaaniSetu Legal Dialog displays canonical ownership & model credits',
+      (tester) async {
+    await tester.pumpWidget(
+      VaaniSetuApp(
+        resolver: resolver,
+        initialPacks: bundledPacks,
+        settingsStore: AppSettingsStore(useSharedPreferences: false),
+      ),
+    );
+
+    await tester.tap(find.byKey(const Key('open_settings_button')));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('View DPDP Privacy & Open-Source Credits'));
+    await tester.tap(find.text('View DPDP Privacy & Open-Source Credits'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('About VaaniSetu, Privacy & Credits'), findsOneWidget);
+    expect(find.textContaining('© 2026 Quantum Mind Network'), findsOneWidget);
+    expect(find.textContaining('Ankit Srivastava'), findsOneWidget);
+    expect(find.textContaining('https://vaanisetu.pages.dev'), findsOneWidget);
+    expect(find.textContaining('Bodhan AI / AI4Bharat'), findsOneWidget);
+  });
+
+  double linearChannel(double c) =>
+      c <= 0.03928 ? c / 12.92 : math.pow((c + 0.055) / 1.055, 2.4).toDouble();
+
+  double relativeLuminance(Color color) {
+    return 0.2126 * linearChannel(color.r) +
+        0.7152 * linearChannel(color.g) +
+        0.0722 * linearChannel(color.b);
+  }
+
+  Color alphaComposite(Color fg, Color bg) {
+    final a = fg.a;
+    return Color.from(
+      alpha: 1.0,
+      red: fg.r * a + bg.r * (1.0 - a),
+      green: fg.g * a + bg.g * (1.0 - a),
+      blue: fg.b * a + bg.b * (1.0 - a),
+    );
+  }
+
+  double contrastRatio(Color fg, Color bg) {
+    final l1 = relativeLuminance(fg);
+    final l2 = relativeLuminance(bg);
+    return (math.max(l1, l2) + 0.05) / (math.min(l1, l2) + 0.05);
+  }
+
+  test('29. Selected NavigationRail & NavigationBar icons pass WCAG AA >= 4.5:1 contrast', () {
+    for (final theme in <ThemeData>[AppTheme.lightTheme(), AppTheme.darkTheme()]) {
+      final railBg = theme.navigationRailTheme.backgroundColor!;
+      final railPill = alphaComposite(theme.navigationRailTheme.indicatorColor!, railBg);
+      final railSelectedIcon = theme.navigationRailTheme.selectedIconTheme!.color!;
+      expect(
+        contrastRatio(railSelectedIcon, railPill),
+        greaterThanOrEqualTo(4.5),
+        reason: 'NavigationRail contrast failed in ${theme.brightness}',
+      );
+
+      final barBg = theme.navigationBarTheme.backgroundColor!;
+      final barPill = alphaComposite(theme.navigationBarTheme.indicatorColor!, barBg);
+      final barSelectedIcon = theme.navigationBarTheme.iconTheme!
+          .resolve(const <WidgetState>{WidgetState.selected})!.color!;
+      expect(
+        contrastRatio(barSelectedIcon, barPill),
+        greaterThanOrEqualTo(4.5),
+        reason: 'NavigationBar contrast failed in ${theme.brightness}',
+      );
+    }
+  });
+
+  testWidgets('30. VaaniSetuBrandLogo onDarkSurface override picks dark mark in Light Mode',
+      (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.lightTheme(),
+        home: const Scaffold(
+          body: VaaniSetuBrandLogo.mark(size: 32, onDarkSurface: true),
+        ),
+      ),
+    );
+    final mark = tester.widget<Image>(find.byKey(const Key('vaani_brand_mark')));
+    expect((mark.image as AssetImage).assetName, VaaniSetuBrandLogo.darkMarkAsset);
+  });
+
+  testWidgets('31. One-tap Theme Switcher toggles Light and Dark mode cleanly', (tester) async {
+    tester.view.physicalSize = const Size(1280, 840);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final settingsStore = AppSettingsStore(useSharedPreferences: false);
+    await tester.pumpWidget(
+      VaaniSetuApp(
+        resolver: resolver,
+        initialPacks: bundledPacks,
+        settingsStore: settingsStore,
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(settingsStore.value.themeMode, isNot(ThemeMode.dark));
+
+    await tester.tap(find.byKey(const Key('rail_theme_toggle')));
+    await tester.pumpAndSettle();
+    expect(settingsStore.value.themeMode, ThemeMode.dark);
+
+    await tester.tap(find.byKey(const Key('appbar_theme_toggle')));
+    await tester.pumpAndSettle();
+    expect(settingsStore.value.themeMode, ThemeMode.light);
+  });
+
+  testWidgets('32. Quick Start cards show exact AI audio-text parity & typographic arrows',
+      (tester) async {
+    tester.view.physicalSize = const Size(1280, 840);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(
+      VaaniSetuApp(
+        resolver: resolver,
+        initialPacks: bundledPacks,
+        settingsStore: AppSettingsStore(useSharedPreferences: false),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Kanpur → Madurai'), findsOneWidget);
+    expect(find.text('Hyderabad → Pune'), findsOneWidget);
+    expect(find.text('Chennai → Kanpur'), findsOneWidget);
+    expect(find.textContaining('होशंगाबाद ज़िले'), findsOneWidget);
+    expect(find.textContaining('అమెరికా ఇంగ్లాండ్'), findsOneWidget);
+    expect(find.textContaining('नमस्ते, आज मौसम बहुत सुहावना है।'), findsOneWidget);
+    expect(find.textContaining('Real AI Audio · 16 kHz · CER 0.0'), findsNWidgets(2));
+    expect(find.textContaining('Real AI Audio · 16 kHz · Mithi v1'), findsOneWidget);
+    expect(find.textContaining('->'), findsNothing);
+    expect(find.byKey(const Key('voice_dock_hometown_button')), findsOneWidget);
+  });
+
+  test('33. probeServerWarmup hits /warmup and falls back to /health cleanly', () async {
+    final warmupClient = MockClient((req) async {
+      if (req.url.path == '/warmup') {
+        return http.Response(
+          jsonEncode({'status': 'warm', 'brand': 'VaaniSetu', 'version': '1.0.0'}),
+          200,
+        );
+      }
+      return http.Response('unexpected', 500);
+    });
+    final resWarm = await S2SWebSocketClient.probeServerWarmup(
+      'wss://ankit--vaanisetu-s2s.modal.run',
+      client: warmupClient,
+    );
+    expect(resWarm.reachable, isTrue);
+    expect(resWarm.version, '1.0.0');
+
+    final legacyClient = MockClient((req) async {
+      if (req.url.path == '/warmup') {
+        return http.Response('Not Found', 404);
+      }
+      return http.Response(
+        jsonEncode({'status': 'ok', 'brand': 'VaaniSetu', 'version': '1.0.0'}),
+        200,
+      );
+    });
+    final resFallback = await S2SWebSocketClient.probeServerWarmup(
+      'https://ankit--vaanisetu-s2s.modal.run',
+      client: legacyClient,
+    );
+    expect(resFallback.reachable, isTrue);
+  });
+
+  testWidgets('34. Narrow 360x800 phone layout fits AppBar, Split, Status, Stop & Settings cleanly',
+      (tester) async {
+    tester.view.physicalSize = const Size(360, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final settingsStore = AppSettingsStore(useSharedPreferences: false);
+    await tester.pumpWidget(
+      VaaniSetuApp(
+        resolver: resolver,
+        initialPacks: bundledPacks,
+        settingsStore: settingsStore,
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(tester.takeException(), isNull);
+    expect(find.text('VaaniSetu'), findsWidgets);
+    expect(find.text('Split'), findsOneWidget);
+    expect(find.text('Demo Mode'), findsOneWidget);
+    expect(find.byKey(const Key('voice_dock_hometown_button')), findsOneWidget);
+
+    // Tapping mic in Tap mode reveals compact 'Stop' instead of clipped 'Stop Speaking'
+    await tester.tap(find.byKey(const Key('hold_to_talk_orb')));
+    await tester.pump();
+    expect(find.text('Stop'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('barge_in_stop_button')));
+    await tester.pumpAndSettle();
+
+    // Consumer Settings collapses Advanced Custom Server by default
+    await tester.tap(find.byKey(const Key('open_settings_button')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('advanced_server_tile')), findsOneWidget);
+    expect(find.byKey(const Key('server_url_field')), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('35. Cold-start warmup retries gently and transitions to Live AI Ready pill cleanly',
+      (tester) async {
+    var attempts = 0;
+    final firstCompleter = Completer<HealthProbeResult>();
+    final retryCompleter = Completer<HealthProbeResult>();
+    final store = AppSettingsStore(
+      initialSettings: const AppSettings(
+        backendWsUrl: 'https://vaanisetu-api-demo.a.run.app',
+      ),
+      useSharedPreferences: false,
+    );
+    const router = HardwareRouter();
+    final target = resolver.resolve('Kanpur');
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.lightTheme(),
+        home: TranslatorScreen(
+          targetMatch: target,
+          routingDecision: router.selectTier(const DeviceTelemetry(
+            totalRamGb: 6.0,
+            freeRamGb: 2.6,
+            freeStorageGb: 8.0,
+            targetLang: 'hi',
+          )),
+          offlinePrivacyOnly: false,
+          onOfflinePrivacyChanged: (_) {},
+          onOpenHometownPicker: () {},
+          settingsStore: store,
+          warmupRetryDelays: const <Duration>[Duration(milliseconds: 5)],
+          warmupProbe: (_, {apiKey}) {
+            attempts += 1;
+            return attempts == 1 ? firstCompleter.future : retryCompleter.future;
+          },
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(find.text('Waking Voice AI (~25s)...'), findsOneWidget);
+    // Quick Start demo cards remain interactive during cold-start warmup
+    expect(find.byKey(const Key('preview_demo_btn_0')), findsOneWidget);
+
+    firstCompleter.complete(const HealthProbeResult(reachable: false, error: '503 booting'));
+    await tester.pump(const Duration(milliseconds: 20));
+    expect(find.text('Waking Voice AI (~25s)...'), findsOneWidget);
+
+    retryCompleter.complete(const HealthProbeResult(reachable: true, rttMs: 42, brand: 'VaaniSetu'));
+    await tester.pumpAndSettle();
+    expect(find.text('Live AI Ready · 42 ms'), findsOneWidget);
+  });
+
+  testWidgets('36. WebSocket idle_timeout resets gracefully and next Speak reconnects cleanly',
+      (tester) async {
+    final transports = <MockS2STransport>[];
+    final store = AppSettingsStore(
+      initialSettings: const AppSettings(
+        backendWsUrl: 'https://vaanisetu-api-demo.a.run.app',
+      ),
+      useSharedPreferences: false,
+    );
+    const router = HardwareRouter();
+    final target = resolver.resolve('Madurai');
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.lightTheme(),
+        home: TranslatorScreen(
+          targetMatch: target,
+          routingDecision: router.selectTier(const DeviceTelemetry(
+            totalRamGb: 6.0,
+            freeRamGb: 2.6,
+            freeStorageGb: 8.0,
+            targetLang: 'ta',
+          )),
+          offlinePrivacyOnly: false,
+          onOfflinePrivacyChanged: (_) {},
+          onOpenHometownPicker: () {},
+          settingsStore: store,
+          warmupProbe: (_, {apiKey}) async =>
+              const HealthProbeResult(reachable: true, rttMs: 38, brand: 'VaaniSetu'),
+          wsTransportFactory: (_) {
+            final t = MockS2STransport();
+            transports.add(t);
+            return t;
+          },
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // First tap opens live transport #0
+    await tester.tap(find.byKey(const Key('hold_to_talk_orb')));
+    await tester.pump();
+    expect(transports.length, 1);
+    await tester.tap(find.byKey(const Key('barge_in_stop_button')));
+    await tester.pump();
+
+    // Server sends 90s idle_timeout
+    transports.first.emitServerJson(<String, dynamic>{
+      'type': 'idle_timeout',
+      'message': 'Session paused to save GPU; tap Speak to reconnect.',
+    });
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Session paused to save GPU'), findsOneWidget);
+
+    // Tapping Speak again seamlessly creates transport #1
+    await tester.tap(find.byKey(const Key('hold_to_talk_orb')));
+    await tester.pump();
+    expect(transports.length, 2);
+  });
+
+  testWidgets('37. Offline Quick Phraseboard filters OPD phrases and inserts localized card',
+      (tester) async {
+    final store = AppSettingsStore(useSharedPreferences: false);
+    final spyBridge = _SpyWebAudioBridge();
+    const router = HardwareRouter();
+    final target = resolver.resolve('Madurai');
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.lightTheme(),
+        home: TranslatorScreen(
+          targetMatch: target,
+          routingDecision: router.selectTier(const DeviceTelemetry(
+            totalRamGb: 6.0,
+            freeRamGb: 2.6,
+            freeStorageGb: 8.0,
+            targetLang: 'ta',
+          )),
+          offlinePrivacyOnly: true,
+          onOfflinePrivacyChanged: (_) {},
+          onOpenHometownPicker: () {},
+          settingsStore: store,
+          audioBridge: spyBridge,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('quick_phraseboard_button')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Offline Quick Phraseboard'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('phrase_cat_medical')));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('quick_phrase_tile_opd_pain')));
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('OPD கவுண்டருக்கு'), findsOneWidget);
+    expect(spyBridge.playCalls, greaterThanOrEqualTo(1));
+  });
+
+  testWidgets(
+      '38. Domain Mode selector in Settings updates WebSocket config & Investor Telemetry HUD toggles live',
+      (tester) async {
+    final transport = MockS2STransport();
+    final store = AppSettingsStore(
+      initialSettings: const AppSettings(backendWsUrl: 'https://demo.trycloudflare.com'),
+      useSharedPreferences: false,
+    );
+    final wsClient = S2SWebSocketClient(transport: transport);
+    const router = HardwareRouter();
+    final target = resolver.resolve('Kanpur');
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.lightTheme(),
+        home: TranslatorScreen(
+          targetMatch: target,
+          routingDecision: router.selectTier(const DeviceTelemetry(
+            totalRamGb: 6.0,
+            freeRamGb: 2.6,
+            freeStorageGb: 8.0,
+            targetLang: 'hi',
+          )),
+          offlinePrivacyOnly: false,
+          onOfflinePrivacyChanged: (_) {},
+          onOpenHometownPicker: () {},
+          settingsStore: store,
+          wsClient: wsClient,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('investor_telemetry_hud')), findsNothing);
+    expect(find.text('Domain: General'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('open_settings_button')));
+    await tester.pumpAndSettle();
+
+    await tester.ensureVisible(find.byKey(const Key('domain_chip_medical')));
+    await tester.tap(find.byKey(const Key('domain_chip_medical')));
+    await tester.pumpAndSettle();
+
+    await tester.ensureVisible(find.byKey(const Key('telemetry_hud_switch')));
+    await tester.tap(find.byKey(const Key('telemetry_hud_switch')));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('open_gpu_sandbox_button')), findsOneWidget);
+    await tester.tap(find.byTooltip('Close Settings'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Domain: Medical OPD'), findsOneWidget);
+    expect(find.byKey(const Key('investor_telemetry_hud')), findsOneWidget);
+    expect(find.textContaining('Audio Saved: 0 B'), findsOneWidget);
+    expect(
+      transport.sentTextFrames.any((f) => f.contains('"domain":"medical"')),
+      isTrue,
+    );
+    await tester.runAsync(wsClient.dispose);
+  });
+
+  testWidgets('39. Demo GPU Sandbox link & Settings Travel/Banking domains persist cleanly',
+      (tester) async {
+    final store = AppSettingsStore(useSharedPreferences: false);
+    const router = HardwareRouter();
+    final target = resolver.resolve('Madurai');
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.lightTheme(),
+        home: TranslatorScreen(
+          targetMatch: target,
+          routingDecision: router.selectTier(const DeviceTelemetry(
+            totalRamGb: 6.0,
+            freeRamGb: 2.6,
+            freeStorageGb: 8.0,
+            targetLang: 'ta',
+          )),
+          offlinePrivacyOnly: false,
+          onOfflinePrivacyChanged: (_) {},
+          onOpenHometownPicker: () {},
+          settingsStore: store,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('demo_gpu_sandbox_link')), findsOneWidget);
+    expect(find.textContaining('Noise Shield:'), findsOneWidget);
+
+    // Cycle domain through Travel & Banking chips directly from Translator status strip
+    await tester.tap(find.byKey(const Key('domain_mode_chip')));
+    await tester.pumpAndSettle();
+    expect(find.text('Domain: Medical OPD'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('domain_mode_chip')));
+    await tester.pumpAndSettle();
+    expect(find.text('Domain: Travel'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('domain_mode_chip')));
+    await tester.pumpAndSettle();
+    expect(find.text('Domain: Banking/KYC'), findsOneWidget);
+  });
+
+  testWidgets('40. Responsive 360x800 phone and 1440x900 desktop zero overflow with Telemetry HUD',
+      (tester) async {
+    final errors = <FlutterErrorDetails>[];
+    final prevHandler = FlutterError.onError;
+    FlutterError.onError = (details) => errors.add(details);
+
+    try {
+      final store = AppSettingsStore(
+        initialSettings: const AppSettings(
+          domain: SpeechDomain.banking,
+          showTelemetryHud: true,
+        ),
+        useSharedPreferences: false,
+      );
+      const router = HardwareRouter();
+      final target = resolver.resolve('Pune');
+
+      for (final size in const <Size>[Size(360, 800), Size(1440, 900)]) {
+        tester.view.physicalSize = size;
+        tester.view.devicePixelRatio = 1.0;
+
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: AppTheme.lightTheme(),
+            home: TranslatorScreen(
+              targetMatch: target,
+              routingDecision: router.selectTier(const DeviceTelemetry(
+                totalRamGb: 6.0,
+                freeRamGb: 2.6,
+                freeStorageGb: 8.0,
+                targetLang: 'mr',
+              )),
+              offlinePrivacyOnly: false,
+              onOfflinePrivacyChanged: (_) {},
+              onOpenHometownPicker: () {},
+              settingsStore: store,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.byKey(const Key('investor_telemetry_hud')), findsOneWidget);
+        expect(find.byKey(const Key('quick_phraseboard_button')), findsOneWidget);
+      }
+      expect(errors.where((e) => e.toString().contains('overflowed')), isEmpty);
+    } finally {
+      FlutterError.onError = prevHandler;
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    }
+  });
+
+  test('41. LocalFilePackStorageIo resumes chunks, verifies SHA-256, extracts tar & restores offline',
+      () async {
+    final tmpDir = Directory.systemTemp.createTempSync('vaanisetu_pack_io_test_');
+    try {
+      // Build a minimal POSIX ustar tar archive containing tokens.txt
+      final content = utf8.encode('<s> 0\n<unk> 1\n');
+      final tarBytes = BytesBuilder();
+      final header = Uint8List(512);
+      final nameBytes = utf8.encode('tokens.txt');
+      header.setRange(0, nameBytes.length, nameBytes);
+      header.setRange(100, 108, utf8.encode('0000644\x00'));
+      header.setRange(108, 116, utf8.encode('0000000\x00'));
+      header.setRange(116, 124, utf8.encode('0000000\x00'));
+      final sizeStr = '${content.length.toRadixString(8).padLeft(11, '0')}\x00';
+      header.setRange(124, 136, utf8.encode(sizeStr));
+      header.setRange(136, 148, utf8.encode('00000000000\x00'));
+      for (var i = 148; i < 156; i++) {
+        header[i] = 32;
+      }
+      header[156] = 48; // '0' regular file
+      header.setRange(257, 263, utf8.encode('ustar\x00'));
+      header.setRange(263, 265, utf8.encode('00'));
+      var chksum = 0;
+      for (final b in header) {
+        chksum += b;
+      }
+      final chkStr = '${chksum.toRadixString(8).padLeft(6, '0')}\x00 ';
+      header.setRange(148, 156, utf8.encode(chkStr));
+
+      tarBytes.add(header);
+      tarBytes.add(content);
+      final rem = (512 - (content.length % 512)) % 512;
+      if (rem > 0) tarBytes.add(Uint8List(rem));
+      tarBytes.add(Uint8List(1024));
+      final payload = tarBytes.toBytes();
+      final expectedSha = PackManagerService.computeSha256Hex(payload);
+
+      final fakeClient = MockClient.streaming((request, _) async {
+        final range = request.headers['Range'] ?? '';
+        var start = 0;
+        if (range.startsWith('bytes=')) {
+          start = int.parse(range.replaceFirst('bytes=', '').split('-').first);
+        }
+        final slice = payload.sublist(start);
+        return http.StreamedResponse(
+          Stream<List<int>>.value(slice),
+          start > 0 ? 206 : 200,
+        );
+      });
+
+      final io = LocalFilePackStorageIo(overrideRootPath: tmpDir.path, client: fakeClient);
+      final manager = PackManagerService(storageIo: io, wifiOnly: true);
+      final samplePack = EdgePack(
+        packId: 'mt-ct2-indic-indic-320m-int8',
+        tier: 'MIDRANGE_EDGE',
+        role: 'mt',
+        languages: const <String>['hi', 'ta'],
+        minRamGb: 1.8,
+        sizeBytes: payload.length,
+        sha256: expectedSha,
+        license: 'MIT',
+        attribution: 'AI4Bharat IndicTrans2',
+        downloadUrl: 'https://huggingface.co/ankitsrhbtu/vaanisetu-edge-packs/resolve/main/test.tar',
+      );
+
+      await manager.downloadAndVerifyPack(samplePack, isOnWifi: true);
+      expect(manager.installedPackIds.contains(samplePack.packId), isTrue);
+
+      final extracted = File(
+        '${tmpDir.path}${Platform.pathSeparator}active${Platform.pathSeparator}'
+        '${samplePack.packId}${Platform.pathSeparator}tokens.txt',
+      );
+      expect(extracted.existsSync(), isTrue);
+      expect(extracted.readAsStringSync(), contains('<unk>'));
+
+      // Simulate cold Airplane-Mode restart & verify installed packs restore cleanly
+      final restartedManager = PackManagerService(
+        storageIo: LocalFilePackStorageIo(overrideRootPath: tmpDir.path),
+      );
+      await restartedManager.restoreInstalledPacks(<EdgePack>[samplePack]);
+      expect(restartedManager.installedPackIds, <String>{samplePack.packId});
+    } finally {
+      if (tmpDir.existsSync()) {
+        tmpDir.deleteSync(recursive: true);
+      }
+    }
+  });
+}

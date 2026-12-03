@@ -1,0 +1,57 @@
+# Secrets and local environment
+.env
+.env.*
+!.env.example
+
+# Python caches and virtualenvs
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Hugging Face / model / audio artifacts (never store heavy weights locally)
+hf_cache/
+checkpoints/
+models/
+*.safetensors
+*.bin
+*.pt
+*.pth
+*.nemo
+*.onnx
+*.wav
+!app_mobile_web/assets/demo_audio/*.wav
+*.mp3
+*.flac
+*.ogg
+
+# Generated benchmark & opt-in RL feedback artifacts (keep canonical manifests/reports)
+benchmarks/*.csv
+benchmarks/*.json
+benchmarks/*.wav
+!benchmarks/phase3_pack_manifest.json
+!benchmarks/phase3_asr_bench.json
+!benchmarks/phase3_mt_export.json
+!benchmarks/phase3_tts_bench.json
+!benchmarks/phase2_ws_report.csv
+data/feedback/
+.wrangler/
+*.tar
+*.tar.gz
+
+# Flutter build & tool caches and local workspace toolchain
+.tools/
+app_mobile_web/build/
+app_mobile_web/.dart_tool/
+app_mobile_web/.flutter-plugins
+app_mobile_web/.flutter-plugins-dependencies
+app_mobile_web/.packages
+app_mobile_web/android/local.properties
+
+# OS / IDE clutter
+.DS_Store
+Thumbs.db

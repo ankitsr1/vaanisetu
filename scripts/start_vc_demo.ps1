@@ -1,0 +1,159 @@
+﻿param(
+    [int]$Port = 8000,
+    [ValidateSet("local_rtx_8gb", "cloud_l4", "mock")]
+    [string]$Profile = "local_rtx_8gb",
+    [ValidateSet("open", "commercial_clean")]
+    [string]$LicenseMode = "commercial_clean",
+    [string]$TunnelName = $env:CLOUDFLARED_TUNNEL_NAME,
+    [string]$TunnelPublicUrl = $env:CLOUDFLARED_PUBLIC_URL,
+    [string]$CacheDir = ""
+)
+
+$ErrorActionPreference = "Stop"
+$RepoRoot = Split-Path $PSScriptRoot -Parent
+Set-Location $RepoRoot
+
+if ([string]::IsNullOrWhiteSpace($CacheDir)) {
+    if ($env:VAANISETU_CACHE_DIR) {
+        $CacheDir = $env:VAANISETU_CACHE_DIR
+    } else {
+        $CacheDir = Join-Path $env:LOCALAPPDATA "VaaniSetu\cache"
+    }
+}
+New-Item -ItemType Directory -Path $CacheDir -Force | Out-Null
+
+$HfCache = Join-Path $CacheDir "hf_cache"
+$TorchCache = Join-Path $CacheDir "torch"
+New-Item -ItemType Directory -Path $HfCache, $TorchCache -Force | Out-Null
+
+# Load optional .env tokens cleanly into process env without echoing raw secrets
+$EnvFile = Join-Path $RepoRoot ".env"
+if (Test-Path $EnvFile) {
+    $loadedEnv = python -c "import json; from dotenv import dotenv_values; print(json.dumps({k: v for k, v in dotenv_values(r'$EnvFile').items() if v}))"
+    if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($loadedEnv)) {
+        $parsedEnv = $loadedEnv | ConvertFrom-Json
+        foreach ($prop in $parsedEnv.PSObject.Properties) {
+            if (-not [Environment]::GetEnvironmentVariable($prop.Name)) {
+                [Environment]::SetEnvironmentVariable($prop.Name, [string]$prop.Value, "Process")
+            }
+        }
+    }
+}
+
+$env:VAANISETU_PROFILE = $Profile
+$env:VAANISETU_LICENSE_MODE = $LicenseMode
+$env:VAANISETU_CACHE_DIR = $CacheDir
+$env:HF_HOME = $HfCache
+$env:HF_HUB_CACHE = Join-Path $HfCache "hub"
+$env:HF_DATASETS_CACHE = Join-Path $HfCache "datasets"
+$env:TORCH_HOME = $TorchCache
+$env:VAANISETU_DEVICE = "auto"
+$env:HF_HUB_DISABLE_XET = "1"
+
+# Ensure tiny pure-Python QR helper is ready outside workspace
+python -c "import qrcode" 2>$null
+if ($LASTEXITCODE -ne 0) {
+    python -m pip install --quiet qrcode | Out-Null
+}
+
+if (-not (Get-Command cloudflared -ErrorAction SilentlyContinue)) {
+    Write-Error "cloudflared CLI not found on PATH. Install via: winget install -e --id Cloudflare.cloudflared"
+    exit 1
+}
+
+$uvicornProc = $null
+$cfProc = $null
+$cfOutLog = [System.IO.Path]::GetTempFileName()
+$cfErrLog = [System.IO.Path]::GetTempFileName()
+
+try {
+    Write-Host "[VaaniSetu VC Demo] Starting FastAPI ($Profile / $LicenseMode) on 127.0.0.1:$Port..."
+    $uvicornProc = Start-Process -FilePath "python" `
+        -ArgumentList @("-m", "uvicorn", "backend.app:app", "--host", "127.0.0.1", "--port", "$Port", "--log-level", "warning") `
+        -PassThru -NoNewWindow
+
+    $healthReady = $false
+    for ($i = 0; $i -lt 40; $i++) {
+        if ($uvicornProc.HasExited) {
+            throw "Uvicorn exited early with code $($uvicornProc.ExitCode)."
+        }
+        try {
+            $resp = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/health" -TimeoutSec 2
+            if ($resp.status -eq "ok") {
+                $healthReady = $true
+                break
+            }
+        } catch {
+            Start-Sleep -Milliseconds 500
+        }
+    }
+    if (-not $healthReady) {
+        throw "Timed out waiting for http://127.0.0.1:$Port/health"
+    }
+
+    $PublicHttpsUrl = ""
+    if (-not [string]::IsNullOrWhiteSpace($TunnelName)) {
+        if ([string]::IsNullOrWhiteSpace($TunnelPublicUrl)) {
+            $TunnelPublicUrl = "https://api.quantummindnetwork.com"
+        }
+        Write-Host "[VaaniSetu VC Demo] Launching Cloudflare Named Tunnel '$TunnelName' -> $TunnelPublicUrl"
+        $cfProc = Start-Process -FilePath "cloudflared" `
+            -ArgumentList @("tunnel", "--no-autoupdate", "run", $TunnelName) `
+            -RedirectStandardOutput $cfOutLog -RedirectStandardError $cfErrLog `
+            -PassThru -NoNewWindow
+        $PublicHttpsUrl = $TunnelPublicUrl.TrimEnd("/")
+        Start-Sleep -Seconds 3
+    } else {
+        Write-Host "[VaaniSetu VC Demo] Launching Cloudflare Quick Tunnel -> http://127.0.0.1:$Port ..."
+        $cfProc = Start-Process -FilePath "cloudflared" `
+            -ArgumentList @("tunnel", "--no-autoupdate", "--url", "http://127.0.0.1:$Port") `
+            -RedirectStandardOutput $cfOutLog -RedirectStandardError $cfErrLog `
+            -PassThru -NoNewWindow
+
+        for ($i = 0; $i -lt 60; $i++) {
+            if ($cfProc.HasExited) {
+                throw "cloudflared exited unexpectedly with code $($cfProc.ExitCode)."
+            }
+            $combined = ""
+            if (Test-Path $cfOutLog) { $combined += (Get-Content $cfOutLog -Raw -ErrorAction SilentlyContinue) }
+            if (Test-Path $cfErrLog) { $combined += (Get-Content $cfErrLog -Raw -ErrorAction SilentlyContinue) }
+            if ($combined -match "https://([a-z0-9-]+)\.trycloudflare\.com") {
+                $PublicHttpsUrl = $Matches[0].TrimEnd("/")
+                break
+            }
+            Start-Sleep -Milliseconds 500
+        }
+        if ([string]::IsNullOrWhiteSpace($PublicHttpsUrl)) {
+            throw "Timed out extracting trycloudflare.com URL from cloudflared logs."
+        }
+    }
+
+    $WsUrl = $PublicHttpsUrl -replace "^https://", "wss://"
+    $InvestorUrl = "https://vaanisetu.pages.dev/?backend=$WsUrl"
+
+    Write-Host ""
+    Write-Host "========================================================================" -ForegroundColor Cyan
+    Write-Host "  VAANISETU VC DEMO MODE LIVE (`$0 Cost · Local Cache: $CacheDir)" -ForegroundColor Green
+    Write-Host "========================================================================" -ForegroundColor Cyan
+    Write-Host "  Backend API : $PublicHttpsUrl"
+    Write-Host "  WebSocket   : $WsUrl/v1/s2s/stream"
+    Write-Host "  Investor URL: $InvestorUrl"
+    Write-Host ""
+    python -m scripts.qr_terminal "$InvestorUrl"
+    Write-Host ""
+    Write-Host "  Scan the QR code on your phone to speak live! Press Ctrl+C to shut down cleanly." -ForegroundColor Yellow
+    Write-Host "========================================================================" -ForegroundColor Cyan
+
+    while (-not $uvicornProc.HasExited -and ($null -eq $cfProc -or -not $cfProc.HasExited)) {
+        Start-Sleep -Seconds 1
+    }
+} finally {
+    Write-Host "`n[VaaniSetu VC Demo] Shutting down tunnel and backend cleanly..."
+    if ($cfProc -ne $null -and -not $cfProc.HasExited) {
+        Stop-Process -Id $cfProc.Id -Force -ErrorAction SilentlyContinue
+    }
+    if ($uvicornProc -ne $null -and -not $uvicornProc.HasExited) {
+        Stop-Process -Id $uvicornProc.Id -Force -ErrorAction SilentlyContinue
+    }
+    Remove-Item -Path $cfOutLog, $cfErrLog -Force -ErrorAction SilentlyContinue
+}
