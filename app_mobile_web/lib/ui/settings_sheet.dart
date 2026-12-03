@@ -417,6 +417,23 @@ class _SettingsSheetContentState extends State<_SettingsSheetContent> {
                               : const Icon(Icons.network_check_rounded, size: 18),
                           label: Text(_probing ? 'Testing...' : 'Test Connection'),
                         ),
+                        TextButton.icon(
+                          key: const Key('reset_server_button'),
+                          onPressed: () async {
+                            _urlCtrl.text = kDefaultBackendWsUrl;
+                            _apiKeyCtrl.clear();
+                            setState(() => _probeResult = null);
+                            await widget.settingsStore.resetBackendToDefault();
+                            if (!context.mounted) return;
+                            ScaffoldMessenger.of(context)
+                              ..hideCurrentSnackBar()
+                              ..showSnackBar(
+                                const SnackBar(content: Text('Reset to built-in Demo Mode.')),
+                              );
+                          },
+                          icon: const Icon(Icons.restart_alt_rounded, size: 17),
+                          label: const Text('Reset to Demo'),
+                        ),
                       ],
                     ),
                     if (_probeResult != null) ...<Widget>[
@@ -443,28 +460,62 @@ class _SettingsSheetContentState extends State<_SettingsSheetContent> {
                   ],
                 ),
                 const SizedBox(height: 6),
-                OutlinedButton.icon(
-                  key: const Key('open_gpu_sandbox_button'),
-                  onPressed: () async {
-                    final opened = await openExternalUrl(kHfZeroGpuSpaceUrl);
-                    if (!opened) {
-                      await Clipboard.setData(const ClipboardData(text: kHfZeroGpuSpaceUrl));
-                    }
-                    if (!context.mounted) return;
-                    ScaffoldMessenger.of(context)
-                      ..hideCurrentSnackBar()
-                      ..showSnackBar(
-                        SnackBar(
-                          content: Text(
-                            opened
-                                ? 'Opening 24/7 GPU Sandbox ($kHfZeroGpuSpaceUrl)'
-                                : 'Copied 24/7 GPU Sandbox link: $kHfZeroGpuSpaceUrl',
-                          ),
-                        ),
-                      );
-                  },
-                  icon: const Icon(Icons.open_in_new_rounded, size: 17),
-                  label: const Text('Open 24/7 Free GPU Sandbox'),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: <Widget>[
+                    OutlinedButton.icon(
+                      key: const Key('settings_android_apk_button'),
+                      onPressed: () async {
+                        final opened = await openExternalUrl(kAndroidApkReleaseUrl);
+                        if (!opened) {
+                          await Clipboard.setData(
+                            const ClipboardData(text: kAndroidApkReleaseUrl),
+                          );
+                        }
+                        if (!context.mounted) return;
+                        ScaffoldMessenger.of(context)
+                          ..hideCurrentSnackBar()
+                          ..showSnackBar(
+                            SnackBar(
+                              content: Text(
+                                opened
+                                    ? 'Opening Android APK Releases ($kAndroidApkReleaseUrl)'
+                                    : 'Copied Android APK URL: $kAndroidApkReleaseUrl',
+                              ),
+                            ),
+                          );
+                      },
+                      icon: const Icon(Icons.android_rounded, size: 17),
+                      label: const Text('Get Offline Android App (APK)'),
+                    ),
+                    if (kEnablePublicHfSandbox)
+                      OutlinedButton.icon(
+                        key: const Key('open_gpu_sandbox_button'),
+                        onPressed: () async {
+                          final opened = await openExternalUrl(kHfZeroGpuSpaceUrl);
+                          if (!opened) {
+                            await Clipboard.setData(
+                              const ClipboardData(text: kHfZeroGpuSpaceUrl),
+                            );
+                          }
+                          if (!context.mounted) return;
+                          ScaffoldMessenger.of(context)
+                            ..hideCurrentSnackBar()
+                            ..showSnackBar(
+                              SnackBar(
+                                content: Text(
+                                  opened
+                                      ? 'Opening 24/7 GPU Sandbox ($kHfZeroGpuSpaceUrl)'
+                                      : 'Copied 24/7 GPU Sandbox link: $kHfZeroGpuSpaceUrl',
+                                ),
+                              ),
+                            );
+                        },
+                        icon: const Icon(Icons.open_in_new_rounded, size: 17),
+                        label: const Text('Open 24/7 Free GPU Sandbox'),
+                      ),
+                  ],
                 ),
                 const Divider(height: 22),
                 SwitchListTile.adaptive(

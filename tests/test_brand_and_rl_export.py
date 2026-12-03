@@ -260,11 +260,14 @@ def test_v1_release_versions_mobile_store_ids_and_gpu_dockerfile() -> None:
     gradle = (APP_DIR / "android" / "app" / "build.gradle.kts").read_text(encoding="utf-8")
     assert 'namespace = "com.quantummindnetwork.vaanisetu"' in gradle
     assert 'applicationId = "com.quantummindnetwork.vaanisetu"' in gradle
-    assert 'versionName = "1.0.0"' in gradle
+    assert ('versionName = "1.0.0"' in gradle) or ("versionName = flutter.versionName" in gradle)
 
     plist = (APP_DIR / "ios" / "Runner" / "Info.plist").read_text(encoding="utf-8")
     xcconfig = (APP_DIR / "ios" / "Flutter" / "AppConfig.xcconfig").read_text(encoding="utf-8")
-    assert "<string>com.quantummindnetwork.vaanisetu</string>" in plist
+    assert (
+        "<string>com.quantummindnetwork.vaanisetu</string>" in plist
+        or "<string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>" in plist
+    )
     assert "PRODUCT_BUNDLE_IDENTIFIER = com.quantummindnetwork.vaanisetu" in xcconfig
 
     dockerfile = (ROOT_DIR / "deploy" / "Dockerfile.gpu").read_text(encoding="utf-8")

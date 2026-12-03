@@ -23,6 +23,12 @@ const String kHfZeroGpuSpaceUrl = String.fromEnvironment(
   'VAANISETU_SPACE_URL',
   defaultValue: 'https://huggingface.co/spaces/ankitsrhbtu/vaanisetu-live',
 );
+const bool kEnablePublicHfSandbox = bool.fromEnvironment(
+  'VAANISETU_ENABLE_HF_SANDBOX',
+  defaultValue: false,
+);
+const String kAndroidApkReleaseUrl =
+    'https://github.com/ankitsr1/vaanisetu/releases/latest';
 
 const String kBuiltInProductionBackendUrl = '';
 const String _kPrimaryBackendWsUrl = String.fromEnvironment(

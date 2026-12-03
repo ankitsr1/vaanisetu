@@ -1,0 +1,106 @@
+"""Pytest coverage for the 6-gate VaaniSetu evaluation, security, and release harness."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from harness.vaanisetu_eval_harness import VaaniSetuEvalHarness, build_cli_parser
+
+
+def test_eval_harness_local_gates_pass_with_scorecards(tmp_path: Path) -> None:
+    harness = VaaniSetuEvalHarness(
+        mode="local",
+        check_links=False,
+        skip_tests=True,
+        output_dir=tmp_path,
+    )
+    report = harness.run()
+    assert report.overall_passed is True
+    assert len(report.gates) == 6
+    assert [g.gate_id for g in report.gates] == [
+        "gate_1",
+        "gate_2",
+        "gate_3",
+        "gate_4",
+        "gate_5",
+        "gate_6",
+    ]
+    assert all(g.passed for g in report.gates)
+    gate2 = report.gates[1]
+    assert len(gate2.details["routes"]) == 4
+    assert all(r["script_ok"] and r["pcm_bytes"] > 0 for r in gate2.details["routes"])
+
+    json_card = tmp_path / "harness_scorecard.json"
+    md_card = tmp_path / "HARNESS_SCORECARD.md"
+    assert json_card.is_file()
+    assert md_card.is_file()
+    loaded = json.loads(json_card.read_text(encoding="utf-8"))
+    assert loaded["overall_passed"] is True
+    assert "VaaniSetu Evaluation Harness Scorecard" in md_card.read_text(encoding="utf-8")
+
+
+def test_eval_harness_secret_scanner_detects_synthetic_credentials(tmp_path: Path) -> None:
+    leaked = tmp_path / "leak.py"
+    synthetic_hf = "hf_" + "A" * 24
+    synthetic_gh = "ghp_" + "B" * 24
+    leaked.write_text(f'TOKEN = "{synthetic_hf}"\nGH = "{synthetic_gh}"\n', encoding="utf-8")
+
+    harness = VaaniSetuEvalHarness(repo_root=tmp_path, skip_tests=True, output_dir=tmp_path)
+    hits = harness.scan_secrets(tmp_path)
+    patterns = {item["pattern"] for item in hits}
+    assert "huggingface_token" in patterns
+    assert "github_classic_token" in patterns
+
+
+def test_eval_harness_cli_parser_and_dead_sandbox_policy() -> None:
+    args = build_cli_parser().parse_args(["--mode", "local", "--check-links", "--skip-tests"])
+    assert args.mode == "local"
+    assert args.check_links is True
+    assert args.skip_tests is True
+
+    harness = VaaniSetuEvalHarness(mode="local", check_links=False, skip_tests=True)
+    gate5 = harness.gate_5_links_and_policy()
+    assert gate5.passed is True
+    assert gate5.details["hf_sandbox_gated_off"] is True
+    assert gate5.details["apk_release_cta_present"] is True
+
+
+def test_eval_harness_gate3_rejects_noncommercial_and_validates_wavs() -> None:
+    harness = VaaniSetuEvalHarness(mode="local", check_links=False, skip_tests=True)
+    gate3 = harness.gate_3_ip_and_manifest_parity()
+    assert gate3.passed is True
+    assert gate3.details["manifest_parity"] is True
+    assert gate3.details["pack_count"] == 17
+    assert gate3.details["nc_license_blocked"] is True
+    assert gate3.details["commercial_clean_blocker"] is True
+
+
+def test_eval_harness_gate4_detects_missing_android_cleartext_flag(tmp_path: Path) -> None:
+    manifest_dir = tmp_path / "app_mobile_web" / "android" / "app" / "src" / "main"
+    manifest_dir.mkdir(parents=True)
+    (manifest_dir / "AndroidManifest.xml").write_text(
+        '<manifest><application android:usesCleartextTraffic="true" /></manifest>',
+        encoding="utf-8",
+    )
+    harness = VaaniSetuEvalHarness(repo_root=tmp_path, skip_tests=True, output_dir=tmp_path)
+    gate4 = harness.gate_4_cybersecurity()
+    assert gate4.passed is False
+    assert gate4.details["android_cleartext_disabled"] is False
+    assert gate4.details["evil_origin_warmup_status"] == 403
+
+
+def test_eval_harness_gate5_fails_when_probe_returns_404(monkeypatch) -> None:
+    harness = VaaniSetuEvalHarness(mode="local", check_links=True, skip_tests=True)
+    monkeypatch.setattr(harness, "_probe_url", lambda _url, timeout=12.0: (404, _url))
+    gate5 = harness.gate_5_links_and_policy()
+    assert gate5.passed is False
+    assert any(code == 404 for code in gate5.details["probed_statuses"].values())
+
+
+def test_eval_harness_gate1_checks_source_footprint_under_15mb(tmp_path: Path) -> None:
+    harness = VaaniSetuEvalHarness(mode="local", skip_tests=True, output_dir=tmp_path)
+    gate1 = harness.gate_1_static_and_tests()
+    assert gate1.passed is True
+    assert gate1.details["ruff_ok"] is True
+    assert gate1.details["tracked_mb"] < 15.0

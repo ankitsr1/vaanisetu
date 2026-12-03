@@ -1,0 +1,181 @@
+{
+  "mode": "local",
+  "generated_at": "2026-12-03T10:23:14.700067+00:00",
+  "overall_passed": true,
+  "total_duration_ms": 45789.81,
+  "gates": [
+    {
+      "gate_id": "gate_1",
+      "name": "Static Analysis, Pytest Zero-Warning & Source Footprint",
+      "passed": true,
+      "duration_ms": 40740.29,
+      "summary": "ruff=OK, pytest=108 passed (0 warnings), tracked=6.515 MB (226 files)",
+      "details": {
+        "ruff_ok": true,
+        "ruff_output": "All checks passed!",
+        "pytest_skipped": false,
+        "pytest_ok": true,
+        "passed_count": 108,
+        "warnings_count": 0,
+        "pytest_tail": "108 passed in 37.03s",
+        "tracked_files": 226,
+        "tracked_mb": 6.515
+      }
+    },
+    {
+      "gate_id": "gate_2",
+      "name": "Deterministic S2S E2E Streaming & Script Integrity",
+      "passed": true,
+      "duration_ms": 189.11,
+      "summary": "4/4 S2S routes passed",
+      "details": {
+        "routes": [
+          {
+            "route": "hi->ta",
+            "hometown": "Madurai",
+            "target_lang": "ta",
+            "asr_text": "नमस्ते, कृपया OPD में मदद करें।",
+            "mt_text": "வணக்கம், தயவுசெய்து OPD-இல் உதவுங்கள்.",
+            "script_ok": true,
+            "pcm_bytes": 16800,
+            "latency_ms": 41.08,
+            "error": "",
+            "ok": true
+          },
+          {
+            "route": "te->mr",
+            "hometown": "Pune",
+            "target_lang": "mr",
+            "asr_text": "नमस्ते, कृपया OPD में मदद करें।",
+            "mt_text": "नमस्ते, कृपया OPD में मदद करें।",
+            "script_ok": true,
+            "pcm_bytes": 16800,
+            "latency_ms": 19.76,
+            "error": "",
+            "ok": true
+          },
+          {
+            "route": "ta->hi",
+            "hometown": "Kanpur",
+            "target_lang": "hi",
+            "asr_text": "नमस्ते, कृपया OPD में मदद करें।",
+            "mt_text": "नमस्ते, कृपया OPD में मदद करें।",
+            "script_ok": true,
+            "pcm_bytes": 16800,
+            "latency_ms": 24.79,
+            "error": "",
+            "ok": true
+          },
+          {
+            "route": "en->hi",
+            "hometown": "Varanasi",
+            "target_lang": "hi",
+            "asr_text": "नमस्ते, कृपया OPD में मदद करें।",
+            "mt_text": "नमस्ते, कृपया OPD में मदद करें।",
+            "script_ok": true,
+            "pcm_bytes": 16800,
+            "latency_ms": 24.63,
+            "error": "",
+            "ok": true
+          }
+        ],
+        "live_backend_checked": false
+      }
+    },
+    {
+      "gate_id": "gate_3",
+      "name": "IP License Cleanliness, 17-Pack Parity & Demo WAV Integrity",
+      "passed": true,
+      "duration_ms": 2.71,
+      "summary": "parity=True, packs=17, nc_blocked=True, wavs=True",
+      "details": {
+        "manifest_parity": true,
+        "pack_count": 17,
+        "nc_license_blocked": true,
+        "commercial_clean_blocker": true,
+        "wavs": {
+          "demo_hi_to_ta.wav": {
+            "exists": true,
+            "sample_rate": 16000,
+            "channels": 1,
+            "frames": 83285,
+            "ok": true
+          },
+          "demo_te_to_mr.wav": {
+            "exists": true,
+            "sample_rate": 16000,
+            "channels": 1,
+            "frames": 53248,
+            "ok": true
+          },
+          "demo_ta_to_hi.wav": {
+            "exists": true,
+            "sample_rate": 16000,
+            "channels": 1,
+            "frames": 46400,
+            "ok": true
+          }
+        }
+      }
+    },
+    {
+      "gate_id": "gate_4",
+      "name": "Cybersecurity Hygiene, Manifest Hardening & Origin Guards",
+      "passed": true,
+      "duration_ms": 1888.81,
+      "summary": "secrets=0, android_cleartext_false=True, web_headers=True, evil_origin_403=True",
+      "details": {
+        "secret_hits": [],
+        "android_cleartext_disabled": true,
+        "web_headers_ok": true,
+        "evil_origin_warmup_status": 403
+      }
+    },
+    {
+      "gate_id": "gate_5",
+      "name": "Dead-Link Audit & Anti-404 UI CTA Policy",
+      "passed": true,
+      "duration_ms": 2965.9,
+      "summary": "hf_sandbox_hidden=True, apk_cta=True, probed_urls=8, links_ok=True",
+      "details": {
+        "hf_sandbox_gated_off": true,
+        "apk_release_cta_present": true,
+        "extracted_urls": [
+          "https://vaanisetu.pages.dev",
+          "https://www.quantummindnetwork.com",
+          "https://huggingface.co/ankitsrhbtu/vaanisetu-edge-packs/resolve/main/phase3_pack_manifest.json",
+          "https://huggingface.co/ankitsrhbtu/bhashasetu-edge-packs/resolve/main/phase3_pack_manifest.json",
+          "https://huggingface.co/spaces/ankitsrhbtu/vaanisetu-live",
+          "https://github.com/ankitsr1/vaanisetu/releases/latest",
+          "https://vaanisetu.pages.dev/",
+          "https://vaanisetu.pages.dev/og-image.png",
+          "https://fonts.googleapis.com",
+          "https://fonts.gstatic.com",
+          "https://fonts.googleapis.com/css2?family=Noto+Nastaliq+Urdu:wght@400;600&family=Noto+Sans+Bengali:wght@400;600&family=Noto+Sans+Devanagari:wght@400;600&family=Noto+Sans+Gujarati:wght@400;600&family=Noto+Sans+Gurmukhi:wght@400;600&family=Noto+Sans+Kannada:wght@400;600&family=Noto+Sans+Malayalam:wght@400;600&family=Noto+Sans+Ol+Chiki:wght@400;600&family=Noto+Sans+Oriya:wght@400;600&family=Noto+Sans+Tamil:wght@400;600&family=Noto+Sans+Telugu:wght@400;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
+        ],
+        "probed_statuses": {
+          "https://vaanisetu.pages.dev": 200,
+          "https://www.quantummindnetwork.com": 200,
+          "https://huggingface.co/ankitsrhbtu/vaanisetu-edge-packs/resolve/main/phase3_pack_manifest.json": 200,
+          "https://huggingface.co/ankitsrhbtu/bhashasetu-edge-packs/resolve/main/phase3_pack_manifest.json": 200,
+          "https://vaanisetu.pages.dev/": 200,
+          "https://vaanisetu.pages.dev/og-image.png": 200,
+          "https://fonts.googleapis.com/css2?family=Noto+Nastaliq+Urdu:wght@400;600&family=Noto+Sans+Bengali:wght@400;600&family=Noto+Sans+Devanagari:wght@400;600&family=Noto+Sans+Gujarati:wght@400;600&family=Noto+Sans+Gurmukhi:wght@400;600&family=Noto+Sans+Kannada:wght@400;600&family=Noto+Sans+Malayalam:wght@400;600&family=Noto+Sans+Ol+Chiki:wght@400;600&family=Noto+Sans+Oriya:wght@400;600&family=Noto+Sans+Tamil:wght@400;600&family=Noto+Sans+Telugu:wght@400;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap": 200,
+          "https://github.com/ankitsr1/vaanisetu": 200
+        },
+        "live_web_verified": false
+      }
+    },
+    {
+      "gate_id": "gate_6",
+      "name": "Scorecard & Audit Artifact Emission",
+      "passed": true,
+      "duration_ms": 2.71,
+      "summary": "Wrote harness_scorecard.json and HARNESS_SCORECARD.md",
+      "details": {
+        "json_path": "D:\\Projects\\Speechtospeech\\benchmarks\\harness_scorecard.json",
+        "md_path": "D:\\Projects\\Speechtospeech\\benchmarks\\HARNESS_SCORECARD.md"
+      }
+    }
+  ]
+}

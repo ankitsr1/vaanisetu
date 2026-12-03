@@ -139,6 +139,13 @@ class IsolatedIndicTrans2MT(BaseMT):
                     proc.wait(timeout=5)
                 except Exception:
                     proc.kill()
+            finally:
+                for stream in (proc.stdin, proc.stdout, proc.stderr):
+                    if stream is not None:
+                        try:
+                            stream.close()
+                        except OSError:
+                            pass
 
 
 def DEFAULT_MT_VENV_EXISTS() -> bool:

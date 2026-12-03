@@ -2,11 +2,22 @@ name: VaaniSetu Mobile Offline Builds (Android APK & iOS)
 
 on:
   workflow_dispatch:
+    inputs:
+      create_release:
+        description: "Publish APK + IPA artifacts as a public GitHub Release"
+        required: false
+        type: boolean
+        default: true
   push:
     branches: [main]
     paths:
       - "app_mobile_web/**"
       - ".github/workflows/build_mobile.yml"
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
 
 jobs:
   build-android-apk:
@@ -99,3 +110,38 @@ jobs:
           name: VaaniSetu-v1.0-ios-unsigned
           path: app_mobile_web/build/ios/ipa/VaaniSetu-v1.0-unsigned.ipa
           if-no-files-found: error
+
+  publish-github-release:
+    name: Publish Public GitHub Release (APK + IPA + SHA256SUMS)
+    needs: [build-android-apk, build-ios-unsigned]
+    if: >-
+      startsWith(github.ref, 'refs/tags/v') ||
+      (github.event_name == 'workflow_dispatch' && inputs.create_release)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download Android & iOS Artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-artifacts
+
+      - name: Flatten & Generate SHA-256 Checksums
+        run: |
+          mkdir -p dist
+          cp release-artifacts/VaaniSetu-v1.0-android-apk/VaaniSetu-v1.0-arm64-v8a.apk dist/
+          cp release-artifacts/VaaniSetu-v1.0-android-apk/app-armeabi-v7a-release.apk dist/VaaniSetu-v1.0-armeabi-v7a.apk
+          cp release-artifacts/VaaniSetu-v1.0-ios-unsigned/VaaniSetu-v1.0-unsigned.ipa dist/
+          cd dist && sha256sum VaaniSetu-v1.0-arm64-v8a.apk VaaniSetu-v1.0-armeabi-v7a.apk VaaniSetu-v1.0-unsigned.ipa > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create Public GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'v1.0.0' }}
+          name: "VaaniSetu ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'v1.0.0' }} — Offline Android APK & iOS Bundle"
+          generate_release_notes: true
+          make_latest: true
+          files: |
+            dist/VaaniSetu-v1.0-arm64-v8a.apk
+            dist/VaaniSetu-v1.0-armeabi-v7a.apk
+            dist/VaaniSetu-v1.0-unsigned.ipa
+            dist/SHA256SUMS.txt

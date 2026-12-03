@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
+import '../edge/edge_engine.dart';
 import '../models/s2s_models.dart';
 import '../network/pwa_install.dart';
 import '../storage/pack_manager.dart';
@@ -17,6 +18,7 @@ class PackManagerScreen extends StatefulWidget {
     this.backendBaseUrl = '',
     this.deviceRamGb = 6.0,
     this.onPacksChanged,
+    this.edgeEngine,
   });
 
   final List<EdgePack> packs;
@@ -25,6 +27,7 @@ class PackManagerScreen extends StatefulWidget {
   final String backendBaseUrl;
   final double deviceRamGb;
   final VoidCallback? onPacksChanged;
+  final EdgeS2SEngine? edgeEngine;
 
   @override
   State<PackManagerScreen> createState() => _PackManagerScreenState();
@@ -34,7 +37,28 @@ class _PackManagerScreenState extends State<PackManagerScreen> {
   String? _statusMessage;
   PackCategory _selectedCategory = PackCategory.all;
   bool _refreshing = false;
+  bool _runningSelfTest = false;
+  OfflineSelfTestReport? _selfTestReport;
   late List<EdgePack> _catalog = widget.packs;
+
+  Future<void> _runOfflineSelfTest() async {
+    setState(() => _runningSelfTest = true);
+    final engine = widget.edgeEngine ?? Tier2SherpaMithiEngine();
+    try {
+      final report = await engine.runSelfTest(
+        installedPackIds: widget.packManager.installedPackIds.toList(growable: false),
+      );
+      if (!mounted) return;
+      setState(() {
+        _runningSelfTest = false;
+        _selfTestReport = report;
+      });
+    } finally {
+      if (widget.edgeEngine == null) {
+        await engine.dispose();
+      }
+    }
+  }
 
   @override
   void didUpdateWidget(covariant PackManagerScreen oldWidget) {
@@ -467,10 +491,57 @@ class _PackManagerScreenState extends State<PackManagerScreen> {
                         ],
                       ),
                       if (_statusMessage != null) ...<Widget>[
-                        const Divider(height: 18),
+                        const Divider(height: 16),
                         Text(
                           _statusMessage!,
                           style: TextStyle(fontSize: 12.5, color: scheme.primary),
+                        ),
+                      ],
+                      const Divider(height: 16),
+                      SizedBox(
+                        key: const Key('offline_selftest_card'),
+                        width: double.infinity,
+                        child: Wrap(
+                          spacing: 10,
+                          runSpacing: 8,
+                          alignment: WrapAlignment.spaceBetween,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: <Widget>[
+                            Text(
+                              'Offline Readiness · sherpa_onnx & SHA-256 Check',
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                color: scheme.onSurface.withValues(alpha: 0.78),
+                              ),
+                            ),
+                            FilledButton.tonalIcon(
+                              key: const Key('run_offline_selftest_button'),
+                              onPressed: _runningSelfTest ? null : _runOfflineSelfTest,
+                              icon: _runningSelfTest
+                                  ? const SizedBox(
+                                      width: 14,
+                                      height: 14,
+                                      child: CircularProgressIndicator(strokeWidth: 2),
+                                    )
+                                  : const Icon(Icons.verified_outlined, size: 16),
+                              label: Text(_runningSelfTest ? 'Testing...' : 'Run Offline Self-Test'),
+                            ),
+                          ],
+                        ),
+                      ),
+                      if (_selfTestReport != null) ...<Widget>[
+                        const SizedBox(height: 8),
+                        Text(
+                          _selfTestReport!.summary,
+                          key: const Key('offline_selftest_result'),
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                            color: _selfTestReport!.airplaneModeReady
+                                ? scheme.tertiary
+                                : scheme.primary,
+                          ),
                         ),
                       ],
                     ],

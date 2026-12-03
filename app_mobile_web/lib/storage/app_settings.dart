@@ -136,6 +136,14 @@ class AppSettingsStore extends ChangeNotifier {
     }
 
     final queryOverride = extractQueryBackendOverride(overrideBaseUri);
+    if (queryOverride != null && useSharedPreferences) {
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString(_keyBackendUrl, queryOverride);
+      } catch (_) {
+        // Ignore storage persistence errors on restricted ephemeral contexts
+      }
+    }
     final effectiveBackend = queryOverride ??
         sanitizeBackendUrl(storedBackend ?? '') ;
     final defaultOrSavedBackend = effectiveBackend.isNotEmpty
@@ -157,6 +165,13 @@ class AppSettingsStore extends ChangeNotifier {
     );
     notifyListeners();
   }
+
+  Future<void> resetBackendToDefault() => update(
+        _settings.copyWith(
+          backendWsUrl: kDefaultBackendWsUrl,
+          apiKey: '',
+        ),
+      );
 
   Future<void> update(AppSettings next) async {
     _settings = next.copyWith(

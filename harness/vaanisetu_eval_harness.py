@@ -1,0 +1,659 @@
+"""VaaniSetu 6-Gate Autonomous Evaluation, Security & Release Readiness Harness.
+
+Gates:
+  1. Static analysis (`ruff`), zero-warning `pytest`, and repo footprint (< 20 MB tracked source).
+  2. Deterministic S2S E2E WebSocket turn validation (`hi->ta`, `te->mr`, `ta->hi`, `en->hi`).
+  3. IP / license compliance, 17-pack manifest parity, and 3 demo WAV integrity.
+  4. Cybersecurity audit (secret hygiene, Android cleartext=false, Web headers, 403 origin guard).
+  5. Dead-link & outbound URL policy audit (anti-404 gate on shipped Flutter/Web CTAs & links).
+  6. Scorecard artifact emission (`benchmarks/harness_scorecard.json` + `HARNESS_SCORECARD.md`).
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.error
+import urllib.request
+import wave
+from dataclasses import asdict, dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from fastapi.testclient import TestClient
+
+from backend.api.ws_stream import create_app
+from backend.pipeline.interfaces import validate_model_license
+from backend.pipeline.local_rtx_profile import build_local_rtx_8gb_runtime, build_mock_runtime
+from backend.security.guard import assert_https_url
+from edge_export.build_pack_manifest import validate_manifest_document
+from scripts.verify_cloudrun_l4 import has_target_script, verify_live_cloudrun
+from scripts.verify_live_site import REQUIRED_SECURITY_HEADERS, verify_http_surface
+
+ROOT_DIR = Path(__file__).resolve().parents[1]
+SUBPROCESS_CREATION_FLAGS = 0x08000000 if os.name == "nt" else 0
+SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("huggingface_token", re.compile(r"\bhf_[A-Za-z0-9]{20,}\b")),
+    ("google_api_key", re.compile(r"\bAIza[0-9A-Za-z\-_]{35}\b")),
+    ("github_classic_token", re.compile(r"\b(?:ghp|gho|ghu|ghs)_[A-Za-z0-9]{20,}\b")),
+    ("github_fine_grained_pat", re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b")),
+    ("private_key_block", re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----")),
+)
+TEXT_SCAN_SUFFIXES: frozenset[str] = frozenset(
+    {".py", ".dart", ".yaml", ".yml", ".json", ".ps1", ".sh", ".xml", ".html", ".md", ".txt"}
+)
+EXCLUDED_SCAN_PARTS: frozenset[str] = frozenset(
+    {
+        ".git",
+        ".venv",
+        ".venv-rtx",
+        ".tools",
+        "build",
+        ".dart_tool",
+        "__pycache__",
+        ".pytest_cache",
+        "models",
+    }
+)
+
+
+@dataclass(frozen=True)
+class GateResult:
+    """Structured outcome for an individual harness gate."""
+
+    gate_id: str
+    name: str
+    passed: bool
+    duration_ms: float
+    summary: str
+    details: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class HarnessReport:
+    """Aggregated multi-gate evaluation scorecard."""
+
+    mode: str
+    generated_at: str
+    overall_passed: bool
+    total_duration_ms: float
+    gates: list[GateResult]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "mode": self.mode,
+            "generated_at": self.generated_at,
+            "overall_passed": self.overall_passed,
+            "total_duration_ms": round(self.total_duration_ms, 2),
+            "gates": [asdict(g) for g in self.gates],
+        }
+
+
+class VaaniSetuEvalHarness:
+    """Object-oriented multi-gate verification harness for CI and pre-release checks."""
+
+    def __init__(
+        self,
+        *,
+        repo_root: Path | None = None,
+        mode: str = "local",
+        backend_url: str = "",
+        live_web_url: str = "https://vaanisetu.pages.dev",
+        check_links: bool = False,
+        skip_tests: bool = False,
+        output_dir: Path | None = None,
+    ) -> None:
+        self.repo_root = (repo_root or ROOT_DIR).resolve()
+        self.mode = mode.strip().lower()
+        self.backend_url = backend_url.strip()
+        self.live_web_url = live_web_url.strip().rstrip("/")
+        self.check_links = check_links
+        self.skip_tests = skip_tests
+        self.output_dir = (output_dir or (self.repo_root / "benchmarks")).resolve()
+
+    def _run_cmd(self, args: list[str], *, timeout: int = 120) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            args,
+            cwd=str(self.repo_root),
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout,
+            creationflags=SUBPROCESS_CREATION_FLAGS,
+            check=False,
+        )
+
+    def scan_secrets(self, root: Path | None = None) -> list[dict[str, str]]:
+        """Scan workspace text source files for accidental credential literals."""
+        base = (root or self.repo_root).resolve()
+        findings: list[dict[str, str]] = []
+        for path in base.rglob("*"):
+            if not path.is_file() or path.suffix.lower() not in TEXT_SCAN_SUFFIXES:
+                continue
+            rel_parts = set(path.relative_to(base).parts[:-1])
+            if rel_parts & EXCLUDED_SCAN_PARTS:
+                continue
+            try:
+                content = path.read_text(encoding="utf-8", errors="ignore")
+            except OSError:
+                continue
+            for label, pattern in SECRET_PATTERNS:
+                if pattern.search(content):
+                    findings.append(
+                        {"file": path.relative_to(base).as_posix(), "pattern": label}
+                    )
+        return findings
+
+    def extract_configured_urls(self) -> list[str]:
+        """Collect canonical HTTPS URLs exposed in web HTML/sitemap & Dart CTAs."""
+        urls: list[str] = []
+        targets = [
+            self.repo_root / "app_mobile_web" / "lib" / "models" / "s2s_models.dart",
+            self.repo_root / "app_mobile_web" / "web" / "index.html",
+            self.repo_root / "app_mobile_web" / "web" / "sitemap.xml",
+        ]
+        url_re = re.compile(r"https://[^\s'\"<>)]+")
+        for path in targets:
+            if not path.is_file():
+                continue
+            text = path.read_text(encoding="utf-8", errors="ignore")
+            for match in url_re.findall(text):
+                cleaned = match.rstrip(".,;")
+                if cleaned not in urls:
+                    urls.append(cleaned)
+        return urls
+
+    @staticmethod
+    def _probe_url(url: str, *, timeout: float = 12.0) -> tuple[int, str]:
+        headers = {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) VaaniSetuHarness/1.0"
+        }
+        req = urllib.request.Request(url, headers=headers, method="HEAD")
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return int(resp.status), str(resp.geturl())
+        except urllib.error.HTTPError as exc:
+            if exc.code == 405:
+                get_req = urllib.request.Request(url, headers=headers, method="GET")
+                try:
+                    with urllib.request.urlopen(get_req, timeout=timeout) as resp:
+                        return int(resp.status), str(resp.geturl())
+                except urllib.error.HTTPError as exc2:
+                    return int(exc2.code), url
+            return int(exc.code), url
+        except Exception as exc:  # noqa: BLE001
+            return 0, str(exc)
+
+    def gate_1_static_and_tests(self) -> GateResult:
+        """Gate 1: Ruff static analysis, zero-warning pytest verification & Git footprint."""
+        t0 = time.perf_counter()
+        ruff_res = self._run_cmd(
+            [sys.executable, "-m", "ruff", "check", "backend", "scripts", "tests", "harness"],
+            timeout=60,
+        )
+        ruff_ok = ruff_res.returncode == 0
+
+        pytest_ok = True
+        passed_count = 0
+        warnings_count = 0
+        pytest_tail = ""
+        if not self.skip_tests:
+            pt_res = self._run_cmd(
+                [sys.executable, "-m", "pytest", "-q", "-W", "default"],
+                timeout=240,
+            )
+            combined = f"{pt_res.stdout}\n{pt_res.stderr}".strip()
+            pytest_tail = combined.splitlines()[-1] if combined else ""
+            m_pass = re.search(r"(\d+)\s+passed", combined)
+            if m_pass:
+                passed_count = int(m_pass.group(1))
+            m_warn = re.search(r"(\d+)\s+warnings?", combined)
+            if m_warn:
+                warnings_count = int(m_warn.group(1))
+            pytest_ok = pt_res.returncode == 0 and warnings_count == 0
+
+        git_res = self._run_cmd(["git", "ls-files"], timeout=30)
+        tracked_bytes = 0
+        tracked_files = 0
+        if git_res.returncode == 0:
+            for rel in git_res.stdout.splitlines():
+                p = self.repo_root / rel.strip()
+                if p.is_file():
+                    tracked_files += 1
+                    tracked_bytes += p.stat().st_size
+        tracked_mb = round(tracked_bytes / (1024.0 * 1024.0), 3)
+        footprint_ok = tracked_mb < 15.0
+
+        passed = ruff_ok and pytest_ok and footprint_ok
+        pytest_label = (
+            "SKIPPED" if self.skip_tests else f"{passed_count} passed ({warnings_count} warnings)"
+        )
+        summary = (
+            f"ruff={'OK' if ruff_ok else 'FAIL'}, "
+            f"pytest={pytest_label}, "
+            f"tracked={tracked_mb:.3f} MB ({tracked_files} files)"
+        )
+        return GateResult(
+            gate_id="gate_1",
+            name="Static Analysis, Pytest Zero-Warning & Source Footprint",
+            passed=passed,
+            duration_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+            summary=summary,
+            details={
+                "ruff_ok": ruff_ok,
+                "ruff_output": ruff_res.stdout.strip() or ruff_res.stderr.strip(),
+                "pytest_skipped": self.skip_tests,
+                "pytest_ok": pytest_ok,
+                "passed_count": passed_count,
+                "warnings_count": warnings_count,
+                "pytest_tail": pytest_tail,
+                "tracked_files": tracked_files,
+                "tracked_mb": tracked_mb,
+            },
+        )
+
+    def gate_2_s2s_e2e(self) -> GateResult:
+        """Gate 2: Deterministic multi-pair WS S2S turns + optional live GPU verification."""
+        t0 = time.perf_counter()
+        app = create_app(runtime=build_mock_runtime())
+        client = TestClient(app)
+        routes = [
+            ("hi->ta", "Madurai", "ta", "medical", "polite"),
+            ("te->mr", "Pune", "mr", "travel", "neutral"),
+            ("ta->hi", "Kanpur", "hi", "general", "neutral"),
+            ("en->hi", "Varanasi", "hi", "banking", "casual"),
+        ]
+        turns: list[dict[str, Any]] = []
+        all_routes_ok = True
+        pcm_silence_frame = b"\x00" * 1024
+        pcm_tone_frame = b"\x40\x02" * 512
+
+        for label, hometown, tgt_lang, domain, tone in routes:
+            ws_t0 = time.perf_counter()
+            asr_text = ""
+            mt_text = ""
+            pcm_bytes = 0
+            saw_ready = False
+            saw_end = False
+            err_detail = ""
+            url = (
+                f"/v1/s2s/stream?target_lang={tgt_lang}&hometown={hometown}"
+                f"&domain={domain}&tone={tone}"
+            )
+            with client.websocket_connect(
+                url,
+                headers={"Origin": "https://vaanisetu.pages.dev"},
+            ) as ws:
+                ready_msg = ws.receive_json()
+                saw_ready = ready_msg.get("type") == "ready"
+                if saw_ready:
+                    ws.send_bytes(pcm_tone_frame)
+                    ws.send_bytes(pcm_silence_frame)
+                    ws.send_text(json.dumps({"type": "flush"}))
+                    for _ in range(16):
+                        msg = ws.receive()
+                        if msg.get("type") == "websocket.close":
+                            break
+                        if msg.get("bytes"):
+                            pcm_bytes += len(msg["bytes"])
+                        elif msg.get("text"):
+                            data = json.loads(msg["text"])
+                            kind = data.get("type")
+                            if kind == "asr":
+                                asr_text = str(data.get("text", "")).strip()
+                            elif kind == "mt":
+                                mt_text = str(data.get("text", "")).strip()
+                            elif kind == "audio_end":
+                                saw_end = True
+                            elif kind in ("metrics", "error", "idle_timeout", "session_limit"):
+                                if kind == "error":
+                                    err_detail = str(data.get("detail", "error"))
+                                break
+                else:
+                    err_detail = str(ready_msg)
+            elapsed = round((time.perf_counter() - ws_t0) * 1000.0, 2)
+            script_ok = has_target_script(mt_text, tgt_lang)
+            route_ok = (
+                saw_ready
+                and saw_end
+                and not err_detail
+                and bool(asr_text)
+                and bool(mt_text)
+                and script_ok
+                and pcm_bytes > 0
+                and elapsed < 2000.0
+            )
+            if not route_ok:
+                all_routes_ok = False
+            turns.append(
+                {
+                    "route": label,
+                    "hometown": hometown,
+                    "target_lang": tgt_lang,
+                    "asr_text": asr_text,
+                    "mt_text": mt_text,
+                    "script_ok": script_ok,
+                    "pcm_bytes": pcm_bytes,
+                    "latency_ms": elapsed,
+                    "error": err_detail,
+                    "ok": route_ok,
+                }
+            )
+
+        live_backend_report: dict[str, Any] | None = None
+        if self.mode == "live" and self.backend_url:
+            live_backend_report = asyncio.run(
+                verify_live_cloudrun(
+                    self.backend_url,
+                    report_path=self.output_dir / "cloudrun_l4_live_report.json",
+                )
+            )
+
+        passed = all_routes_ok and (
+            live_backend_report is None or len(live_backend_report.get("turns", [])) >= 1
+        )
+        return GateResult(
+            gate_id="gate_2",
+            name="Deterministic S2S E2E Streaming & Script Integrity",
+            passed=passed,
+            duration_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+            summary=f"{sum(1 for t in turns if t['ok'])}/{len(turns)} S2S routes passed",
+            details={
+                "routes": turns,
+                "live_backend_checked": live_backend_report is not None,
+            },
+        )
+
+    def gate_3_ip_and_manifest_parity(self) -> GateResult:
+        """Gate 3: Non-commercial license blockers, 17-pack parity & 3 demo WAV checks."""
+        t0 = time.perf_counter()
+        root_manifest = self.repo_root / "benchmarks" / "phase3_pack_manifest.json"
+        asset_manifest = self.repo_root / "app_mobile_web" / "assets" / "phase3_pack_manifest.json"
+        raw_root = root_manifest.read_text(encoding="utf-8")
+        raw_asset = asset_manifest.read_text(encoding="utf-8")
+        parity_ok = raw_root == raw_asset
+        doc = json.loads(raw_root)
+        validate_manifest_document(doc)
+        packs = doc.get("packs", [])
+        pack_count_ok = len(packs) == 17
+
+        urls_https_ok = True
+        nc_clean = True
+        for p in packs:
+            assert_https_url(str(p["download_url"]))
+            lic = str(p.get("license", ""))
+            if "NC" in lic.upper():
+                nc_clean = False
+            validate_model_license(lic)
+
+        nc_blocked = False
+        try:
+            validate_model_license("CC-BY-NC-4.0")
+        except PermissionError:
+            nc_blocked = True
+
+        commercial_blocked = False
+        try:
+            build_local_rtx_8gb_runtime(
+                cache_dir=Path(tempfile.gettempdir()) / "vaanisetu_harness_cache",
+                license_mode="commercial_clean",
+                asr_backend="indic_transcribe",
+            )
+        except PermissionError:
+            commercial_blocked = True
+
+        wav_checks: dict[str, dict[str, Any]] = {}
+        wavs_ok = True
+        for wav_name in ("demo_hi_to_ta.wav", "demo_te_to_mr.wav", "demo_ta_to_hi.wav"):
+            wav_path = self.repo_root / "app_mobile_web" / "assets" / "demo_audio" / wav_name
+            if not wav_path.is_file():
+                wavs_ok = False
+                wav_checks[wav_name] = {"exists": False}
+                continue
+            with wave.open(str(wav_path), "rb") as wf:
+                rate = wf.getframerate()
+                channels = wf.getnchannels()
+                width = wf.getsampwidth()
+                frames = wf.getnframes()
+            ok = rate == 16000 and channels == 1 and width == 2 and frames > 0
+            if not ok:
+                wavs_ok = False
+            wav_checks[wav_name] = {
+                "exists": True,
+                "sample_rate": rate,
+                "channels": channels,
+                "frames": frames,
+                "ok": ok,
+            }
+
+        passed = (
+            parity_ok
+            and pack_count_ok
+            and urls_https_ok
+            and nc_clean
+            and nc_blocked
+            and commercial_blocked
+            and wavs_ok
+        )
+        return GateResult(
+            gate_id="gate_3",
+            name="IP License Cleanliness, 17-Pack Parity & Demo WAV Integrity",
+            passed=passed,
+            duration_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+            summary=(
+                f"parity={parity_ok}, packs={len(packs)}, nc_blocked={nc_blocked}, wavs={wavs_ok}"
+            ),
+            details={
+                "manifest_parity": parity_ok,
+                "pack_count": len(packs),
+                "nc_license_blocked": nc_blocked,
+                "commercial_clean_blocker": commercial_blocked,
+                "wavs": wav_checks,
+            },
+        )
+
+    def gate_4_cybersecurity(self) -> GateResult:
+        """Gate 4: Secret leak scanner, Android cleartext flag, Web headers & 403 Origin check."""
+        t0 = time.perf_counter()
+        secret_hits = self.scan_secrets()
+        manifest_path = (
+            self.repo_root
+            / "app_mobile_web"
+            / "android"
+            / "app"
+            / "src"
+            / "main"
+            / "AndroidManifest.xml"
+        )
+        android_ok = (
+            manifest_path.is_file()
+            and 'android:usesCleartextTraffic="false"' in manifest_path.read_text(encoding="utf-8")
+        )
+        headers_path = self.repo_root / "app_mobile_web" / "web" / "_headers"
+        headers_text = headers_path.read_text(encoding="utf-8") if headers_path.is_file() else ""
+        web_headers_ok = all(h in headers_text for h in REQUIRED_SECURITY_HEADERS)
+
+        app = create_app(runtime=build_mock_runtime())
+        client = TestClient(app)
+        evil_warmup = client.get("/warmup", headers={"Origin": "https://evil.example"})
+        origin_403_ok = evil_warmup.status_code == 403
+
+        passed = len(secret_hits) == 0 and android_ok and web_headers_ok and origin_403_ok
+        return GateResult(
+            gate_id="gate_4",
+            name="Cybersecurity Hygiene, Manifest Hardening & Origin Guards",
+            passed=passed,
+            duration_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+            summary=(
+                f"secrets={len(secret_hits)}, android_cleartext_false={android_ok}, "
+                f"web_headers={web_headers_ok}, evil_origin_403={origin_403_ok}"
+            ),
+            details={
+                "secret_hits": secret_hits,
+                "android_cleartext_disabled": android_ok,
+                "web_headers_ok": web_headers_ok,
+                "evil_origin_warmup_status": evil_warmup.status_code,
+            },
+        )
+
+    def gate_5_links_and_policy(self) -> GateResult:
+        """Gate 5: Dead-link policy gate (hidden HF 402 sandbox + optional live HTTP checks)."""
+        t0 = time.perf_counter()
+        s2s_models = self.repo_root / "app_mobile_web" / "lib" / "models" / "s2s_models.dart"
+        models_text = s2s_models.read_text(encoding="utf-8")
+        sandbox_gated_off = (
+            "kEnablePublicHfSandbox" in models_text and "defaultValue: false" in models_text
+        )
+        apk_url_present = "https://github.com/ankitsr1/vaanisetu/releases/latest" in models_text
+        urls = self.extract_configured_urls()
+
+        probed: dict[str, int] = {}
+        links_ok = True
+        live_web_report: dict[str, Any] | None = None
+        if self.check_links or self.mode == "live":
+            check_targets = [
+                u
+                for u in urls
+                if "huggingface.co/spaces/" not in u
+                and not u.endswith(("fonts.googleapis.com", "fonts.gstatic.com"))
+                and "/releases/latest" not in u
+            ]
+            # Always probe the repository base cleanly in addition to site + CDN endpoints.
+            if "https://github.com/ankitsr1/vaanisetu" not in check_targets:
+                check_targets.append("https://github.com/ankitsr1/vaanisetu")
+            for url in check_targets:
+                code, _ = self._probe_url(url)
+                probed[url] = code
+                if code == 0 or code >= 400:
+                    links_ok = False
+        if self.mode == "live" and self.live_web_url:
+            live_web_report = verify_http_surface(self.live_web_url)
+
+        passed = sandbox_gated_off and apk_url_present and links_ok
+        return GateResult(
+            gate_id="gate_5",
+            name="Dead-Link Audit & Anti-404 UI CTA Policy",
+            passed=passed,
+            duration_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+            summary=(
+                f"hf_sandbox_hidden={sandbox_gated_off}, apk_cta={apk_url_present}, "
+                f"probed_urls={len(probed)}, links_ok={links_ok}"
+            ),
+            details={
+                "hf_sandbox_gated_off": sandbox_gated_off,
+                "apk_release_cta_present": apk_url_present,
+                "extracted_urls": urls,
+                "probed_statuses": probed,
+                "live_web_verified": live_web_report is not None,
+            },
+        )
+
+    def write_scorecard(self, report: HarnessReport) -> tuple[Path, Path]:
+        """Persist machine-readable JSON & Markdown executive scorecard artifacts."""
+        self.output_dir.mkdir(parents=True, exist_ok=True)
+        json_path = self.output_dir / "harness_scorecard.json"
+        md_path = self.output_dir / "HARNESS_SCORECARD.md"
+
+        json_path.write_text(
+            json.dumps(report.to_dict(), indent=2, ensure_ascii=False) + "\n",
+            encoding="utf-8",
+        )
+        lines = [
+            "# VaaniSetu Evaluation Harness Scorecard",
+            "",
+            f"- **Mode:** `{report.mode}`",
+            f"- **Generated (UTC):** `{report.generated_at}`",
+            f"- **Overall Result:** `{'PASS' if report.overall_passed else 'FAIL'}`",
+            f"- **Total Duration:** `{report.total_duration_ms:.2f} ms`",
+            "",
+            "| Gate | Check | Status | Duration | Summary |",
+            "| :--- | :--- | :--- | :--- | :--- |",
+        ]
+        for g in report.gates:
+            badge = "PASS" if g.passed else "FAIL"
+            lines.append(
+                f"| `{g.gate_id}` | {g.name} | **{badge}** | {g.duration_ms:.1f} ms | {g.summary} |"
+            )
+        md_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        return json_path, md_path
+
+    def run(self) -> HarnessReport:
+        """Execute Gates 1-5 and emit Gate 6 scorecard artifacts."""
+        t0 = time.perf_counter()
+        gates = [
+            self.gate_1_static_and_tests(),
+            self.gate_2_s2s_e2e(),
+            self.gate_3_ip_and_manifest_parity(),
+            self.gate_4_cybersecurity(),
+            self.gate_5_links_and_policy(),
+        ]
+        t_gate6 = time.perf_counter()
+        pre_report = HarnessReport(
+            mode=self.mode,
+            generated_at=datetime.now(UTC).isoformat(),
+            overall_passed=all(g.passed for g in gates),
+            total_duration_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+            gates=gates,
+        )
+        json_path, md_path = self.write_scorecard(pre_report)
+        gate_6 = GateResult(
+            gate_id="gate_6",
+            name="Scorecard & Audit Artifact Emission",
+            passed=json_path.is_file() and md_path.is_file(),
+            duration_ms=round((time.perf_counter() - t_gate6) * 1000.0, 2),
+            summary=f"Wrote {json_path.name} and {md_path.name}",
+            details={"json_path": str(json_path), "md_path": str(md_path)},
+        )
+        final_gates = [*gates, gate_6]
+        final_report = HarnessReport(
+            mode=self.mode,
+            generated_at=pre_report.generated_at,
+            overall_passed=all(g.passed for g in final_gates),
+            total_duration_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+            gates=final_gates,
+        )
+        self.write_scorecard(final_report)
+        return final_report
+
+
+def build_cli_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description="Run VaaniSetu Google-grade 6-gate evaluation & security harness."
+    )
+    parser.add_argument("--mode", choices=["local", "live"], default="local")
+    parser.add_argument("--backend-url", default="")
+    parser.add_argument("--live-web-url", default="https://vaanisetu.pages.dev")
+    parser.add_argument("--check-links", action="store_true")
+    parser.add_argument("--skip-tests", action="store_true")
+    parser.add_argument("--output-dir", default="")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_cli_parser().parse_args(argv)
+    out_dir = Path(args.output_dir) if args.output_dir else None
+    harness = VaaniSetuEvalHarness(
+        mode=args.mode,
+        backend_url=args.backend_url,
+        live_web_url=args.live_web_url,
+        check_links=args.check_links,
+        skip_tests=args.skip_tests,
+        output_dir=out_dir,
+    )
+    report = harness.run()
+    print(json.dumps(report.to_dict(), indent=2, ensure_ascii=False))
+    return 0 if report.overall_passed else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

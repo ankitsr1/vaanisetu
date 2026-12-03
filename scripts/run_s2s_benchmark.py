@@ -756,6 +756,13 @@ class IsolatedMTStage:
         except Exception:
             proc.kill()
             proc.wait(timeout=5)
+        finally:
+            for stream in (proc.stdin, proc.stdout, proc.stderr):
+                if stream is not None:
+                    try:
+                        stream.close()
+                    except OSError:
+                        pass
 
 
 class IndicSpeakTTSStage:

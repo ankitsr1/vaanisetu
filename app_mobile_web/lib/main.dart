@@ -157,6 +157,7 @@ class _VaaniSetuAppState extends State<VaaniSetuApp> {
           setState(() {});
         },
         onOpenHometownPicker: () => setState(() => _tabIndex = 0),
+        onOpenPacksTab: () => setState(() => _tabIndex = 2),
         settingsStore: _settingsStore,
         edgeEngine: widget.edgeEngine ?? Tier2SherpaMithiEngine(),
         wsClient: widget.wsClient,
@@ -166,6 +167,7 @@ class _VaaniSetuAppState extends State<VaaniSetuApp> {
         packManager: _packManager,
         backendBaseUrl: settings.backendWsUrl,
         onPacksChanged: () => setState(() {}),
+        edgeEngine: widget.edgeEngine,
       ),
     ];
 

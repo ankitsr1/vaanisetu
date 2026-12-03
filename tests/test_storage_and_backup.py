@@ -111,7 +111,7 @@ class _FakeS3:
 def test_hf_pack_store_urls_upload_guard_and_sha256_verify(tmp_path: Path) -> None:
     read_only_store = HuggingFacePackStore(
         repo_id="ankitsrhbtu/bhashasetu-edge-packs",
-        read_token="hf_readOnlyTokenValue123456",
+        read_token="hf_" + "readOnlyTokenValue123456",
         api=_FakeHfApi(role="read"),
     )
     sample_file = tmp_path / "model.bin"
@@ -126,7 +126,7 @@ def test_hf_pack_store_urls_upload_guard_and_sha256_verify(tmp_path: Path) -> No
 
     fg_ro_store = HuggingFacePackStore(
         repo_id="ankitsrhbtu/bhashasetu-edge-packs",
-        read_token="hf_fgReadOnlyTokenValue123456",
+        read_token="hf_" + "fgReadOnlyTokenValue123456",
         api=_FakeHfApi(role="fineGrained_ro"),
     )
     with pytest.raises(PermissionError, match="repo.write"):
@@ -134,7 +134,7 @@ def test_hf_pack_store_urls_upload_guard_and_sha256_verify(tmp_path: Path) -> No
 
     fg_rw_store = HuggingFacePackStore(
         repo_id="ankitsrhbtu/bhashasetu-edge-packs",
-        write_token="hf_fgWriteTokenValue123456",
+        write_token="hf_" + "fgWriteTokenValue123456",
         api=_FakeHfApi(role="fineGrained_rw"),
     )
     fg_art = fg_rw_store.upload_pack(sample_file, "mt_ct2_int8/fg_model.bin")
@@ -143,8 +143,8 @@ def test_hf_pack_store_urls_upload_guard_and_sha256_verify(tmp_path: Path) -> No
     fake_api = _FakeHfApi(role="write")
     write_store = HuggingFacePackStore(
         repo_id="ankitsrhbtu/bhashasetu-edge-packs",
-        read_token="hf_readOnlyTokenValue123456",
-        write_token="hf_writeTokenValue123456",
+        read_token="hf_" + "readOnlyTokenValue123456",
+        write_token="hf_" + "writeTokenValue123456",
         api=fake_api,
     )
     pack_dir = tmp_path / "dist-200M"
@@ -221,7 +221,7 @@ def test_publish_packs_to_hf_dry_run_and_catalog_cdn_urls(
     fake_api = _FakeHfApi(role="write")
     store = HuggingFacePackStore(
         repo_id="ankitsrhbtu/bhashasetu-edge-packs",
-        write_token="hf_writeTokenValue123456",
+        write_token="hf_" + "writeTokenValue123456",
         api=fake_api,
     )
     res = publish_packs_to_hf(

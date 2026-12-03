@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -76,6 +77,7 @@ class TranslatorScreen extends StatefulWidget {
     required this.offlinePrivacyOnly,
     required this.onOfflinePrivacyChanged,
     required this.onOpenHometownPicker,
+    this.onOpenPacksTab,
     this.settingsStore,
     this.edgeEngine,
     this.wsClient,
@@ -94,6 +96,7 @@ class TranslatorScreen extends StatefulWidget {
   final bool offlinePrivacyOnly;
   final ValueChanged<bool> onOfflinePrivacyChanged;
   final VoidCallback onOpenHometownPicker;
+  final VoidCallback? onOpenPacksTab;
   final AppSettingsStore? settingsStore;
   final EdgeS2SEngine? edgeEngine;
   final S2SWebSocketClient? wsClient;
@@ -123,6 +126,8 @@ class _TranslatorScreenState extends State<TranslatorScreen>
   String? _pendingAsrLang;
   double _pendingConfidence = 0.94;
   final BytesBuilder _pendingTtsPcm = BytesBuilder(copy: false);
+  final BytesBuilder _offlineCapturedPcm = BytesBuilder(copy: false);
+  static const int _maxOfflineMicBytes = 16000 * 2 * 45; // 45 s PCM16 RAM cap
 
   bool _isFaceToFaceMode = false;
   bool _isHoldingMic = false;
@@ -436,6 +441,7 @@ class _TranslatorScreenState extends State<TranslatorScreen>
     _player.stopAndFlush();
     final activeClient = _ensureLiveWsClient();
     activeClient?.sendBargeIn();
+    _offlineCapturedPcm.clear();
 
     setState(() {
       _isHoldingMic = true;
@@ -448,6 +454,10 @@ class _TranslatorScreenState extends State<TranslatorScreen>
       await _audioBridge.startCapture(
         onPcm16kFrame: (frame) {
           activeClient?.sendPcm16Frame(frame);
+          if (activeClient == null &&
+              _offlineCapturedPcm.length + frame.length <= _maxOfflineMicBytes) {
+            _offlineCapturedPcm.add(frame);
+          }
           final highNoise = _noiseMonitor.pushFrame(frame, isUserSpeaking: true);
           if (highNoise != _highAmbientNoise && mounted) {
             setState(() => _highAmbientNoise = highNoise);
@@ -489,35 +499,65 @@ class _TranslatorScreenState extends State<TranslatorScreen>
     }
 
     if (widget.routingDecision.edgeReady && widget.edgeEngine != null) {
-      await widget.edgeEngine!.initialize(
-        packRootPath: 'local_verified_packs',
-        targetLang: widget.targetMatch.language.code,
-      );
-      final turn = await widget.edgeEngine!.translateSpeechTurn(
-        pcm16Samples: Int16List(512),
-        sampleRate: 16000,
-        targetLang: widget.targetMatch.language.code,
-      );
-      if (!mounted) return;
-      setState(() {
-        _detectedInputLang = _friendlyLangName(turn.sourceLang);
-        _detectedConfidence = turn.lidConfidence;
-        _turns.insert(
-          0,
-          TurnTranscript(
-            turnId: DateTime.now().microsecondsSinceEpoch.toString(),
-            sourceLang: _friendlyLangName(turn.sourceLang),
-            sourceText: turn.sourceText,
-            targetLang: widget.targetMatch.language.name,
-            targetText: turn.targetText,
-            lidConfidence: turn.lidConfidence,
-            ttfaMs: turn.ttfaMs,
-            viaEdge: true,
-            audioPcm24k: buildWarmChimePcm16(),
-            toneLabel: (widget.settingsStore?.value.tone ?? SpeechTone.natural).label,
-          ),
+      try {
+        final rawBytes = _offlineCapturedPcm.takeBytes();
+        final evenLen = rawBytes.length - (rawBytes.length % 2);
+        final samples = evenLen >= 2
+            ? ByteData.sublistView(rawBytes, 0, evenLen)
+                .buffer
+                .asInt16List(0, evenLen ~/ 2)
+            : Int16List(512);
+        await widget.edgeEngine!.initialize(
+          packRootPath: 'local_verified_packs',
+          targetLang: widget.targetMatch.language.code,
         );
-      });
+        final turn = await widget.edgeEngine!.translateSpeechTurn(
+          pcm16Samples: samples,
+          sampleRate: 16000,
+          targetLang: widget.targetMatch.language.code,
+        );
+        final ttsBuilder = BytesBuilder(copy: false);
+        await for (final chunk in widget.edgeEngine!.synthesizeSpeechStream(
+          text: turn.targetText,
+          targetLang: widget.targetMatch.language.code,
+        )) {
+          final bytes = Uint8List.sublistView(chunk);
+          ttsBuilder.add(bytes);
+          _player.enqueuePcm16(bytes);
+        }
+        final synthBytes = ttsBuilder.takeBytes();
+        final audioPcm = synthBytes.isNotEmpty ? synthBytes : buildWarmChimePcm16();
+        if (synthBytes.isEmpty) {
+          _player.enqueuePcm16(audioPcm);
+        }
+        if (!mounted) return;
+        setState(() {
+          _detectedInputLang = _friendlyLangName(turn.sourceLang);
+          _detectedConfidence = turn.lidConfidence;
+          if (synthBytes.isEmpty) {
+            _inlineNotice =
+                'Translated offline (chime played · install Offline Voice pack for speech playback).';
+          }
+          _turns.insert(
+            0,
+            TurnTranscript(
+              turnId: DateTime.now().microsecondsSinceEpoch.toString(),
+              sourceLang: _friendlyLangName(turn.sourceLang),
+              sourceText: turn.sourceText,
+              targetLang: widget.targetMatch.language.name,
+              targetText: turn.targetText,
+              lidConfidence: turn.lidConfidence,
+              ttfaMs: turn.ttfaMs,
+              viaEdge: true,
+              audioPcm24k: audioPcm,
+              toneLabel: (widget.settingsStore?.value.tone ?? SpeechTone.natural).label,
+            ),
+          );
+        });
+      } catch (err) {
+        if (!mounted) return;
+        setState(() => _inlineNotice = err.toString().replaceFirst('Bad state: ', ''));
+      }
       return;
     }
 
@@ -566,6 +606,29 @@ class _TranslatorScreenState extends State<TranslatorScreen>
             opened
                 ? 'Opening 24/7 Free GPU Sandbox ($kHfZeroGpuSpaceUrl)'
                 : 'Copied 24/7 Free GPU Sandbox URL: $kHfZeroGpuSpaceUrl',
+          ),
+        ),
+      );
+  }
+
+  Future<void> _openAndroidApkOrPacks() async {
+    if (!kIsWeb && widget.onOpenPacksTab != null) {
+      widget.onOpenPacksTab!.call();
+      return;
+    }
+    final opened = await openExternalUrl(kAndroidApkReleaseUrl);
+    if (!opened) {
+      await Clipboard.setData(const ClipboardData(text: kAndroidApkReleaseUrl));
+    }
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(
+            opened
+                ? 'Opening Android Offline APK Releases ($kAndroidApkReleaseUrl)'
+                : 'Copied Offline APK release link: $kAndroidApkReleaseUrl',
           ),
         ),
       );
@@ -794,29 +857,29 @@ class _TranslatorScreenState extends State<TranslatorScreen>
   Widget _buildQuickStartEmptyState(ColorScheme scheme) {
     return ListView(
       key: const ValueKey<String>('quick_start_listview'),
-      padding: const EdgeInsets.fromLTRB(16, 10, 16, 20),
+      padding: const EdgeInsets.fromLTRB(16, 6, 16, 14),
       children: <Widget>[
         Card(
           child: Padding(
-            padding: const EdgeInsets.all(18),
+            padding: const EdgeInsets.all(14),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: <Widget>[
                 Row(
                   children: <Widget>[
                     Container(
-                      padding: const EdgeInsets.all(6),
+                      padding: const EdgeInsets.all(5),
                       decoration: BoxDecoration(
                         color: scheme.primary.withValues(alpha: 0.06),
-                        borderRadius: BorderRadius.circular(18),
+                        borderRadius: BorderRadius.circular(14),
                         border: Border.all(color: scheme.outline),
                       ),
                       child: const VaaniSetuBrandLogo.mark(
-                        size: 64,
-                        borderRadius: 12,
+                        size: 50,
+                        borderRadius: 10,
                       ),
                     ),
-                    const SizedBox(width: 14),
+                    const SizedBox(width: 12),
                     Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
@@ -832,13 +895,13 @@ class _TranslatorScreenState extends State<TranslatorScreen>
                           const SizedBox(height: 2),
                           const Text(
                             kAppTagline,
-                            style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
+                            style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w700),
                           ),
-                          const SizedBox(height: 3),
+                          const SizedBox(height: 2),
                           Text(
                             'Tap any sample card below to hear real VaaniSetu voices, or press Speak to talk live (${widget.targetMatch.language.nativeName}).',
                             style: TextStyle(
-                              fontSize: 13,
+                              fontSize: 12.5,
                               color: scheme.onSurface.withValues(alpha: 0.75),
                             ),
                           ),
@@ -847,12 +910,12 @@ class _TranslatorScreenState extends State<TranslatorScreen>
                     ),
                   ],
                 ),
-                const SizedBox(height: 16),
+                const SizedBox(height: 10),
                 const Text(
                   'Quick Start · Preview Translation Demo',
                   style: TextStyle(fontWeight: FontWeight.w700, fontSize: 13.5),
                 ),
-                const SizedBox(height: 10),
+                const SizedBox(height: 8),
                 LayoutBuilder(
                   builder: (context, constraints) {
                     final cols = constraints.maxWidth >= 600 ? 3 : 1;
@@ -898,17 +961,36 @@ class _TranslatorScreenState extends State<TranslatorScreen>
                   crossAxisAlignment: WrapCrossAlignment.center,
                   children: <Widget>[
                     FilledButton.tonalIcon(
-                      key: const Key('empty_state_phraseboard_button'),
-                      onPressed: _openPhraseboard,
-                      icon: const Icon(Icons.bolt_rounded, size: 17),
-                      label: const Text('Offline Emergency & OPD Phrases'),
+                      key: const Key('hero_face_to_face_button'),
+                      onPressed: () =>
+                          setState(() => _isFaceToFaceMode = !_isFaceToFaceMode),
+                      icon: const Icon(Icons.screen_rotation_rounded, size: 17),
+                      label: Text(
+                        _isFaceToFaceMode
+                            ? 'Exit Split View'
+                            : 'Face-to-Face Counter Mode',
+                      ),
                     ),
                     OutlinedButton.icon(
-                      key: const Key('demo_gpu_sandbox_link'),
-                      onPressed: _openGpuSandbox,
-                      icon: const Icon(Icons.open_in_new_rounded, size: 16),
-                      label: const Text('Open 24/7 Free GPU Sandbox'),
+                      key: const Key('hero_android_apk_button'),
+                      onPressed: _openAndroidApkOrPacks,
+                      icon: const Icon(
+                        kIsWeb ? Icons.android_rounded : Icons.download_for_offline_rounded,
+                        size: 17,
+                      ),
+                      label: const Text(
+                        kIsWeb
+                            ? 'Get Offline Android App (APK)'
+                            : 'Manage Offline Packs',
+                      ),
                     ),
+                    if (kEnablePublicHfSandbox)
+                      OutlinedButton.icon(
+                        key: const Key('demo_gpu_sandbox_link'),
+                        onPressed: _openGpuSandbox,
+                        icon: const Icon(Icons.open_in_new_rounded, size: 16),
+                        label: const Text('Open 24/7 Free GPU Sandbox'),
+                      ),
                   ],
                 ),
               ],
@@ -1098,6 +1180,7 @@ class _TranslatorScreenState extends State<TranslatorScreen>
     final statusBadgeText = _tierBadgeText();
     final statusBadgeColor = _tierBadgeColor(scheme);
     final isCompactPhone = MediaQuery.sizeOf(context).width < 520;
+    final hasDesktopRail = MediaQuery.sizeOf(context).width >= 768;
     final isDarkTheme = Theme.of(context).brightness == Brightness.dark;
     final statusIcon = (_warmState == BackendWarmState.ready || widget.wsClient != null)
         ? Icons.circle
@@ -1196,7 +1279,7 @@ class _TranslatorScreenState extends State<TranslatorScreen>
                   ),
                 ),
               ),
-              if (widget.settingsStore != null && !isCompactPhone)
+              if (widget.settingsStore != null && !hasDesktopRail)
                 IconButton(
                   key: const Key('appbar_theme_toggle'),
                   tooltip: isDarkTheme ? 'Switch to Light Mode' : 'Switch to Dark Mode',
@@ -1338,6 +1421,72 @@ class _TranslatorScreenState extends State<TranslatorScreen>
                                 ),
                               ),
                             );
+                            final dpdpTrustPill = Tooltip(
+                              message: '0 B Audio Stored · India DPDP Act 2023 Compliant',
+                              child: InkWell(
+                                key: const Key('dpdp_trust_pill'),
+                                borderRadius: BorderRadius.circular(20),
+                                onTap: () => showVaaniLegalDialog(context),
+                                child: Container(
+                                  padding:
+                                      const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                                  decoration: BoxDecoration(
+                                    color: scheme.tertiary.withValues(alpha: 0.1),
+                                    borderRadius: BorderRadius.circular(20),
+                                  ),
+                                  child: Text(
+                                    '0 B · DPDP Safe',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 10,
+                                      fontWeight: FontWeight.w700,
+                                      color: scheme.tertiary,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            );
+                            final isBackendLinked = settings.hasConfiguredBackend ||
+                                _warmState == BackendWarmState.ready ||
+                                widget.wsClient != null;
+                            final metricsChip = isBackendLinked && widget.settingsStore != null
+                                ? InkWell(
+                                    key: const Key('telemetry_hud_chip'),
+                                    borderRadius: BorderRadius.circular(20),
+                                    onTap: () {
+                                      unawaited(
+                                        widget.settingsStore!.update(
+                                          settings.copyWith(
+                                            showTelemetryHud: !settings.showTelemetryHud,
+                                          ),
+                                        ),
+                                      );
+                                    },
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(
+                                          horizontal: 8, vertical: 4),
+                                      decoration: BoxDecoration(
+                                        color: settings.showTelemetryHud
+                                            ? scheme.primary.withValues(alpha: 0.14)
+                                            : scheme.surfaceContainer,
+                                        borderRadius: BorderRadius.circular(20),
+                                      ),
+                                      child: Text(
+                                        settings.showTelemetryHud ? 'Hide Metrics' : 'Live Metrics',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          fontSize: 10.5,
+                                          fontWeight: FontWeight.w700,
+                                          color: settings.showTelemetryHud
+                                              ? scheme.primary
+                                              : scheme.onSurface,
+                                        ),
+                                      ),
+                                    ),
+                                  )
+                                : null;
                             final privacyControl = Row(
                               mainAxisSize: MainAxisSize.min,
                               children: <Widget>[
@@ -1356,6 +1505,13 @@ class _TranslatorScreenState extends State<TranslatorScreen>
                               ],
                             );
 
+                            final secondaryChips = <Widget>[
+                              domainChip,
+                              phrasesChip,
+                              dpdpTrustPill,
+                              if (metricsChip != null) metricsChip,
+                            ];
+
                             if (constraints.maxWidth < 560) {
                               return Column(
                                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1373,7 +1529,7 @@ class _TranslatorScreenState extends State<TranslatorScreen>
                                     spacing: 6,
                                     runSpacing: 4,
                                     crossAxisAlignment: WrapCrossAlignment.center,
-                                    children: <Widget>[domainChip, phrasesChip],
+                                    children: secondaryChips,
                                   ),
                                 ],
                               );
@@ -1388,8 +1544,7 @@ class _TranslatorScreenState extends State<TranslatorScreen>
                                     crossAxisAlignment: WrapCrossAlignment.center,
                                     children: <Widget>[
                                       statusPill,
-                                      domainChip,
-                                      phrasesChip,
+                                      ...secondaryChips,
                                     ],
                                   ),
                                 ),
@@ -1717,14 +1872,14 @@ class _DemoCard extends StatelessWidget {
             const SizedBox(height: 6),
             Text(
               phrase.srcText,
-              maxLines: 2,
+              maxLines: 3,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(fontSize: 12.5, color: scheme.onSurface.withValues(alpha: 0.78)),
             ),
             const SizedBox(height: 4),
             Text(
               phrase.tgtText,
-              maxLines: 2,
+              maxLines: 4,
               overflow: TextOverflow.ellipsis,
               style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700),
             ),

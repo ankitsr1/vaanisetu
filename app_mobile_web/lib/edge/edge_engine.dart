@@ -3,6 +3,33 @@ import 'dart:typed_data';
 import '../models/s2s_models.dart';
 import 'edge_engine_web.dart' if (dart.library.io) 'edge_engine_native.dart' as platform_bridge;
 
+class OfflineSelfTestReport {
+  const OfflineSelfTestReport({
+    required this.ffiAvailable,
+    required this.resolvedPackRoot,
+    required this.verifiedPackIds,
+    required this.hasAsrModel,
+    required this.hasVadModel,
+    required this.hasMtSupport,
+    required this.hasVoiceTts,
+    required this.phrasebookSampleOk,
+    required this.summary,
+  });
+
+  final bool ffiAvailable;
+  final String resolvedPackRoot;
+  final List<String> verifiedPackIds;
+  final bool hasAsrModel;
+  final bool hasVadModel;
+  final bool hasMtSupport;
+  final bool hasVoiceTts;
+  final bool phrasebookSampleOk;
+  final String summary;
+
+  bool get airplaneModeReady =>
+      ffiAvailable && hasAsrModel && hasMtSupport && hasVoiceTts;
+}
+
 /// Unified offline mobile inference contract across Tier 2 and Tier 1 engines.
 abstract class EdgeS2SEngine {
   String get engineName;
@@ -22,6 +49,23 @@ abstract class EdgeS2SEngine {
     required String text,
     required String targetLang,
   });
+
+  Future<OfflineSelfTestReport> runSelfTest({
+    required List<String> installedPackIds,
+    String? packRootPath,
+  }) async {
+    return OfflineSelfTestReport(
+      ffiAvailable: false,
+      resolvedPackRoot: packRootPath ?? 'local_verified_packs',
+      verifiedPackIds: installedPackIds,
+      hasAsrModel: false,
+      hasVadModel: false,
+      hasMtSupport: true,
+      hasVoiceTts: false,
+      phrasebookSampleOk: true,
+      summary: 'Engine hook ready (${installedPackIds.length} verified packs recorded).',
+    );
+  }
 
   Future<void> dispose();
 }
@@ -79,6 +123,21 @@ class Tier2SherpaMithiEngine implements EdgeS2SEngine {
     if (_activeLang.isEmpty || text.isEmpty) {
       return;
     }
+    final bridge = _bridge;
+    if (bridge == null) return;
+    yield* bridge.synthesizeSpeechStream(text: text, targetLang: targetLang);
+  }
+
+  @override
+  Future<OfflineSelfTestReport> runSelfTest({
+    required List<String> installedPackIds,
+    String? packRootPath,
+  }) {
+    final bridge = _bridge ??= platform_bridge.createPlatformSherpaBridge();
+    return bridge.runSelfTest(
+      installedPackIds: installedPackIds,
+      packRootPath: packRootPath ?? _packRoot,
+    );
   }
 
   @override
@@ -118,6 +177,24 @@ class Tier1FlagshipEngine implements EdgeS2SEngine {
     required String text,
     required String targetLang,
   }) async* {}
+
+  @override
+  Future<OfflineSelfTestReport> runSelfTest({
+    required List<String> installedPackIds,
+    String? packRootPath,
+  }) async {
+    return OfflineSelfTestReport(
+      ffiAvailable: false,
+      resolvedPackRoot: packRootPath ?? 'local_verified_packs',
+      verifiedPackIds: installedPackIds,
+      hasAsrModel: false,
+      hasVadModel: false,
+      hasMtSupport: true,
+      hasVoiceTts: false,
+      phrasebookSampleOk: true,
+      summary: 'Tier 1 GGUF/ONNX hook configured (${installedPackIds.length} verified packs).',
+    );
+  }
 
   @override
   Future<void> dispose() async {
@@ -164,6 +241,24 @@ class MockEdgeS2SEngine implements EdgeS2SEngine {
   }) async* {
     // Emit one 480-sample silent 24 kHz frame (~20 ms) for offline test verification.
     yield Int16List(480);
+  }
+
+  @override
+  Future<OfflineSelfTestReport> runSelfTest({
+    required List<String> installedPackIds,
+    String? packRootPath,
+  }) async {
+    return OfflineSelfTestReport(
+      ffiAvailable: true,
+      resolvedPackRoot: packRootPath ?? 'mock_verified_packs',
+      verifiedPackIds: installedPackIds,
+      hasAsrModel: true,
+      hasVadModel: true,
+      hasMtSupport: true,
+      hasVoiceTts: true,
+      phrasebookSampleOk: true,
+      summary: 'Airplane-Mode Ready ✓ (${installedPackIds.length} verified packs)',
+    );
   }
 
   @override

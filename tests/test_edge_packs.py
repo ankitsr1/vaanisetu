@@ -243,40 +243,40 @@ def test_mt_worker_preserves_loaded_model_when_new_direction_fails(tmp_path) -> 
     script_file = tmp_path / "run_hotfix_check.py"
     script_file.write_text(worker_py, encoding="utf-8")
 
-    proc = subprocess.Popen(
+    with subprocess.Popen(
         [sys.executable, str(script_file)],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
-    )
-    assert proc.stdin is not None and proc.stdout is not None
-    # 1. Fail on gated direction
-    bad_req = {
-        "op": "translate",
-        "text": "hi",
-        "src_flores": "eng_Latn",
-        "tgt_flores": "hin_Deva",
-    }
-    proc.stdin.write(json.dumps(bad_req) + "\n")
-    proc.stdin.flush()
-    err_resp = json.loads(proc.stdout.readline())
-    assert err_resp["ok"] is False
-    assert err_resp["preserved_active_model"] == "ai4bharat/indictrans2-indic-indic-1B"
+    ) as proc:
+        assert proc.stdin is not None and proc.stdout is not None
+        # 1. Fail on gated direction
+        bad_req = {
+            "op": "translate",
+            "text": "hi",
+            "src_flores": "eng_Latn",
+            "tgt_flores": "hin_Deva",
+        }
+        proc.stdin.write(json.dumps(bad_req) + "\n")
+        proc.stdin.flush()
+        err_resp = json.loads(proc.stdout.readline())
+        assert err_resp["ok"] is False
+        assert err_resp["preserved_active_model"] == "ai4bharat/indictrans2-indic-indic-1B"
 
-    # 2. Subsequent Indic<->Indic request succeeds in the SAME worker without reload
-    ok_req = {
-        "op": "translate",
-        "text": "test",
-        "src_flores": "tel_Telu",
-        "tgt_flores": "mar_Deva",
-    }
-    proc.stdin.write(json.dumps(ok_req) + "\n")
-    proc.stdin.flush()
-    ok_resp = json.loads(proc.stdout.readline())
-    assert ok_resp["ok"] is True
-    assert ok_resp["translated_text"] == "tel_Telu->mar_Deva:test"
+        # 2. Subsequent Indic<->Indic request succeeds in the SAME worker without reload
+        ok_req = {
+            "op": "translate",
+            "text": "test",
+            "src_flores": "tel_Telu",
+            "tgt_flores": "mar_Deva",
+        }
+        proc.stdin.write(json.dumps(ok_req) + "\n")
+        proc.stdin.flush()
+        ok_resp = json.loads(proc.stdout.readline())
+        assert ok_resp["ok"] is True
+        assert ok_resp["translated_text"] == "tel_Telu->mar_Deva:test"
 
-    proc.stdin.write(json.dumps({"op": "unload"}) + "\n")
-    proc.stdin.flush()
-    assert proc.wait(timeout=5) == 0
+        proc.stdin.write(json.dumps({"op": "unload"}) + "\n")
+        proc.stdin.flush()
+        assert proc.wait(timeout=5) == 0

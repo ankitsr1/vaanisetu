@@ -9,6 +9,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:vaanisetu/audio/audio_pipeline.dart';
 import 'package:vaanisetu/audio/web_audio_bridge.dart';
 import 'package:vaanisetu/core/hometown_resolver.dart';
@@ -1017,7 +1018,8 @@ void main() {
     expect((mark.image as AssetImage).assetName, VaaniSetuBrandLogo.darkMarkAsset);
   });
 
-  testWidgets('31. One-tap Theme Switcher toggles Light and Dark mode cleanly', (tester) async {
+  testWidgets('31. Single Theme Switcher per viewport toggles Light and Dark mode cleanly',
+      (tester) async {
     tester.view.physicalSize = const Size(1280, 840);
     tester.view.devicePixelRatio = 1.0;
     addTearDown(tester.view.reset);
@@ -1032,10 +1034,18 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(settingsStore.value.themeMode, isNot(ThemeMode.dark));
+    expect(find.byKey(const Key('rail_theme_toggle')), findsOneWidget);
+    expect(find.byKey(const Key('appbar_theme_toggle')), findsNothing);
 
     await tester.tap(find.byKey(const Key('rail_theme_toggle')));
     await tester.pumpAndSettle();
     expect(settingsStore.value.themeMode, ThemeMode.dark);
+
+    // Switch viewport to 390x844 mobile: only AppBar theme toggle renders.
+    tester.view.physicalSize = const Size(390, 844);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('rail_theme_toggle')), findsNothing);
+    expect(find.byKey(const Key('appbar_theme_toggle')), findsOneWidget);
 
     await tester.tap(find.byKey(const Key('appbar_theme_toggle')));
     await tester.pumpAndSettle();
@@ -1339,7 +1349,9 @@ void main() {
     await tester.tap(find.byKey(const Key('telemetry_hud_switch')));
     await tester.pumpAndSettle();
 
-    expect(find.byKey(const Key('open_gpu_sandbox_button')), findsOneWidget);
+    expect(find.byKey(const Key('open_gpu_sandbox_button')), findsNothing);
+    expect(find.byKey(const Key('settings_android_apk_button')), findsOneWidget);
+    expect(find.byKey(const Key('advanced_server_tile')), findsOneWidget);
     await tester.tap(find.byTooltip('Close Settings'));
     await tester.pumpAndSettle();
 
@@ -1353,7 +1365,7 @@ void main() {
     await tester.runAsync(wsClient.dispose);
   });
 
-  testWidgets('39. Demo GPU Sandbox link & Settings Travel/Banking domains persist cleanly',
+  testWidgets('39. Hero CTAs gate dead HF sandbox & Settings Travel/Banking domains persist cleanly',
       (tester) async {
     final store = AppSettingsStore(useSharedPreferences: false);
     const router = HardwareRouter();
@@ -1379,7 +1391,11 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.byKey(const Key('demo_gpu_sandbox_link')), findsOneWidget);
+    expect(find.byKey(const Key('demo_gpu_sandbox_link')), findsNothing);
+    expect(find.byKey(const Key('empty_state_phraseboard_button')), findsNothing);
+    expect(find.byKey(const Key('hero_face_to_face_button')), findsOneWidget);
+    expect(find.byKey(const Key('hero_android_apk_button')), findsOneWidget);
+    expect(find.byKey(const Key('dpdp_trust_pill')), findsOneWidget);
     expect(find.textContaining('Noise Shield:'), findsOneWidget);
 
     // Cycle domain through Travel & Banking chips directly from Translator status strip
@@ -1533,5 +1549,157 @@ void main() {
         tmpDir.deleteSync(recursive: true);
       }
     }
+  });
+
+  test('42. AppSettingsStore persists ?backend= override and resets cleanly to default', () async {
+    SharedPreferences.setMockInitialValues(<String, Object>{});
+    final store = AppSettingsStore(useSharedPreferences: true);
+    await store.load(
+      overrideBaseUri: Uri.parse('https://vaanisetu.pages.dev/?backend=https://demo.trycloudflare.com'),
+    );
+    expect(store.value.backendWsUrl, 'https://demo.trycloudflare.com');
+    expect(store.value.domain, SpeechDomain.general);
+
+    final secondBoot = AppSettingsStore(useSharedPreferences: true);
+    await secondBoot.load(overrideBaseUri: Uri.parse('https://vaanisetu.pages.dev/'));
+    expect(secondBoot.value.backendWsUrl, 'https://demo.trycloudflare.com');
+
+    await secondBoot.resetBackendToDefault();
+    expect(secondBoot.value.backendWsUrl, kDefaultBackendWsUrl);
+  });
+
+  testWidgets('43. Live Metrics chip toggles Telemetry HUD in one tap with zero 360x800 overflow',
+      (tester) async {
+    final errors = <FlutterErrorDetails>[];
+    final prevHandler = FlutterError.onError;
+    FlutterError.onError = (details) => errors.add(details);
+
+    try {
+      final store = AppSettingsStore(
+        initialSettings: const AppSettings(backendWsUrl: 'https://demo.trycloudflare.com'),
+        useSharedPreferences: false,
+      );
+      const router = HardwareRouter();
+      final target = resolver.resolve('Kanpur');
+      tester.view.physicalSize = const Size(360, 800);
+      tester.view.devicePixelRatio = 1.0;
+
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.lightTheme(),
+          home: TranslatorScreen(
+            targetMatch: target,
+            routingDecision: router.selectTier(const DeviceTelemetry(
+              totalRamGb: 6.0,
+              freeRamGb: 2.6,
+              freeStorageGb: 8.0,
+              targetLang: 'hi',
+            )),
+            offlinePrivacyOnly: false,
+            onOfflinePrivacyChanged: (_) {},
+            onOpenHometownPicker: () {},
+            settingsStore: store,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.byKey(const Key('dpdp_trust_pill')), findsOneWidget);
+      expect(find.byKey(const Key('telemetry_hud_chip')), findsOneWidget);
+      expect(find.byKey(const Key('investor_telemetry_hud')), findsNothing);
+
+      await tester.tap(find.byKey(const Key('telemetry_hud_chip')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('investor_telemetry_hud')), findsOneWidget);
+      expect(errors.where((e) => e.toString().contains('overflowed')), isEmpty);
+    } finally {
+      FlutterError.onError = prevHandler;
+      tester.view.resetPhysicalSize();
+      tester.view.resetDevicePixelRatio();
+    }
+  });
+
+  testWidgets('44. Reset to Demo button in Settings clears server override cleanly', (tester) async {
+    final store = AppSettingsStore(
+      initialSettings: const AppSettings(backendWsUrl: 'https://demo.trycloudflare.com'),
+      useSharedPreferences: false,
+    );
+    const router = HardwareRouter();
+    final target = resolver.resolve('Pune');
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.lightTheme(),
+        home: TranslatorScreen(
+          targetMatch: target,
+          routingDecision: router.selectTier(const DeviceTelemetry(
+            totalRamGb: 6.0,
+            freeRamGb: 2.6,
+            freeStorageGb: 8.0,
+            targetLang: 'mr',
+          )),
+          offlinePrivacyOnly: false,
+          onOfflinePrivacyChanged: (_) {},
+          onOpenHometownPicker: () {},
+          settingsStore: store,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('open_settings_button')));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.byKey(const Key('advanced_server_tile')));
+    await tester.tap(find.byKey(const Key('advanced_server_tile')));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.byKey(const Key('reset_server_button')));
+    await tester.tap(find.byKey(const Key('reset_server_button')));
+    await tester.pumpAndSettle();
+
+    expect(store.value.backendWsUrl, kDefaultBackendWsUrl);
+  });
+
+  testWidgets('45. PackManagerScreen Offline Self-Test verifies Airplane-Mode readiness cleanly',
+      (tester) async {
+    final manager = PackManagerService(storageIo: InMemoryPackStorageIo());
+    final mockEdge = MockEdgeS2SEngine();
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.lightTheme(),
+        home: PackManagerScreen(
+          packs: bundledPacks,
+          packManager: manager,
+          edgeEngine: mockEdge,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('offline_selftest_card')), findsOneWidget);
+    await tester.ensureVisible(find.byKey(const Key('run_offline_selftest_button')));
+    await tester.tap(find.byKey(const Key('run_offline_selftest_button')));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('offline_selftest_result')), findsOneWidget);
+    expect(find.textContaining('Airplane-Mode Ready'), findsOneWidget);
+  });
+
+  test('46. Offline phrasebook translation & MockEdgeS2SEngine speech stream yield 24 kHz audio',
+      () async {
+    final engine = MockEdgeS2SEngine();
+    await engine.initialize(packRootPath: 'local_verified_packs', targetLang: 'ta');
+    final turn = await engine.translateSpeechTurn(
+      pcm16Samples: Int16List(512),
+      sampleRate: 16000,
+      targetLang: 'ta',
+    );
+    expect(turn.viaEdge, isTrue);
+    final chunks = await engine.synthesizeSpeechStream(
+      text: turn.targetText,
+      targetLang: 'ta',
+    ).toList();
+    expect(chunks.length, greaterThanOrEqualTo(1));
+    expect(chunks.first.length, 480);
   });
 }

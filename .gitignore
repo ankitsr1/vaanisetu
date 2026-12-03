@@ -38,6 +38,7 @@ benchmarks/*.wav
 !benchmarks/phase3_mt_export.json
 !benchmarks/phase3_tts_bench.json
 !benchmarks/phase2_ws_report.csv
+!benchmarks/harness_scorecard.json
 data/feedback/
 .wrangler/
 *.tar
