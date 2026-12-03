@@ -17,11 +17,13 @@ import 'package:vaanisetu/edge/edge_engine.dart';
 import 'package:vaanisetu/edge/hardware_router.dart';
 import 'package:vaanisetu/main.dart';
 import 'package:vaanisetu/models/s2s_models.dart';
+import 'package:vaanisetu/network/document_ai_client.dart';
 import 'package:vaanisetu/network/s2s_ws_client.dart';
 import 'package:vaanisetu/storage/app_settings.dart';
 import 'package:vaanisetu/storage/pack_manager.dart';
 import 'package:vaanisetu/storage/pack_storage_io_native.dart';
 import 'package:vaanisetu/theme/app_theme.dart';
+import 'package:vaanisetu/ui/document_ai_screen.dart';
 import 'package:vaanisetu/ui/hometown_picker_screen.dart';
 import 'package:vaanisetu/ui/pack_manager_screen.dart';
 import 'package:vaanisetu/ui/translator_screen.dart';
@@ -906,7 +908,7 @@ void main() {
     );
   });
 
-  testWidgets('27. Zero RenderFlex overflow across 390x844, 768x1024, and 1440x900 on all 3 tabs',
+  testWidgets('27. Zero RenderFlex overflow across 390x844, 768x1024, and 1440x900 on all 4 tabs',
       (tester) async {
     for (final size in const <Size>[Size(390, 844), Size(768, 1024), Size(1440, 900)]) {
       tester.view.physicalSize = size;
@@ -925,6 +927,10 @@ void main() {
       await tester.tap(find.text('Hometown'));
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull, reason: 'Hometown overflow at $size');
+
+      await tester.tap(find.text('Docs'));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull, reason: 'Docs overflow at $size');
 
       await tester.tap(find.text('Packs'));
       await tester.pumpAndSettle();
@@ -1701,5 +1707,317 @@ void main() {
     ).toList();
     expect(chunks.length, greaterThanOrEqualTo(1));
     expect(chunks.first.length, 480);
+  });
+
+  testWidgets(
+      '47. Quick Start Card 1 Hear Real Sample stays strictly inside card border across viewports',
+      (tester) async {
+    for (final size in const <Size>[Size(360, 800), Size(768, 1024), Size(1440, 900)]) {
+      tester.view.physicalSize = size;
+      tester.view.devicePixelRatio = 1.0;
+
+      await tester.pumpWidget(
+        VaaniSetuApp(
+          resolver: resolver,
+          initialPacks: bundledPacks,
+          settingsStore: AppSettingsStore(useSharedPreferences: false),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final cardFinder = find.byKey(const Key('preview_demo_btn_0'));
+      final hearFinder = find.byKey(const Key('demo_card_hear_row_0'));
+      await tester.ensureVisible(hearFinder);
+      await tester.pumpAndSettle();
+
+      final cardRect = tester.getRect(cardFinder);
+      final hearRect = tester.getRect(hearFinder);
+      expect(hearRect.left, greaterThanOrEqualTo(cardRect.left - 0.5),
+          reason: 'Left clip at $size');
+      expect(hearRect.right, lessThanOrEqualTo(cardRect.right + 0.5),
+          reason: 'Right overflow at $size');
+      expect(hearRect.top, greaterThanOrEqualTo(cardRect.top - 0.5),
+          reason: 'Top clip at $size');
+      expect(hearRect.bottom, lessThanOrEqualTo(cardRect.bottom + 0.5),
+          reason: 'Bottom overflow at $size');
+      expect(tester.takeException(), isNull, reason: 'Layout exception at $size');
+    }
+    addTearDown(tester.view.reset);
+  });
+
+  testWidgets(
+      '48. DocumentAiScreen extracts sample Indian OPD Rx, masks DPDP PII, exports CSV & reads aloud',
+      (tester) async {
+    tester.view.physicalSize = const Size(1280, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final spyAudio = _SpyWebAudioBridge();
+    final store = AppSettingsStore(useSharedPreferences: false);
+    final target = resolver.resolve('Madurai');
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.lightTheme(),
+        home: DocumentAiScreen(
+          targetMatch: target,
+          settingsStore: store,
+          offlinePrivacyOnly: false,
+          onOpenHometownPicker: () {},
+          audioBridge: spyAudio,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('doc_ai_dpdp_banner')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('doc_sample_card_opd_rx')));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('doc_ai_result_card')), findsOneWidget);
+    expect(find.byKey(const Key('doc_redacted_badge')), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('doc_tab_markdown')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('[REDACTED_PHONE]'), findsWidgets);
+    expect(find.textContaining('[REDACTED_AADHAAR]'), findsWidgets);
+    expect(find.textContaining('9810012345'), findsNothing);
+
+    await tester.tap(find.byKey(const Key('doc_tab_tables')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Tab Paracetamol 650mg'), findsWidgets);
+    expect(find.byKey(const Key('doc_copy_csv_btn')), findsOneWidget);
+
+    await tester.ensureVisible(find.byKey(const Key('doc_read_aloud_btn')));
+    await tester.tap(find.byKey(const Key('doc_read_aloud_btn')));
+    await tester.pumpAndSettle();
+    expect(spyAudio.unlockCalls, greaterThanOrEqualTo(1));
+    expect(spyAudio.playCalls, greaterThanOrEqualTo(1));
+    expect(tester.takeException(), isNull);
+  });
+
+  test('49. DocumentAiClient multipart upload & 24 kHz WAV Read-Aloud roundtrip cleanly via HTTP',
+      () async {
+    final mockWav = Uint8List(44 + 480);
+    final bd = ByteData.view(mockWav.buffer);
+    mockWav.setRange(0, 4, utf8.encode('RIFF'));
+    bd.setUint32(4, 36 + 480, Endian.little);
+    mockWav.setRange(8, 12, utf8.encode('WAVE'));
+    mockWav.setRange(12, 16, utf8.encode('fmt '));
+    bd.setUint32(16, 16, Endian.little);
+    bd.setUint16(20, 1, Endian.little);
+    bd.setUint16(22, 1, Endian.little);
+    bd.setUint32(24, 24000, Endian.little);
+    bd.setUint32(28, 48000, Endian.little);
+    bd.setUint16(32, 2, Endian.little);
+    bd.setUint16(34, 16, Endian.little);
+    mockWav.setRange(36, 40, utf8.encode('data'));
+    bd.setUint32(40, 480, Endian.little);
+
+    final client = DocumentAiClient(
+      httpClient: MockClient((request) async {
+        if (request.url.path == '/v1/documents/process') {
+          return http.Response(
+            jsonEncode(<String, dynamic>{
+              'filename': 'bill.pdf',
+              'detected_format': 'pdf',
+              'page_count': 1,
+              'source_flores': 'eng_Latn',
+              'target_lang': 'hi',
+              'target_language_name': 'Hindi',
+              'domain': 'banking',
+              'document_type': 'invoice_financial',
+              'ocr_engine': 'pymupdf',
+              'redacted_pii': true,
+              'redacted_count': 1,
+              'bytes_stored_on_disk': 0,
+              'processing_ms': 18.5,
+              'raw_text': 'Total INR 73632',
+              'markdown': '# Invoice\n\nTotal INR 73632',
+              'html': '<article><p>Total INR 73632</p></article>',
+              'csv': 'Item,INR\nServo,48000',
+              'tables': <dynamic>[],
+              'fields': <String, dynamic>{'Invoice': 'BF-88'},
+              'translated_text': 'कुल राशि 73632 रुपये',
+              'translated_markdown': 'कुल राशि 73632 रुपये',
+              'translated_html': '<article><p>कुल राशि 73632 रुपये</p></article>',
+              'translated_csv': 'Item,INR\nServo,48000',
+              'translated_tables': <dynamic>[],
+              'translated_fields': <String, dynamic>{'Invoice': 'BF-88'},
+              'summary_for_speech': 'कुल राशि 73632 रुपये',
+              'sample_rate_hz': 24000,
+            }),
+            200,
+            headers: <String, String>{'content-type': 'application/json'},
+          );
+        }
+        if (request.url.path == '/v1/documents/speak') {
+          return http.Response.bytes(
+            mockWav,
+            200,
+            headers: <String, String>{'content-type': 'audio/wav'},
+          );
+        }
+        return http.Response('Not found', 404);
+      }),
+    );
+
+    final hiLang = resolver.resolve('Kanpur').language;
+    final res = await client.processDocument(
+      backendUrl: 'wss://api.vaanisetu.quantummindnetwork.com',
+      bytes: Uint8List.fromList(utf8.encode('%PDF-1.4 dummy')),
+      filename: 'bill.pdf',
+      targetLanguage: hiLang,
+      domain: SpeechDomain.banking,
+    );
+    expect(res.documentType, 'invoice_financial');
+    expect(res.bytesStoredOnDisk, 0);
+    expect(res.translatedText, 'कुल राशि 73632 रुपये');
+
+    final wav = await client.synthesizeSpeechWav(
+      backendUrl: 'wss://api.vaanisetu.quantummindnetwork.com',
+      text: res.summaryForSpeech,
+      targetLangCode: 'hi',
+    );
+    final decoded = decodeWavPcm16(wav);
+    expect(decoded.sampleRateHz, 24000);
+    expect(decoded.pcm16Bytes.length, 480);
+  });
+
+  testWidgets(
+      '50. S2S Pipeline Stepper, collapsible Guide Strip & Same-Language Smart Guard swap cleanly',
+      (tester) async {
+    tester.view.physicalSize = const Size(1280, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    String? switchedQuery;
+    final transports = <MockS2STransport>[];
+    final store = AppSettingsStore(
+      initialSettings: const AppSettings(backendWsUrl: 'https://api.vaanisetu.quantummindnetwork.com'),
+      useSharedPreferences: false,
+    );
+    const router = HardwareRouter();
+    final hiTarget = resolver.resolve('Kanpur');
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.lightTheme(),
+        home: TranslatorScreen(
+          targetMatch: hiTarget,
+          routingDecision: router.selectTier(const DeviceTelemetry(
+            totalRamGb: 8.0,
+            freeRamGb: 4.0,
+            freeStorageGb: 16.0,
+            targetLang: 'hi',
+          )),
+          offlinePrivacyOnly: false,
+          onOfflinePrivacyChanged: (_) {},
+          onOpenHometownPicker: () {},
+          onQuickSwitchTargetQuery: (q) => switchedQuery = q,
+          settingsStore: store,
+          warmupProbe: (_, {apiKey}) async =>
+              const HealthProbeResult(reachable: true, rttMs: 32, brand: 'VaaniSetu'),
+          wsTransportFactory: (_) {
+            final t = MockS2STransport();
+            transports.add(t);
+            return t;
+          },
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('s2s_guide_strip')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('s2s_guide_dismiss')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('s2s_guide_strip')), findsNothing);
+
+    await tester.tap(find.byKey(const Key('hold_to_talk_orb')));
+    await tester.pump();
+    transports.first.emitServerJson(<String, dynamic>{
+      'type': 'lid',
+      'lang': 'hi',
+      'confidence': 0.96,
+    });
+    transports.first.emitServerJson(<String, dynamic>{
+      'type': 'asr',
+      'text': 'मेरा नाम अंकित है',
+      'lang': 'hi',
+    });
+    await tester.pump(const Duration(milliseconds: 50));
+
+    expect(find.byKey(const Key('s2s_pipeline_stepper')), findsOneWidget);
+    expect(find.byKey(const Key('same_language_guard_banner')), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('quick_swap_btn_ta')));
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(switchedQuery, 'ta');
+    await tester.tap(find.byKey(const Key('barge_in_stop_button')));
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('51. Domain chip cycles glossary cleanly and resetBackendToDefault resets Domain',
+      (tester) async {
+    final store = AppSettingsStore(useSharedPreferences: false);
+    const router = HardwareRouter();
+    final target = resolver.resolve('Madurai');
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.lightTheme(),
+        home: TranslatorScreen(
+          targetMatch: target,
+          routingDecision: router.selectTier(const DeviceTelemetry(
+            totalRamGb: 8.0,
+            freeRamGb: 4.0,
+            freeStorageGb: 16.0,
+            targetLang: 'ta',
+          )),
+          offlinePrivacyOnly: false,
+          onOfflinePrivacyChanged: (_) {},
+          onOpenHometownPicker: () {},
+          settingsStore: store,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(store.value.domain, SpeechDomain.general);
+    await tester.tap(find.byKey(const Key('domain_mode_chip')));
+    await tester.pumpAndSettle();
+    expect(store.value.domain, SpeechDomain.medical);
+    expect(find.textContaining('Medical OPD'), findsOneWidget);
+
+    await store.resetBackendToDefault();
+    await tester.pumpAndSettle();
+    expect(store.value.domain, SpeechDomain.general);
+    expect(store.value.backendWsUrl, kDefaultBackendWsUrl);
+  });
+
+  test('52. probeServerWarmup falls back to /health cleanly on HTTP 429 rate-limit', () async {
+    final mockClient = MockClient((request) async {
+      if (request.url.path == '/warmup') {
+        return http.Response('Too Many Requests', 429);
+      }
+      if (request.url.path == '/health') {
+        return http.Response(
+          jsonEncode(<String, dynamic>{
+            'status': 'ok',
+            'brand': 'VaaniSetu',
+            'version': '1.0.0',
+          }),
+          200,
+        );
+      }
+      return http.Response('Not Found', 404);
+    });
+
+    final probe = await S2SWebSocketClient.probeServerWarmup(
+      'https://api.vaanisetu.quantummindnetwork.com',
+      client: mockClient,
+    );
+    expect(probe.reachable, isTrue);
+    expect(probe.brand, 'VaaniSetu');
   });
 }

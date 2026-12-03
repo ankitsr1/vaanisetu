@@ -74,3 +74,20 @@ On **December 2–3, 2026**, Google shipped **Gemini 4 Live & Gemini 4 Live Tran
 - [ ] **NVIDIA Inception** — L4/Blackwell inference optimization, NIM / TensorRT support & VC intros (`$0` equity).
 - [ ] **AWS Activate Founders** (`$1,000–$5,000` credits) — redundant Mumbai `ap-south-1` failover & S3 mirror.
 - [ ] **IndiaAI Mission / Bhashini Grand Challenge** — align custom low-resource (`brx`, `doi`, `sat`, `ks`) voice distillation datasets.
+
+
+---
+
+## Phase 13 Additions — Multimodal Voice + Document AI & 7-Gate Harness
+
+### Architectural Moat
+- **Backend Document AI Engine (`backend/pipeline/document_ai.py`, `backend/api/document_ai.py`):**
+  - RAM-only ingestion (`MAX_DOC_UPLOAD_BYTES = 15 MiB`, `MAX_DOC_PAGES = 20`, `0` bytes persisted to disk).
+  - Commercial-clean extraction (`PyMuPDF`, `pypdf`, `Pillow`, `RapidOCR`) reconstructing reading-order headings, bullet lists, `Key: Value` fields, and tables (`Markdown`, `CSV`, `JSON`, XSS-escaped `HTML`).
+  - Automatic DPDP PII masking (`Aadhaar`, `+91` phone, `PAN`, `UPI`, `Email`) prior to direct `22x22` `IndicTrans2` translation and `24 kHz` Voice Read-Aloud (`/v1/documents/speak`).
+  - Magic-byte header enforcement (`415` on spoofed `.pdf`/image extensions), strict HTTP origin/API-key/rate-limit guard (`10 req/min`), and `GPU Semaphore` sharing with live WebSocket speech traffic.
+- **4-Tab Cross-Platform App (`Hometown`, `Speak`, `Docs`, `Packs`):**
+  - Web/Mobile `Docs` workspace supporting PDF/image upload, mobile camera capture, paste composer, 3 one-tap sample Indian documents (Medical OPD, GST Logistics, Railway Circular), structured CSV/Markdown/JSON export, and 1-tap audio narration.
+  - S2S UX enhancements: `DemoCard` strict bounds containment, 4-stage live pipeline tracker, Same-Language Smart Guard quick swap, tappable `Domain` selector, and collapsible `Auto-LID` guide strip.
+- **7-Gate Autonomous Evaluation Harness (`harness/vaanisetu_eval_harness.py`):**
+  - Upgraded from 6 to **7 automated release gates** adding **Gate 7 (Document AI E2E, PII Redaction, XSS Escape, 415 Spoof Rejection & 24 kHz Read-Aloud Verification)**.

@@ -78,6 +78,7 @@ class TranslatorScreen extends StatefulWidget {
     required this.onOfflinePrivacyChanged,
     required this.onOpenHometownPicker,
     this.onOpenPacksTab,
+    this.onQuickSwitchTargetQuery,
     this.settingsStore,
     this.edgeEngine,
     this.wsClient,
@@ -97,6 +98,7 @@ class TranslatorScreen extends StatefulWidget {
   final ValueChanged<bool> onOfflinePrivacyChanged;
   final VoidCallback onOpenHometownPicker;
   final VoidCallback? onOpenPacksTab;
+  final ValueChanged<String>? onQuickSwitchTargetQuery;
   final AppSettingsStore? settingsStore;
   final EdgeS2SEngine? edgeEngine;
   final S2SWebSocketClient? wsClient;
@@ -107,6 +109,14 @@ class TranslatorScreen extends StatefulWidget {
 
   @override
   State<TranslatorScreen> createState() => _TranslatorScreenState();
+}
+
+enum _S2SPipelineStage {
+  idle,
+  listening,
+  recognized,
+  translated,
+  speaking,
 }
 
 class _TranslatorScreenState extends State<TranslatorScreen>
@@ -132,10 +142,13 @@ class _TranslatorScreenState extends State<TranslatorScreen>
   bool _isFaceToFaceMode = false;
   bool _isHoldingMic = false;
   bool _highAmbientNoise = false;
+  bool _showGuideStrip = true;
   String _detectedInputLang = '';
   double _detectedConfidence = 0.0;
   double _micAmplitude = 0.08;
   String? _inlineNotice;
+  String? _sameLangDetectedName;
+  _S2SPipelineStage _pipelineStage = _S2SPipelineStage.idle;
   BackendWarmState _warmState = BackendWarmState.idle;
   int? _liveRttMs;
   TurnMetricsSummary? _latestMetrics;
@@ -223,10 +236,18 @@ class _TranslatorScreenState extends State<TranslatorScreen>
       res = await probeFn(url, apiKey: apiKey);
     }
     if (!mounted || _warmedUrl != url) return;
+    var steadyRtt = res.rttMs;
+    if (res.reachable && steadyRtt != null && steadyRtt > 600) {
+      final probeHealth = await S2SWebSocketClient.probeServerHealth(url, apiKey: apiKey);
+      if (probeHealth.reachable && probeHealth.rttMs != null) {
+        steadyRtt = probeHealth.rttMs;
+      }
+    }
+    if (!mounted || _warmedUrl != url) return;
     setState(() {
       if (res.reachable) {
         _warmState = BackendWarmState.ready;
-        _liveRttMs = res.rttMs;
+        _liveRttMs = steadyRtt;
       } else {
         _warmState = BackendWarmState.offline;
         _liveRttMs = null;
@@ -289,6 +310,20 @@ class _TranslatorScreenState extends State<TranslatorScreen>
     };
     final norm = codeOrName.trim().toLowerCase();
     return names[norm] ?? codeOrName;
+  }
+
+  void _checkSameLanguageWarning(String rawSrcLang) {
+    final clean = rawSrcLang.trim().toLowerCase();
+    final targetCode = widget.targetMatch.language.code.toLowerCase();
+    final targetName = widget.targetMatch.language.name.toLowerCase();
+    final matchesTarget = clean == targetCode ||
+        clean == targetName ||
+        clean.startsWith('${targetCode}_');
+    if (matchesTarget) {
+      _sameLangDetectedName = widget.targetMatch.language.name;
+    } else if (clean.isNotEmpty) {
+      _sameLangDetectedName = null;
+    }
   }
 
   String _tierBadgeText() {
@@ -362,7 +397,15 @@ class _TranslatorScreenState extends State<TranslatorScreen>
         transport: transport,
         onMetrics: (metrics) {
           if (!mounted) return;
-          setState(() => _latestMetrics = metrics);
+          setState(() {
+            _latestMetrics = metrics;
+            if (_liveWsClient != null) {
+              _liveRttMs = _liveWsClient!.rollingRttMs.round();
+            }
+            if (!_player.isPlaying && !_isHoldingMic) {
+              _pipelineStage = _S2SPipelineStage.speaking;
+            }
+          });
         },
         onLid: (lang, conf) {
           if (!mounted) return;
@@ -370,11 +413,19 @@ class _TranslatorScreenState extends State<TranslatorScreen>
             _detectedInputLang = _friendlyLangName(lang);
             _detectedConfidence = conf;
             _pendingConfidence = conf;
+            _pipelineStage = _S2SPipelineStage.recognized;
+            _checkSameLanguageWarning(lang);
           });
         },
         onAsr: (srcText, lang) {
           _pendingAsrText = srcText;
           _pendingAsrLang = _friendlyLangName(lang);
+          if (mounted) {
+            setState(() {
+              _pipelineStage = _S2SPipelineStage.recognized;
+              _checkSameLanguageWarning(lang);
+            });
+          }
         },
         onMt: (tgtText, _) {
           if (!mounted) return;
@@ -382,6 +433,8 @@ class _TranslatorScreenState extends State<TranslatorScreen>
           _pendingTtsPcm.clear();
           final toneLabel = (widget.settingsStore?.value.tone ?? SpeechTone.natural).label;
           setState(() {
+            _pipelineStage =
+                pcmCopy.isEmpty ? _S2SPipelineStage.translated : _S2SPipelineStage.speaking;
             _turns.insert(
               0,
               TurnTranscript(
@@ -401,10 +454,13 @@ class _TranslatorScreenState extends State<TranslatorScreen>
         onAudioChunk: (pcm24k) {
           _pendingTtsPcm.add(pcm24k);
           _player.enqueuePcm16(pcm24k);
-          if (_turns.isNotEmpty && _turns.first.audioPcm24k == null && mounted) {
-            final accumulated = _pendingTtsPcm.toBytes();
+          if (mounted) {
             setState(() {
-              _turns[0] = _turns[0].copyWith(audioPcm24k: accumulated);
+              _pipelineStage = _S2SPipelineStage.speaking;
+              if (_turns.isNotEmpty && _turns.first.audioPcm24k == null) {
+                final accumulated = _pendingTtsPcm.toBytes();
+                _turns[0] = _turns[0].copyWith(audioPcm24k: accumulated);
+              }
             });
           }
         },
@@ -447,6 +503,8 @@ class _TranslatorScreenState extends State<TranslatorScreen>
       _isHoldingMic = true;
       _micAmplitude = 0.65;
       _inlineNotice = null;
+      _sameLangDetectedName = null;
+      _pipelineStage = _S2SPipelineStage.listening;
     });
     _pulseCtrl.repeat(reverse: true);
 
@@ -534,6 +592,8 @@ class _TranslatorScreenState extends State<TranslatorScreen>
         setState(() {
           _detectedInputLang = _friendlyLangName(turn.sourceLang);
           _detectedConfidence = turn.lidConfidence;
+          _checkSameLanguageWarning(turn.sourceLang);
+          _pipelineStage = _S2SPipelineStage.speaking;
           if (synthBytes.isEmpty) {
             _inlineNotice =
                 'Translated offline (chime played · install Offline Voice pack for speech playback).';
@@ -572,7 +632,9 @@ class _TranslatorScreenState extends State<TranslatorScreen>
     _player.stopAndFlush();
     final activeClient = widget.wsClient ?? _liveWsClient;
     activeClient?.sendBargeIn();
-    setState(() {});
+    setState(() {
+      _pipelineStage = _S2SPipelineStage.idle;
+    });
   }
 
   Future<void> _toggleTapMode() async {
@@ -934,27 +996,73 @@ class _TranslatorScreenState extends State<TranslatorScreen>
                         }),
                       );
                     }
-                    return IntrinsicHeight(
-                      child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.stretch,
-                        children: List<Widget>.generate(_kQuickStartDemos.length, (i) {
-                          return Expanded(
-                            child: Padding(
-                              padding: EdgeInsets.only(right: i < 2 ? 10 : 0),
-                              child: _DemoCard(
-                                index: i,
-                                phrase: _kQuickStartDemos[i],
-                                expandToEqualHeight: true,
-                                onTap: () => _runPreviewDemo(_kQuickStartDemos[i]),
-                              ),
+                    return Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: List<Widget>.generate(_kQuickStartDemos.length, (i) {
+                        return Expanded(
+                          child: Padding(
+                            padding: EdgeInsets.only(right: i < 2 ? 10 : 0),
+                            child: _DemoCard(
+                              index: i,
+                              phrase: _kQuickStartDemos[i],
+                              expandToEqualHeight: true,
+                              onTap: () => _runPreviewDemo(_kQuickStartDemos[i]),
                             ),
-                          );
-                        }),
-                      ),
+                          ),
+                        );
+                      }),
                     );
                   },
                 ),
-                const SizedBox(height: 12),
+                const SizedBox(height: 10),
+                if (_showGuideStrip) ...<Widget>[
+                  Container(
+                    key: const Key('s2s_guide_strip'),
+                    width: double.infinity,
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                    decoration: BoxDecoration(
+                      color: scheme.secondaryContainer.withValues(alpha: 0.45),
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(
+                        color: scheme.secondary.withValues(alpha: 0.25),
+                      ),
+                    ),
+                    child: Row(
+                      children: <Widget>[
+                        Icon(
+                          Icons.graphic_eq_rounded,
+                          size: 16,
+                          color: scheme.secondary,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            'Speak any language → Tap Send (or pause) → Hear ${widget.targetMatch.language.nativeName} (${widget.targetMatch.language.name}) automatically',
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                              color: scheme.onSecondaryContainer,
+                            ),
+                          ),
+                        ),
+                        IconButton(
+                          key: const Key('s2s_guide_dismiss'),
+                          tooltip: 'Hide quick guide',
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
+                          icon: Icon(
+                            Icons.close_rounded,
+                            size: 16,
+                            color: scheme.onSecondaryContainer.withValues(alpha: 0.8),
+                          ),
+                          onPressed: () => setState(() => _showGuideStrip = false),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 10),
+                ],
+                const SizedBox(height: 2),
                 Wrap(
                   spacing: 8,
                   runSpacing: 8,
@@ -1368,23 +1476,43 @@ class _TranslatorScreenState extends State<TranslatorScreen>
                                 ),
                               ),
                             );
-                            final domainChip = InkWell(
-                              key: const Key('domain_mode_chip'),
-                              borderRadius: BorderRadius.circular(20),
-                              onTap: widget.settingsStore != null ? _cycleDomainMode : null,
-                              child: Container(
-                                padding:
-                                    const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                                decoration: BoxDecoration(
-                                  color: scheme.surfaceContainer,
-                                  borderRadius: BorderRadius.circular(20),
-                                ),
-                                child: Text(
-                                  'Domain: ${settings.domain.label}',
-                                  maxLines: 1,
-                                  overflow: TextOverflow.ellipsis,
-                                  style: const TextStyle(
-                                      fontSize: 11, fontWeight: FontWeight.w600),
+                            final domainChip = Tooltip(
+                              message:
+                                  'Tap to cycle vertical glossary (General · Medical OPD · Travel · Banking/KYC)',
+                              child: InkWell(
+                                key: const Key('domain_mode_chip'),
+                                borderRadius: BorderRadius.circular(20),
+                                onTap: widget.settingsStore != null ? _cycleDomainMode : null,
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 8, vertical: 4),
+                                  decoration: BoxDecoration(
+                                    color: scheme.surfaceContainer,
+                                    borderRadius: BorderRadius.circular(20),
+                                    border: Border.all(
+                                      color: scheme.outline.withValues(alpha: 0.65),
+                                    ),
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: <Widget>[
+                                      Flexible(
+                                        child: Text(
+                                          'Domain: ${settings.domain.label}',
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(
+                                              fontSize: 11, fontWeight: FontWeight.w600),
+                                        ),
+                                      ),
+                                      const SizedBox(width: 2),
+                                      Icon(
+                                        Icons.unfold_more_rounded,
+                                        size: 12,
+                                        color: scheme.onSurface.withValues(alpha: 0.7),
+                                      ),
+                                    ],
+                                  ),
                                 ),
                               ),
                             );
@@ -1600,6 +1728,93 @@ class _TranslatorScreenState extends State<TranslatorScreen>
                                 ],
                               ],
                             ),
+                          ),
+                        ),
+                      ),
+                    if (_sameLangDetectedName != null)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+                        child: Container(
+                          key: const Key('same_language_guard_banner'),
+                          width: double.infinity,
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                          decoration: BoxDecoration(
+                            color: scheme.secondary.withValues(alpha: 0.12),
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(color: scheme.secondary.withValues(alpha: 0.4)),
+                          ),
+                          child: Wrap(
+                            spacing: 6,
+                            runSpacing: 6,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: <Widget>[
+                              Text(
+                                'Heard $_sameLangDetectedName (same as your Output). Tap to switch output:',
+                                style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                              ),
+                              for (final opt in <MapEntry<String, String>>[
+                                if (widget.targetMatch.language.code != 'ta')
+                                  const MapEntry<String, String>('ta', 'Tamil (Madurai)'),
+                                if (widget.targetMatch.language.code != 'en')
+                                  const MapEntry<String, String>('en', 'English'),
+                                if (widget.targetMatch.language.code != 'hi')
+                                  const MapEntry<String, String>('hi', 'Hindi (Kanpur)'),
+                              ])
+                                ActionChip(
+                                  key: Key('quick_swap_btn_${opt.key}'),
+                                  label: Text(opt.value, style: const TextStyle(fontSize: 11)),
+                                  visualDensity: VisualDensity.compact,
+                                  onPressed: () {
+                                    widget.onQuickSwitchTargetQuery?.call(opt.key);
+                                    setState(() => _sameLangDetectedName = null);
+                                  },
+                                ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    if (_pipelineStage != _S2SPipelineStage.idle || _isHoldingMic)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+                        child: Container(
+                          key: const Key('s2s_pipeline_stepper'),
+                          width: double.infinity,
+                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                          decoration: BoxDecoration(
+                            color: scheme.surfaceContainerLowest,
+                            borderRadius: BorderRadius.circular(12),
+                            border: Border.all(color: scheme.outline),
+                          ),
+                          child: Wrap(
+                            spacing: 8,
+                            runSpacing: 4,
+                            alignment: WrapAlignment.spaceEvenly,
+                            children: <Widget>[
+                              _PipelineStepPill(
+                                label: '1. Listening',
+                                active: _pipelineStage == _S2SPipelineStage.listening,
+                                completed: _pipelineStage.index > _S2SPipelineStage.listening.index,
+                              ),
+                              _PipelineStepPill(
+                                label: _detectedInputLang.isNotEmpty
+                                    ? '2. ASR: $_detectedInputLang'
+                                    : '2. Recognized (ASR)',
+                                active: _pipelineStage == _S2SPipelineStage.recognized,
+                                completed:
+                                    _pipelineStage.index > _S2SPipelineStage.recognized.index,
+                              ),
+                              _PipelineStepPill(
+                                label: '3. → ${widget.targetMatch.language.name}',
+                                active: _pipelineStage == _S2SPipelineStage.translated,
+                                completed:
+                                    _pipelineStage.index > _S2SPipelineStage.translated.index,
+                              ),
+                              _PipelineStepPill(
+                                label: '4. Speaking',
+                                active: _pipelineStage == _S2SPipelineStage.speaking,
+                                completed: false,
+                              ),
+                            ],
                           ),
                         ),
                       ),
@@ -1843,87 +2058,144 @@ class _DemoCard extends StatelessWidget {
       key: Key('preview_demo_btn_$index'),
       borderRadius: BorderRadius.circular(14),
       onTap: onTap,
-      child: Container(
-        padding: const EdgeInsets.all(12),
-        decoration: BoxDecoration(
-          color: scheme.surfaceContainer,
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(color: scheme.outline),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisSize: expandToEqualHeight ? MainAxisSize.max : MainAxisSize.min,
-          children: <Widget>[
-            Row(
-              children: <Widget>[
-                Expanded(
-                  child: Text(
-                    phrase.routeTitle,
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w700,
-                      color: scheme.primary,
-                    ),
+      child: ConstrainedBox(
+        constraints: BoxConstraints(minHeight: expandToEqualHeight ? 214 : 0),
+        child: Container(
+          padding: const EdgeInsets.all(12),
+          decoration: BoxDecoration(
+            color: scheme.surfaceContainer,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: scheme.outline),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: <Widget>[
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Row(
+                    children: <Widget>[
+                      Expanded(
+                        child: Text(
+                          phrase.routeTitle,
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                            color: scheme.primary,
+                          ),
+                        ),
+                      ),
+                      Icon(Icons.play_circle_filled_rounded, color: scheme.secondary, size: 20),
+                    ],
                   ),
-                ),
-                Icon(Icons.play_circle_filled_rounded, color: scheme.secondary, size: 20),
-              ],
-            ),
-            const SizedBox(height: 6),
-            Text(
-              phrase.srcText,
-              maxLines: 3,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(fontSize: 12.5, color: scheme.onSurface.withValues(alpha: 0.78)),
-            ),
-            const SizedBox(height: 4),
-            Text(
-              phrase.tgtText,
-              maxLines: 4,
-              overflow: TextOverflow.ellipsis,
-              style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700),
-            ),
-            if (expandToEqualHeight) const Spacer() else const SizedBox(height: 10),
-            const SizedBox(height: 8),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-              decoration: BoxDecoration(
-                color: scheme.tertiary.withValues(alpha: 0.12),
-                borderRadius: BorderRadius.circular(8),
-              ),
-              child: Text(
-                phrase.verifiedBadge,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 10.5,
-                  fontWeight: FontWeight.w700,
-                  color: scheme.tertiary,
-                ),
-              ),
-            ),
-            const SizedBox(height: 6),
-            Row(
-              children: <Widget>[
-                Icon(Icons.volume_up_rounded, size: 14, color: scheme.secondary),
-                const SizedBox(width: 4),
-                Expanded(
-                  child: Text(
-                    'Hear Real Sample',
-                    maxLines: 1,
+                  const SizedBox(height: 6),
+                  Text(
+                    phrase.srcText,
+                    maxLines: 3,
                     overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 11,
-                      fontWeight: FontWeight.w700,
-                      color: scheme.secondary,
+                    style: TextStyle(fontSize: 12.5, color: scheme.onSurface.withValues(alpha: 0.78)),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    phrase.tgtText,
+                    maxLines: 4,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 13.5, fontWeight: FontWeight.w700),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 10),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                    decoration: BoxDecoration(
+                      color: scheme.tertiary.withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Text(
+                      phrase.verifiedBadge,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w700,
+                        color: scheme.tertiary,
+                      ),
                     ),
                   ),
-                ),
-              ],
-            ),
-          ],
+                  const SizedBox(height: 6),
+                  Row(
+                    key: Key('demo_card_hear_row_$index'),
+                    children: <Widget>[
+                      Icon(Icons.volume_up_rounded, size: 14, color: scheme.secondary),
+                      const SizedBox(width: 4),
+                      Expanded(
+                        child: Text(
+                          'Hear Real Sample',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w700,
+                            color: scheme.secondary,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ],
+          ),
         ),
       ),
+    );
+  }
+}
+
+class _PipelineStepPill extends StatelessWidget {
+  const _PipelineStepPill({
+    required this.label,
+    required this.active,
+    required this.completed,
+  });
+
+  final String label;
+  final bool active;
+  final bool completed;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final Color fg = active
+        ? scheme.secondary
+        : (completed ? scheme.tertiary : scheme.onSurface.withValues(alpha: 0.55));
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        Icon(
+          completed
+              ? Icons.check_circle_rounded
+              : (active ? Icons.radio_button_checked_rounded : Icons.circle_outlined),
+          size: 13,
+          color: fg,
+        ),
+        const SizedBox(width: 3),
+        Text(
+          label,
+          style: TextStyle(
+            fontSize: 11,
+            fontWeight: (active || completed) ? FontWeight.w700 : FontWeight.w500,
+            color: fg,
+          ),
+        ),
+      ],
     );
   }
 }

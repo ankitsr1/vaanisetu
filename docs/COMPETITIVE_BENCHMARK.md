@@ -19,3 +19,15 @@
 1. **Offline + Air-Gapped Wedge:** Hospitals, transport depots, rural clinics, and factories cannot depend on uninterrupted 4G/5G or send sensitive citizen voice outside premises. VaaniSetu runs identically offline on `$120` Android phones via verified `188 MB` per-language ASR + `331 MB` shared `22×22` INT8 MT packs.
 2. **Instant Counter UX Beats Feature Bloat:** Replacing source/target language dropdown anxiety with **6-digit PIN / Hometown selection**, **Offline Emergency/OPD Phraseboard**, and **180° Face-to-Face split display** enables zero-training counter adoption.
 3. **IP Compliance Built Into Runtime Code:** Enforced `validate_model_license()` circuit breaker (`CC-BY-NC` blocked) and strict **`commercial_clean`** (`MIT` + `Apache-2.0`) execution profile eliminate procurement blockers during B2B diligence.
+
+
+---
+
+## Phase 13 Update — Multimodal Voice + Document AI Parity
+
+| Capability Matrix | Sarvam Document AI | Bhashini API | **VaaniSetu Voice + Document AI** |
+| :--- | :--- | :--- | :--- |
+| **Multimodal Ingestion** | PDF + Image | Voice-only / separate REST | **Unified Voice (16/24 kHz) + PDF / Camera OCR / Pipe-Tables / Paste** |
+| **24 kHz Voice Read-Aloud of Docs** | Separate API bill | Separate | **Built-in `/v1/documents/speak` + in-app `Read Aloud` player** |
+| **DPDP Zero-Disk & PII Redaction** | Cloud retention risk | Unspecified | **`0 bytes stored on disk` RAM-only + auto-masks Aadhaar, UPI, Phone & PAN** |
+| **Offline Airplane Mode + Desktop GPU** | Cloud-only | Cloud-only | **Runs on Local RTX 8 GB GPU (`$0` cloud) + Web PWA + Android/iOS packs** |

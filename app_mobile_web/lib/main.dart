@@ -12,6 +12,7 @@ import 'storage/app_settings.dart';
 import 'storage/pack_manager.dart';
 import 'storage/pack_storage_io.dart';
 import 'theme/app_theme.dart';
+import 'ui/document_ai_screen.dart';
 import 'ui/hometown_picker_screen.dart';
 import 'ui/pack_manager_screen.dart';
 import 'ui/translator_screen.dart';
@@ -157,10 +158,27 @@ class _VaaniSetuAppState extends State<VaaniSetuApp> {
           setState(() {});
         },
         onOpenHometownPicker: () => setState(() => _tabIndex = 0),
-        onOpenPacksTab: () => setState(() => _tabIndex = 2),
+        onOpenPacksTab: () => setState(() => _tabIndex = 3),
+        onQuickSwitchTargetQuery: (query) {
+          final next = widget.resolver.resolve(query);
+          setState(() => _selectedTarget = next);
+          unawaited(
+            _settingsStore.update(
+              settings.copyWith(
+                selectedTargetQuery: next.hometown?.city ?? next.language.code,
+              ),
+            ),
+          );
+        },
         settingsStore: _settingsStore,
         edgeEngine: widget.edgeEngine ?? Tier2SherpaMithiEngine(),
         wsClient: widget.wsClient,
+      ),
+      DocumentAiScreen(
+        targetMatch: _selectedTarget,
+        settingsStore: _settingsStore,
+        offlinePrivacyOnly: settings.offlinePrivacyOnly,
+        onOpenHometownPicker: () => setState(() => _tabIndex = 0),
       ),
       PackManagerScreen(
         packs: _packs,
@@ -216,6 +234,11 @@ class _VaaniSetuAppState extends State<VaaniSetuApp> {
                         icon: Icon(Icons.mic_none_rounded),
                         selectedIcon: Icon(Icons.mic_rounded),
                         label: Text('Speak'),
+                      ),
+                      NavigationRailDestination(
+                        icon: Icon(Icons.document_scanner_outlined),
+                        selectedIcon: Icon(Icons.document_scanner_rounded),
+                        label: Text('Docs'),
                       ),
                       NavigationRailDestination(
                         icon: Icon(Icons.download_for_offline_outlined),
@@ -276,6 +299,11 @@ class _VaaniSetuAppState extends State<VaaniSetuApp> {
                   icon: Icon(Icons.mic_none_rounded),
                   selectedIcon: Icon(Icons.mic_rounded),
                   label: 'Speak',
+                ),
+                NavigationDestination(
+                  icon: Icon(Icons.document_scanner_outlined),
+                  selectedIcon: Icon(Icons.document_scanner_rounded),
+                  label: 'Docs',
                 ),
                 NavigationDestination(
                   icon: Icon(Icons.download_for_offline_outlined),

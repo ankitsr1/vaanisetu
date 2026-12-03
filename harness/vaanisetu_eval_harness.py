@@ -1,4 +1,4 @@
-"""VaaniSetu 6-Gate Autonomous Evaluation, Security & Release Readiness Harness.
+"""VaaniSetu 7-Gate Autonomous Evaluation, Security & Release Readiness Harness.
 
 Gates:
   1. Static analysis (`ruff`), zero-warning `pytest`, and repo footprint (< 20 MB tracked source).
@@ -7,12 +7,14 @@ Gates:
   4. Cybersecurity audit (secret hygiene, Android cleartext=false, Web headers, 403 origin guard).
   5. Dead-link & outbound URL policy audit (anti-404 gate on shipped Flutter/Web CTAs & links).
   6. Scorecard artifact emission (`benchmarks/harness_scorecard.json` + `HARNESS_SCORECARD.md`).
+  7. Document AI E2E audit (PDF/table/KV, DPDP PII masking, XSS escape, 415 block, 24 kHz TTS).
 """
 
 from __future__ import annotations
 
 import argparse
 import asyncio
+import io
 import json
 import os
 import re
@@ -614,7 +616,7 @@ class VaaniSetuEvalHarness:
             summary=f"Wrote {json_path.name} and {md_path.name}",
             details={"json_path": str(json_path), "md_path": str(md_path)},
         )
-        final_gates = [*gates, gate_6]
+        final_gates = [*gates, gate_6, self.gate_7_document_ai()]
         final_report = HarnessReport(
             mode=self.mode,
             generated_at=pre_report.generated_at,
@@ -625,10 +627,150 @@ class VaaniSetuEvalHarness:
         self.write_scorecard(final_report)
         return final_report
 
+    def gate_7_document_ai(self) -> GateResult:
+        """Gate 7: Document AI extraction, PII masking, XSS/415 hardening, & 24 kHz Read-Aloud."""
+        t0 = time.perf_counter()
+        try:
+            import fitz  # PyMuPDF
+        except Exception as exc:  # pragma: no cover - verified by CI dependency install
+            return GateResult(
+                gate_id="gate_7",
+                name="Document AI OCR, Tables, PII Masking & Read-Aloud",
+                passed=False,
+                duration_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+                summary=f"PyMuPDF import failed: {exc}",
+            )
+
+        pdf_doc = fitz.open()
+        page = pdf_doc.new_page()
+        page.insert_text(
+            (40, 60),
+            "\n".join(
+                [
+                    "Apollo Clinic OPD Prescription",
+                    "Patient Phone: +91-9810012345",
+                    "Aadhaar ID: 1234 5678 9012",
+                    "BP: 132/84 mmHg",
+                    "| Medicine | Dosage |",
+                    "| Paracetamol 650mg | 1-0-1 |",
+                    "Note: <script>alert(1)</script>",
+                ]
+            ),
+        )
+        pdf_bytes = pdf_doc.tobytes()
+        pdf_doc.close()
+
+        app = create_app(runtime=build_mock_runtime())
+        pdf_status = 0
+        spoof_status = 0
+        speak_status = 0
+        speak_sr = 0
+        speak_frames = 0
+        zero_disk = False
+        pii_redacted = False
+        xss_escaped = False
+        table_extracted = False
+
+        with TestClient(app) as client:
+            resp = client.post(
+                "/v1/documents/process",
+                files={"file": ("clinic_rx.pdf", pdf_bytes, "application/pdf")},
+                data={
+                    "target_lang": "hi",
+                    "domain": "medical",
+                    "output_format": "all",
+                    "redact_pii": "true",
+                    "translate": "true",
+                },
+            )
+            pdf_status = resp.status_code
+            if pdf_status == 200:
+                payload = resp.json()
+                raw_text = str(payload.get("raw_text", ""))
+                html_out = str(payload.get("html", ""))
+                csv_out = str(payload.get("csv", ""))
+                zero_disk = payload.get("bytes_stored_on_disk") == 0
+                pii_redacted = (
+                    int(payload.get("redacted_count", 0)) >= 2
+                    and "9810012345" not in raw_text
+                    and "1234 5678 9012" not in raw_text
+                )
+                xss_escaped = "<script>" not in html_out and "&lt;script&gt;" in html_out
+                table_extracted = (
+                    len(payload.get("tables", [])) >= 1
+                    and "Paracetamol" in csv_out
+                    and bool(str(payload.get("translated_text", "")).strip())
+                )
+
+            spoof_resp = client.post(
+                "/v1/documents/process",
+                files={"file": ("spoofed.pdf", b"MZ\x90\x00not_a_pdf_binary", "application/pdf")},
+                data={"target_lang": "hi"},
+            )
+            spoof_status = spoof_resp.status_code
+
+            speak_resp = client.post(
+                "/v1/documents/speak",
+                json={
+                    "text": "ओपीडी सलाह: पैरासिटामोल 650mg दिन में दो बार लें।",
+                    "target_lang": "hi",
+                },
+            )
+            speak_status = speak_resp.status_code
+            if speak_status == 200 and speak_resp.content[:4] == b"RIFF":
+                with wave.open(io.BytesIO(speak_resp.content), "rb") as wf:
+                    speak_sr = wf.getframerate()
+                    speak_frames = wf.getnframes()
+
+        live_caps_ok: bool | None = None
+        if self.mode == "live" and self.backend_url:
+            base = self.backend_url.rstrip("/")
+            if base.startswith("ws://"):
+                base = "http://" + base[len("ws://") :]
+            elif base.startswith("wss://"):
+                base = "https://" + base[len("wss://") :]
+            cap_code, cap_body = self._probe_url(f"{base}/v1/documents/capabilities")
+            live_caps_ok = cap_code == 200 and "dpdp_pii_redaction" in cap_body
+
+        passed = (
+            pdf_status == 200
+            and zero_disk
+            and pii_redacted
+            and xss_escaped
+            and table_extracted
+            and spoof_status == 415
+            and speak_status == 200
+            and speak_sr == 24000
+            and speak_frames > 0
+            and (live_caps_ok is not False)
+        )
+        return GateResult(
+            gate_id="gate_7",
+            name="Document AI OCR, Tables, PII Masking & Read-Aloud",
+            passed=passed,
+            duration_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+            summary=(
+                f"pdf={pdf_status}, tables={table_extracted}, pii={pii_redacted}, "
+                f"xss_esc={xss_escaped}, spoof={spoof_status}, speak_hz={speak_sr}"
+            ),
+            details={
+                "pdf_status": pdf_status,
+                "zero_disk": zero_disk,
+                "pii_redacted": pii_redacted,
+                "xss_escaped": xss_escaped,
+                "table_extracted": table_extracted,
+                "spoof_status": spoof_status,
+                "speak_status": speak_status,
+                "speak_sample_rate_hz": speak_sr,
+                "speak_frames": speak_frames,
+                "live_capabilities_ok": live_caps_ok,
+            },
+        )
+
 
 def build_cli_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Run VaaniSetu Google-grade 6-gate evaluation & security harness."
+        description="Run VaaniSetu Google-grade 7-gate evaluation & security harness."
     )
     parser.add_argument("--mode", choices=["local", "live"], default="local")
     parser.add_argument("--backend-url", default="")

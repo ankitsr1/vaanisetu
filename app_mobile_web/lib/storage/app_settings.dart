@@ -170,6 +170,7 @@ class AppSettingsStore extends ChangeNotifier {
         _settings.copyWith(
           backendWsUrl: kDefaultBackendWsUrl,
           apiKey: '',
+          domain: SpeechDomain.general,
         ),
       );
 

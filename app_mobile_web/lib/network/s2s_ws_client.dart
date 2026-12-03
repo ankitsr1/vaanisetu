@@ -235,7 +235,7 @@ class S2SWebSocketClient {
       var resp = await httpClient
           .get(baseUri.replace(path: '/warmup'), headers: headers)
           .timeout(timeout);
-      if (resp.statusCode == 404) {
+      if (resp.statusCode == 404 || resp.statusCode == 429) {
         resp = await httpClient
             .get(baseUri.replace(path: '/health'), headers: headers)
             .timeout(timeout);
