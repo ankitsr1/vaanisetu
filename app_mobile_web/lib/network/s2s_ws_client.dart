@@ -156,7 +156,12 @@ class S2SWebSocketClient {
     final parsed = Uri.tryParse(trimmed);
     if (parsed == null || parsed.host.isEmpty) return null;
     final httpScheme = (parsed.scheme == 'wss' || parsed.scheme == 'https') ? 'https' : 'http';
-    return parsed.replace(scheme: httpScheme, path: '', queryParameters: const {}, fragment: '');
+    return Uri(
+      scheme: httpScheme,
+      userInfo: parsed.userInfo,
+      host: parsed.host,
+      port: parsed.hasPort ? parsed.port : null,
+    );
   }
 
   static Future<HealthProbeResult> probeServerHealth(

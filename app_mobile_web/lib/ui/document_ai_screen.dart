@@ -140,6 +140,20 @@ class _DocumentAiScreenState extends State<DocumentAiScreen> {
     );
   }
 
+  static String _friendlyDocError(Object err, String backendUrl) {
+    final raw = err.toString();
+    final host = Uri.tryParse(backendUrl.trim())?.host ?? '';
+    final targetLabel = host.isNotEmpty ? host : 'the configured server';
+    if (raw.contains('Failed to fetch') ||
+        raw.contains('ClientException') ||
+        raw.contains('SocketException') ||
+        raw.contains('TimeoutException')) {
+      return 'Could not connect to Document AI server ($targetLabel) — the Quick Tunnel URL may have restarted. '
+          'Open the latest ?backend= link from your VaaniSetu terminal (or paste text / tap a Sample Doc below).';
+    }
+    return raw.replaceFirst(RegExp(r'^Bad state:\s*'), '');
+  }
+
   Future<void> _processBytes({
     required Uint8List bytes,
     required String filename,
@@ -196,14 +210,14 @@ class _DocumentAiScreenState extends State<DocumentAiScreen> {
           _isProcessing = false;
           _viewMode = _translate ? _DocResultView.translated : _DocResultView.markdown;
           _statusNotice =
-              'Live server unreachable ($err). Showing instant offline layout & DPDP PII extraction.';
+              'Live server unreachable. Showing instant offline layout & DPDP PII extraction.';
         });
         return;
       }
       setState(() {
         _isProcessing = false;
         _statusNotice = null;
-        _errorNotice = err.toString();
+        _errorNotice = _friendlyDocError(err, settings.backendWsUrl);
       });
     }
   }
