@@ -24,8 +24,7 @@ jobs:
       - name: Install CI dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r deploy/requirements.gpu.txt ruff pytest pytest-asyncio pillow pyyaml httpx || \
-            pip install fastapi pydantic uvicorn httpx websockets numpy pillow pyyaml python-dotenv pytest pytest-asyncio ruff
+          pip install fastapi pydantic uvicorn httpx websockets numpy pillow pyyaml python-dotenv modal pytest pytest-asyncio ruff
 
       - name: Run Ruff Static Check
         run: python -m ruff check backend scripts tests harness edge_export

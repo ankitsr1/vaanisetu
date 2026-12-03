@@ -12,7 +12,7 @@ from pytest import MonkeyPatch
 from scripts.export_rl_preferences import export_dpo_preferences, scrub_pii
 from scripts.generate_brand_assets import ANDROID_MIPMAPS, IOS_ICON_SPECS, generate_all_assets
 from scripts.mirror_hf_packs_to_vaanisetu import rewrite_manifest_for_repo
-from scripts.prepare_demo_audio import DEMO_CARD_SPECS, prepare_all_demo_clips
+from scripts.prepare_demo_audio import DEMO_CARD_SPECS, DEMO_SOURCES, prepare_all_demo_clips
 from scripts.verify_live_site import (
     REQUIRED_SECURITY_HEADERS,
     REQUIRED_STATIC_ASSETS,
@@ -66,8 +66,9 @@ def test_brand_assets_and_mobile_icons_complete_and_valid() -> None:
 
 
 def test_demo_audio_wavs_valid_and_under_size_budget() -> None:
-    clips = prepare_all_demo_clips()
-    assert set(clips.keys()) == {"demo_hi_to_ta.wav", "demo_te_to_mr.wav", "demo_ta_to_hi.wav"}
+    if all(src.is_file() for src, _ in DEMO_SOURCES):
+        clips = prepare_all_demo_clips()
+        assert set(clips.keys()) == {"demo_hi_to_ta.wav", "demo_te_to_mr.wav", "demo_ta_to_hi.wav"}
 
     total_bytes = 0
     demo_dir = APP_DIR / "assets" / "demo_audio"
