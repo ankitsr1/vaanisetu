@@ -1,0 +1,5 @@
+-keep class com.k2fsa.sherpa.onnx.** { *; }
+-keep class ai.onnxruntime.** { *; }
+-keep class io.flutter.** { *; }
+-dontwarn com.k2fsa.sherpa.onnx.**
+-dontwarn ai.onnxruntime.**
