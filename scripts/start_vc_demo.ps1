@@ -53,8 +53,30 @@ $env:VAANISETU_PREWARM = "1"
 # Optional 1-line VLM activation (requires ~1.8 GB VRAM via `ollama pull glm-ocr:q8_0`):
 $GlmManifest = Join-Path $env:USERPROFILE ".ollama\models\manifests\registry.ollama.ai\library\glm-ocr\q8_0"
 if ((Test-Path $GlmManifest) -and -not $env:VAANISETU_GLM_OCR_URL) {
-    $env:VAANISETU_GLM_OCR_URL = "http://127.0.0.1:11434/v1"
-    $env:VAANISETU_GLM_OCR_MODEL = "glm-ocr:q8_0"
+    $ollamaReady = $false
+    try {
+        $null = Invoke-RestMethod -Uri "http://127.0.0.1:11434/api/tags" -TimeoutSec 2
+        $ollamaReady = $true
+    } catch {
+        if (Get-Command ollama -ErrorAction SilentlyContinue) {
+            Write-Host "[VaaniSetu VC Demo] Starting local Ollama daemon for glm-ocr:q8_0..."
+            Start-Process -FilePath "ollama" -ArgumentList @("serve") -WindowStyle Hidden | Out-Null
+            Start-Sleep -Seconds 2
+            try {
+                $null = Invoke-RestMethod -Uri "http://127.0.0.1:11434/api/tags" -TimeoutSec 2
+                $ollamaReady = $true
+            } catch {
+                $ollamaReady = $false
+            }
+        }
+    }
+    if ($ollamaReady) {
+        $env:VAANISETU_GLM_OCR_URL = "http://127.0.0.1:11434/v1"
+        $env:VAANISETU_GLM_OCR_MODEL = "glm-ocr:q8_0"
+        Write-Host "[VaaniSetu VC Demo] Enabled RTX 4060 glm-ocr:q8_0 VLM endpoint at http://127.0.0.1:11434/v1"
+    }
+} elseif (-not $env:VAANISETU_GLM_OCR_URL) {
+    Write-Host "[VaaniSetu VC Demo] Optional GPU VLM idle - run 'ollama pull glm-ocr:q8_0' (~1.8 GB external cache) for blurry ID boost."
 }
 
 # Ensure tiny pure-Python QR helper is ready outside workspace

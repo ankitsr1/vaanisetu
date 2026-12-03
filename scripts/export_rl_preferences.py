@@ -17,6 +17,7 @@ BETA_LOW_RESOURCE_LANGS = frozenset(
 )
 
 # Defense-in-depth PII redaction patterns (Indian mobile, general phone, email, Aadhaar, UPI)
+_EXISTING_REDACTED_RE = re.compile(r"\[REDACTED_[A-Z0-9_]+\]")
 _EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 _UPI_RE = re.compile(
     r"\b[A-Za-z0-9._-]{2,}@(?:ok[a-z]+|upi|ybl|ibl|axl|paytm|icici|hdfc|sbi)\b",
@@ -24,15 +25,32 @@ _UPI_RE = re.compile(
 )
 _AADHAAR_RE = re.compile(r"(?<!\d)(?:\d{4}[\s-]?\d{4}[\s-]?\d{4})(?!\d)")
 _PHONE_IN_RE = re.compile(r"(?<!\d)(?:\+91[\s-]?)?[6-9]\d{4}[\s-]?\d{5}(?!\d)")
+_SCRUB_UNION_RE = re.compile(
+    rf"(?P<SKIP>{_EXISTING_REDACTED_RE.pattern})"
+    rf"|(?P<EMAIL>{_EMAIL_RE.pattern})"
+    rf"|(?P<UPI>{_UPI_RE.pattern})"
+    rf"|(?P<AADHAAR>{_AADHAAR_RE.pattern})"
+    rf"|(?P<PHONE>{_PHONE_IN_RE.pattern})",
+    re.I,
+)
 
 
 def scrub_pii(text: str) -> str:
-    """Redact emails, UPI IDs, Aadhaar 12-digit numbers, and phone numbers from feedback text."""
-    cleaned = _EMAIL_RE.sub("[REDACTED_EMAIL]", text.strip())
-    cleaned = _UPI_RE.sub("[REDACTED_UPI]", cleaned)
-    cleaned = _AADHAAR_RE.sub("[REDACTED_ID]", cleaned)
-    cleaned = _PHONE_IN_RE.sub("[REDACTED_PHONE]", cleaned)
-    return cleaned
+    """Redact emails, UPI IDs, Aadhaar 12-digit numbers, and phone numbers in a single pass."""
+
+    def _repl(match: re.Match[str]) -> str:
+        group = match.lastgroup
+        if group == "SKIP":
+            return match.group(0)
+        if group == "EMAIL":
+            return "[REDACTED_EMAIL]"
+        if group == "UPI":
+            return "[REDACTED_UPI]"
+        if group == "AADHAAR":
+            return "[REDACTED_ID]"
+        return "[REDACTED_PHONE]"
+
+    return _SCRUB_UNION_RE.sub(_repl, text.strip())
 
 
 def export_dpo_preferences(

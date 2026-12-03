@@ -6,6 +6,67 @@ import 'package:http/http.dart' as http;
 import '../models/s2s_models.dart';
 import 's2s_ws_client.dart';
 
+enum DocSchemaMode {
+  auto('auto', 'Schema: Auto'),
+  idCard('id_card', 'ID Card'),
+  gstInvoice('gst_invoice', 'GST Invoice'),
+  medicalPrescription('medical_prescription', 'Medical Rx'),
+  bankingKyc('banking_kyc', 'Banking/KYC'),
+  govtCircular('govt_circular', 'Govt Circular'),
+  generalPicture('general_picture', 'Picture Scene');
+
+  const DocSchemaMode(this.apiValue, this.label);
+  final String apiValue;
+  final String label;
+}
+
+class DocumentQaResult {
+  const DocumentQaResult({
+    required this.question,
+    required this.targetLang,
+    required this.targetLanguageName,
+    required this.grounded,
+    required this.answer,
+    required this.answerSource,
+    required this.quotes,
+    this.audioWavBytes,
+    this.sampleRateHz = 24000,
+    this.processingMs = 0.0,
+    this.isOfflineFallback = false,
+  });
+
+  final String question;
+  final String targetLang;
+  final String targetLanguageName;
+  final bool grounded;
+  final String answer;
+  final String answerSource;
+  final List<String> quotes;
+  final Uint8List? audioWavBytes;
+  final int sampleRateHz;
+  final double processingMs;
+  final bool isOfflineFallback;
+
+  factory DocumentQaResult.fromJson(Map<String, dynamic> json) {
+    final audioB64 = json['audio_wav_b64'] as String?;
+    return DocumentQaResult(
+      question: (json['question'] as String?) ?? '',
+      targetLang: (json['target_lang'] as String?) ?? 'hi',
+      targetLanguageName: (json['target_language_name'] as String?) ?? 'Hindi',
+      grounded: json['grounded'] == true,
+      answer: (json['answer'] as String?) ?? '',
+      answerSource: (json['answer_source'] as String?) ?? '',
+      quotes: ((json['quotes'] as List<dynamic>?) ?? const <dynamic>[])
+          .map((e) => e.toString())
+          .toList(growable: false),
+      audioWavBytes:
+          (audioB64 != null && audioB64.isNotEmpty) ? base64Decode(audioB64) : null,
+      sampleRateHz: (json['sample_rate_hz'] as num?)?.toInt() ?? 24000,
+      processingMs: (json['processing_ms'] as num?)?.toDouble() ?? 0.0,
+    );
+  }
+}
+
 class ExtractedDocTable {
   const ExtractedDocTable({
     required this.headers,
@@ -169,6 +230,8 @@ class DocumentAiResult {
     required this.domain,
     required this.documentType,
     this.docCategory = 'DIGITAL_DOC',
+    this.schemaMode = 'auto',
+    this.structuredSchema = const <String, dynamic>{},
     required this.ocrEngine,
     required this.redactedPii,
     required this.redactedCount,
@@ -204,6 +267,8 @@ class DocumentAiResult {
   final String domain;
   final String documentType;
   final String docCategory;
+  final String schemaMode;
+  final Map<String, dynamic> structuredSchema;
   final String ocrEngine;
   final bool redactedPii;
   final int redactedCount;
@@ -243,6 +308,9 @@ class DocumentAiResult {
       domain: (json['domain'] as String?) ?? 'general',
       documentType: (json['document_type'] as String?) ?? 'general_document',
       docCategory: (json['doc_category'] as String?) ?? 'DIGITAL_DOC',
+      schemaMode: (json['schema_mode'] as String?) ?? 'auto',
+      structuredSchema: ((json['structured_schema'] as Map<String, dynamic>?) ??
+          const <String, dynamic>{}),
       ocrEngine: (json['ocr_engine'] as String?) ?? 'pymupdf+rapidocr',
       redactedPii: json['redacted_pii'] == true,
       redactedCount: (json['redacted_count'] as num?)?.toInt() ?? 0,
@@ -292,6 +360,8 @@ class DocumentAiResult {
         'domain': domain,
         'document_type': documentType,
         'doc_category': docCategory,
+        'schema_mode': schemaMode,
+        if (structuredSchema.isNotEmpty) 'structured_schema': structuredSchema,
         'ocr_engine': ocrEngine,
         'redacted_pii': redactedPii,
         'redacted_count': redactedCount,
@@ -418,14 +488,31 @@ class DocumentAiClient {
   final http.Client _httpClient;
   final bool _ownsClient;
 
+  static final RegExp _mangledRedactedRe =
+      RegExp(r'\[\s*REDACTED\s*[_\s]+\s*([A-Z0-9_]+)\s*\]', caseSensitive: false);
   static final RegExp _aadhaarRe = RegExp(r'\b\d{4}[\s-]?\d{4}[\s-]?\d{4}\b');
-  static final RegExp _phoneRe = RegExp(r'(?:\+91[\s-]?)?\b[6-9]\d{9}\b');
-  static final RegExp _emailRe = RegExp(r'\b[\w.+-]+@[\w-]+\.[\w.-]+\b');
-  static final RegExp _upiRe = RegExp(
-    r'\b[\w.-]+@(?:ok(?:axis|hdfcbank|icici|sbi)|ybl|paytm|ibl|axl)\b',
+  static final RegExp _panRe = RegExp(r'\b[A-Z]{5}[0-9]{4}[A-Z]\b');
+  static final RegExp _unionPiiRe = RegExp(
+    r'(\[REDACTED_[A-Z0-9_]+\])'
+    r'|([A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,})'
+    r'|(\b[A-Za-z0-9._-]{2,}@(?:ok[a-z]+|upi|ybl|ibl|axl|paytm|icici|hdfc|sbi)\b)'
+    r'|(\b\d{4}[\s-]?\d{4}[\s-]?\d{4}\b)'
+    r'|((?:\+91[\s-]?)?\b[6-9]\d{4}[\s-]?\d{5}\b)',
     caseSensitive: false,
   );
-  static final RegExp _panRe = RegExp(r'\b[A-Z]{5}[0-9]{4}[A-Z]\b');
+
+  static String normalizeRedactedTags(String input) {
+    if (input.isEmpty) return '';
+    var norm = input.replaceAllMapped(_mangledRedactedRe, (m) {
+      final kind = (m.group(1) ?? 'PII').toUpperCase().replaceAll(' ', '');
+      return '[REDACTED_$kind]';
+    });
+    norm = norm.replaceAllMapped(
+      RegExp(r'(\[REDACTED_[A-Z0-9_]+\])\s*(?:@\s*)?\1'),
+      (m) => m.group(1)!,
+    );
+    return norm;
+  }
 
   static const Map<String, Map<String, String>> _sampleTranslations =
       <String, Map<String, String>>{
@@ -491,6 +578,7 @@ class DocumentAiClient {
     required String filename,
     required LanguageInfo targetLanguage,
     SpeechDomain domain = SpeechDomain.general,
+    DocSchemaMode schemaMode = DocSchemaMode.auto,
     bool redactPii = true,
     bool translate = true,
     bool generateAudio = false,
@@ -542,6 +630,7 @@ class DocumentAiClient {
     }
     request.fields['target_lang'] = targetLanguage.code;
     request.fields['domain'] = domain.apiValue;
+    request.fields['schema_mode'] = schemaMode.apiValue;
     request.fields['output_format'] = 'all';
     request.fields['redact_pii'] = redactPii ? 'true' : 'false';
     request.fields['translate'] = translate ? 'true' : 'false';
@@ -615,6 +704,164 @@ class DocumentAiClient {
     return resp.bodyBytes;
   }
 
+  Future<Uint8List> exportDocument({
+    required String backendUrl,
+    required DocumentAiResult result,
+    required String exportFormat,
+    bool preferTranslated = true,
+    bool forceOfflineLocal = false,
+    String? apiKey,
+  }) async {
+    final fmt = exportFormat.trim().toLowerCase();
+    final activeMd = preferTranslated && result.translatedMarkdown.trim().isNotEmpty
+        ? result.translatedMarkdown
+        : (result.markdown.trim().isNotEmpty ? result.markdown : result.rawText);
+    final activeHtml = preferTranslated && result.translatedHtml.trim().isNotEmpty
+        ? result.translatedHtml
+        : result.html;
+    final activeCsv = preferTranslated && result.translatedCsv.trim().isNotEmpty
+        ? result.translatedCsv
+        : result.csv;
+    final activeFields =
+        preferTranslated && result.translatedFields.isNotEmpty ? result.translatedFields : result.fields;
+
+    final baseUri =
+        forceOfflineLocal ? null : S2SWebSocketClient.normalizeHttpBaseUri(backendUrl);
+    if (baseUri != null) {
+      final exportUri = baseUri.replace(path: '/v1/documents/export');
+      final headers = <String, String>{'Content-Type': 'application/json'};
+      if (apiKey != null && apiKey.trim().isNotEmpty) {
+        headers['X-API-Key'] = apiKey.trim();
+      }
+      final resp = await _httpClient
+          .post(
+            exportUri,
+            headers: headers,
+            body: jsonEncode(<String, dynamic>{
+              'export_format': fmt,
+              'filename': result.filename,
+              'target_lang': result.targetLang,
+              'target_language_name': result.targetLanguageName,
+              'doc_category': result.docCategory,
+              'markdown': activeMd,
+              'html': activeHtml,
+              'csv': activeCsv,
+              'fields': activeFields,
+              if (result.validationReport != null)
+                'validation_report': result.validationReport!.toJson(),
+            }),
+          )
+          .timeout(const Duration(seconds: 30));
+      if (resp.statusCode == 200) {
+        return resp.bodyBytes;
+      }
+      throw StateError('Export $fmt failed (HTTP ${resp.statusCode})');
+    }
+
+    if (fmt == 'md') return Uint8List.fromList(utf8.encode('$activeMd\n'));
+    if (fmt == 'csv') return Uint8List.fromList(utf8.encode('$activeCsv\n'));
+    if (fmt == 'json') {
+      return Uint8List.fromList(
+        utf8.encode('${const JsonEncoder.withIndent('  ').convert(result.toJson())}\n'),
+      );
+    }
+    if (fmt == 'html') {
+      final doc =
+          '<!DOCTYPE html><html><head><meta charset="utf-8" />'
+          '<title>${_escapeHtml(result.filename)} — VaaniSetu</title>'
+          '<style>body{font-family:sans-serif;max-width:860px;margin:28px auto;padding:0 18px;}'
+          'table{width:100%;border-collapse:collapse;}th,td{border:1px solid #cbd5e1;padding:6px 10px;}'
+          '@media print{body{margin:10mm;}}</style></head><body>'
+          '<div><strong>VaaniSetu Document AI</strong> · ${_escapeHtml(result.docCategory)} · 0 B Stored on Disk</div>'
+          '$activeHtml</body></html>';
+      return Uint8List.fromList(utf8.encode(doc));
+    }
+    throw StateError('Connect Live RTX / Cloud Server to generate binary .docx packages.');
+  }
+
+  Future<DocumentQaResult> askDocumentQuestion({
+    required String backendUrl,
+    required DocumentAiResult result,
+    required String question,
+    required LanguageInfo targetLanguage,
+    bool speakAnswer = false,
+    bool forceOfflineLocal = false,
+    String? apiKey,
+  }) async {
+    final trimmedQ = question.trim();
+    if (trimmedQ.length < 2) {
+      throw ArgumentError('Enter a short question about this document.');
+    }
+
+    final baseUri =
+        forceOfflineLocal ? null : S2SWebSocketClient.normalizeHttpBaseUri(backendUrl);
+    if (baseUri != null) {
+      final qaUri = baseUri.replace(path: '/v1/documents/qa');
+      final headers = <String, String>{'Content-Type': 'application/json'};
+      if (apiKey != null && apiKey.trim().isNotEmpty) {
+        headers['X-API-Key'] = apiKey.trim();
+      }
+      final resp = await _httpClient
+          .post(
+            qaUri,
+            headers: headers,
+            body: jsonEncode(<String, dynamic>{
+              'extracted_markdown':
+                  result.markdown.isNotEmpty ? result.markdown : result.rawText,
+              'translated_markdown': result.translatedMarkdown,
+              'question': trimmedQ,
+              'target_lang': targetLanguage.code,
+              'speak_answer': speakAnswer,
+            }),
+          )
+          .timeout(const Duration(seconds: 45));
+      if (resp.statusCode != 200) {
+        throw StateError('Document Q&A failed (HTTP ${resp.statusCode})');
+      }
+      final decoded = jsonDecode(resp.body) as Map<String, dynamic>;
+      return DocumentQaResult.fromJson(decoded);
+    }
+
+    // Grounded local offline Q&A over extracted + translated lines cleanly in RAM
+    final lines = <String>[
+      ...result.markdown.split('\n'),
+      ...result.translatedMarkdown.split('\n'),
+    ].map((e) => e.replaceFirst(RegExp(r'^#{1,4}\s*'), '').trim()).where((e) => e.isNotEmpty);
+    final qTokens = RegExp(r'\w{2,}')
+        .allMatches(trimmedQ.toLowerCase())
+        .map((m) => m.group(0)!)
+        .toSet();
+    final scored = <({double score, String line})>[];
+    for (final ln in lines.take(180)) {
+      final lTokens = RegExp(r'\w{2,}')
+          .allMatches(ln.toLowerCase())
+          .map((m) => m.group(0)!)
+          .toSet();
+      final overlap = qTokens.intersection(lTokens).length.toDouble();
+      if (overlap > 0) {
+        scored.add((score: overlap, line: ln));
+      }
+    }
+    scored.sort((a, b) => b.score.compareTo(a.score));
+    final quotes = scored.isNotEmpty
+        ? scored.take(3).map((e) => e.line).toList(growable: false)
+        : lines.take(2).toList(growable: false);
+    final grounded = scored.isNotEmpty;
+    final cleanAnswer = redactIndianPii(quotes.join(' | ')).cleanText;
+    return DocumentQaResult(
+      question: trimmedQ,
+      targetLang: targetLanguage.code,
+      targetLanguageName: targetLanguage.name,
+      grounded: grounded,
+      answer: grounded
+          ? 'Based on this document: $cleanAnswer'
+          : 'Document highlights: $cleanAnswer',
+      answerSource: cleanAnswer,
+      quotes: quotes,
+      isOfflineFallback: true,
+    );
+  }
+
   static bool _isUtf8TextFilename(String filename) {
     final lower = filename.toLowerCase().trim();
     return lower.endsWith('.txt') || lower.endsWith('.md') || !lower.contains('.');
@@ -622,28 +869,25 @@ class DocumentAiClient {
 
   static ({String cleanText, int count}) redactIndianPii(String input) {
     var count = 0;
-    var text = input;
-
-    text = text.replaceAllMapped(_upiRe, (_) {
+    var text = input.replaceAllMapped(_unionPiiRe, (match) {
+      if (match.group(1) != null) {
+        return match.group(1)!;
+      }
       count += 1;
-      return '[REDACTED_UPI]';
-    });
-    text = text.replaceAllMapped(_emailRe, (_) {
-      count += 1;
-      return '[REDACTED_EMAIL]';
-    });
-    text = text.replaceAllMapped(_aadhaarRe, (_) {
-      count += 1;
-      return '[REDACTED_AADHAAR]';
-    });
-    text = text.replaceAllMapped(_panRe, (_) {
-      count += 1;
-      return '[REDACTED_PAN]';
-    });
-    text = text.replaceAllMapped(_phoneRe, (_) {
-      count += 1;
+      if (match.group(2) != null) return '[REDACTED_EMAIL]';
+      if (match.group(3) != null) return '[REDACTED_UPI]';
+      if (match.group(4) != null) return '[REDACTED_AADHAAR]';
       return '[REDACTED_PHONE]';
     });
+
+    text = text.replaceAllMapped(
+      RegExp(r'(\[REDACTED_[A-Z0-9_]+\])|(\b[A-Z]{5}[0-9]{4}[A-Z]\b)'),
+      (match) {
+        if (match.group(1) != null) return match.group(1)!;
+        count += 1;
+        return '[REDACTED_PAN]';
+      },
+    );
     return (cleanText: text, count: count);
   }
 

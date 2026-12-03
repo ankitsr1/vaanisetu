@@ -2361,4 +2361,264 @@ void main() {
       'https://mods-console-cause-defend.trycloudflare.com/v1/documents/process',
     );
   });
+
+  testWidgets(
+      '59. AppBar Face-to-Face, Settings & Docs lang chip stay strictly inside viewport bounds at 360px to 1440px',
+      (tester) async {
+    for (final size in const <Size>[
+      Size(360, 800),
+      Size(768, 1024),
+      Size(1280, 800),
+      Size(1440, 900),
+    ]) {
+      tester.view.physicalSize = size;
+      tester.view.devicePixelRatio = 1.0;
+
+      final store = AppSettingsStore(useSharedPreferences: false);
+      await tester.pumpWidget(
+        VaaniSetuApp(
+          key: ValueKey<Size>(size),
+          resolver: resolver,
+          initialPacks: bundledPacks,
+          settingsStore: store,
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final splitRect = tester.getRect(find.byKey(const Key('split_mode_toggle')));
+      final settingsRect = tester.getRect(find.byKey(const Key('open_settings_button')));
+
+      expect(splitRect.left, greaterThanOrEqualTo(0), reason: 'Split left at $size');
+      expect(splitRect.right, lessThanOrEqualTo(size.width), reason: 'Split right clip at $size');
+      expect(settingsRect.left, greaterThanOrEqualTo(splitRect.right - 0.5),
+          reason: 'Settings overlap at $size');
+      expect(settingsRect.right, lessThanOrEqualTo(size.width),
+          reason: 'Settings right clip at $size');
+
+      // Switch to Docs tab and assert doc_target_lang_chip never clips right edge
+      await tester.tap(find.text('Docs').first);
+      await tester.pumpAndSettle();
+
+      final docLangRect = tester.getRect(find.byKey(const Key('doc_target_lang_chip')));
+      expect(docLangRect.left, greaterThanOrEqualTo(0), reason: 'Doc chip left at $size');
+      expect(docLangRect.right, lessThanOrEqualTo(size.width - 4),
+          reason: 'Doc chip right clip at $size');
+      expect(tester.takeException(), isNull, reason: 'Layout exception at $size');
+    }
+    addTearDown(tester.view.reset);
+  });
+
+  test('60. Non-overlapping PII redaction & placeholder normalizer block double-redaction', () {
+    const raw =
+        'Email visa@university.edu.my or accounts@sbi.co.in, or UPI raj@okaxis and [REDACTED_EMAIL].';
+    final res = DocumentAiClient.redactIndianPii(raw);
+    expect(res.count, 3);
+    expect(RegExp(r'\[REDACTED_EMAIL\]').allMatches(res.cleanText).length, 3);
+    expect(RegExp(r'\[REDACTED_UPI\]').allMatches(res.cleanText).length, 1);
+
+    final normalized = DocumentAiClient.normalizeRedactedTags(
+      'कृपया [REDACTED _ EMAIL] @[REDACTED _ EMAIL] पर संपर्क करें',
+    );
+    expect(normalized, 'कृपया [REDACTED_EMAIL] पर संपर्क करें');
+  });
+
+  testWidgets(
+      '61. DocumentAiScreen renders formatted Markdown (zero raw #), Side-by-Side, Ask-Doc Q&A & DOCX export',
+      (tester) async {
+    tester.view.physicalSize = const Size(1440, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final spyBridge = _SpyDocExportBridge();
+    final mockClient = MockClient((request) async {
+      if (request.url.path == '/v1/documents/process') {
+        return http.Response.bytes(
+          utf8.encode(
+            jsonEncode(<String, dynamic>{
+              'filename': 'visa_guide.pdf',
+              'detected_format': 'pdf',
+              'page_count': 1,
+              'source_flores': 'eng_Latn',
+              'target_lang': 'hi',
+              'target_language_name': 'Hindi',
+              'domain': 'general',
+              'document_type': 'govt_notice',
+              'doc_category': 'DIGITAL_DOC',
+              'ocr_engine': 'pdf_native',
+              'redacted_pii': true,
+              'redacted_count': 1,
+              'bytes_stored_on_disk': 0,
+              'processing_ms': 48.0,
+              'raw_text': '# Visa Guide\nEmail [REDACTED_EMAIL]\n- Submit passport',
+              'markdown': '# Visa Guide\n\nEmail [REDACTED_EMAIL]\n\n- Submit passport',
+              'html': '<article><h1>Visa Guide</h1></article>',
+              'csv': '',
+              'tables': <dynamic>[],
+              'fields': <String, dynamic>{},
+              'translated_text': 'छात्र वीजा गाइड',
+              'translated_markdown':
+                  '# छात्र वीजा गाइड\n\nईमेल [REDACTED_EMAIL]\n\n- पासपोर्ट जमा करें',
+              'translated_html': '<article><h1>छात्र वीजा गाइड</h1></article>',
+              'translated_csv': '',
+              'translated_tables': <dynamic>[],
+              'translated_fields': <String, dynamic>{},
+              'summary_for_speech': 'छात्र वीजा गाइड',
+            }),
+          ),
+          200,
+          headers: <String, String>{'content-type': 'application/json; charset=utf-8'},
+        );
+      }
+      if (request.url.path == '/v1/documents/export') {
+        return http.Response.bytes(
+          <int>[0x50, 0x4B, 0x03, 0x04],
+          200,
+          headers: <String, String>{'content-type': 'application/octet-stream'},
+        );
+      }
+      if (request.url.path == '/v1/documents/qa') {
+        return http.Response.bytes(
+          utf8.encode(
+            jsonEncode(<String, dynamic>{
+              'question': 'What to submit?',
+              'target_lang': 'hi',
+              'target_language_name': 'Hindi',
+              'grounded': true,
+              'answer': 'इस दस्तावेज़ के अनुसार: पासपोर्ट जमा करें',
+              'answer_source': 'Submit passport',
+              'quotes': <String>['Submit passport'],
+            }),
+          ),
+          200,
+          headers: <String, String>{'content-type': 'application/json; charset=utf-8'},
+        );
+      }
+      return http.Response('Not Found', 404);
+    });
+
+    final store = AppSettingsStore(
+      initialSettings: const AppSettings(
+        backendWsUrl: 'https://api.vaanisetu.quantummindnetwork.com',
+      ),
+      useSharedPreferences: false,
+    );
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.lightTheme(),
+        home: DocumentAiScreen(
+          targetMatch: resolver.resolve('Kanpur'),
+          settingsStore: store,
+          offlinePrivacyOnly: false,
+          onOpenHometownPicker: () {},
+          docClient: DocumentAiClient(httpClient: mockClient),
+          fileBridge: spyBridge,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(store.value.domain, SpeechDomain.general);
+    await tester.tap(find.byKey(const Key('doc_upload_btn')));
+    await tester.pumpAndSettle();
+
+    // Rich formatted Markdown removes literal '# ' prefix & renders intact [REDACTED_EMAIL]
+    expect(find.text('छात्र वीजा गाइड'), findsWidgets);
+    expect(find.textContaining('# छात्र वीजा गाइड'), findsNothing);
+    expect(find.textContaining('[REDACTED_EMAIL]'), findsWidgets);
+
+    // Switch to Side-by-Side desktop view
+    await tester.ensureVisible(find.byKey(const Key('doc_tab_side_by_side')));
+    await tester.tap(find.byKey(const Key('doc_tab_side_by_side')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('doc_side_original_pane')), findsOneWidget);
+    expect(find.byKey(const Key('doc_side_translated_pane')), findsOneWidget);
+
+    // Download .docx export via server
+    await tester.ensureVisible(find.byKey(const Key('doc_download_docx_btn')));
+    await tester.tap(find.byKey(const Key('doc_download_docx_btn')));
+    await tester.pumpAndSettle();
+    expect(spyBridge.savedFilenames.last, 'visa_guide.pdf.hi.docx');
+    expect(spyBridge.savedBytes.last, <int>[0x50, 0x4B, 0x03, 0x04]);
+
+    // Ask This Document Q&A
+    await tester.ensureVisible(find.byKey(const Key('doc_qa_input')));
+    await tester.enterText(find.byKey(const Key('doc_qa_input')), 'What to submit?');
+    await tester.tap(find.byKey(const Key('doc_qa_ask_btn')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('doc_qa_answer_card')), findsOneWidget);
+    expect(find.textContaining('पासपोर्ट जमा करें'), findsWidgets);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('62. DocumentAiScreen offline Ask-This-Document & Print HTML export fit 360x800 cleanly',
+      (tester) async {
+    tester.view.physicalSize = const Size(360, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final spyBridge = _SpyDocExportBridge();
+    final store = AppSettingsStore(useSharedPreferences: false);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.lightTheme(),
+        home: DocumentAiScreen(
+          targetMatch: resolver.resolve('Kanpur'),
+          settingsStore: store,
+          offlinePrivacyOnly: false,
+          onOpenHometownPicker: () {},
+          fileBridge: spyBridge,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.ensureVisible(find.byKey(const Key('doc_sample_card_rail_circular')));
+    await tester.tap(find.byKey(const Key('doc_sample_card_rail_circular')));
+    await tester.pumpAndSettle();
+
+    await tester.ensureVisible(find.byKey(const Key('doc_download_html_btn')));
+    await tester.tap(find.byKey(const Key('doc_download_html_btn')));
+    await tester.pumpAndSettle();
+    expect(spyBridge.savedFilenames.last, endsWith('.print.html'));
+
+    await tester.ensureVisible(find.byKey(const Key('doc_qa_input')));
+    await tester.enterText(find.byKey(const Key('doc_qa_input')), 'Swarna Shatabdi platform');
+    await tester.tap(find.byKey(const Key('doc_qa_ask_btn')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('doc_qa_answer_card')), findsOneWidget);
+    expect(find.textContaining('12004'), findsWidgets);
+    expect(tester.takeException(), isNull);
+  });
+}
+
+class _SpyDocExportBridge implements DocFileBridge {
+  final List<String> savedFilenames = <String>[];
+  final List<Uint8List> savedBytes = <Uint8List>[];
+
+  @override
+  bool get isFilePickerSupported => true;
+
+  @override
+  bool get isCameraCaptureSupported => true;
+
+  @override
+  Future<PickedDocumentFile?> pickFile({bool captureCamera = false}) async =>
+      PickedDocumentFile(
+        filename: 'visa_guide.pdf',
+        bytes: Uint8List.fromList(utf8.encode('%PDF-1.4 sample')),
+        mimeType: 'application/pdf',
+      );
+
+  @override
+  Future<bool> saveExportFile({
+    required Uint8List bytes,
+    required String filename,
+    required String mimeType,
+  }) async {
+    savedFilenames.add(filename);
+    savedBytes.add(bytes);
+    return true;
+  }
 }

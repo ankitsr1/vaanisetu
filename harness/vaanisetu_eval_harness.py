@@ -676,6 +676,8 @@ class VaaniSetuEvalHarness:
         pii_redacted = False
         xss_escaped = False
         table_extracted = False
+        export_docx_ok = False
+        qa_ok = False
 
         with TestClient(app) as client:
             resp = client.post(
@@ -728,6 +730,40 @@ class VaaniSetuEvalHarness:
                     speak_sr = wf.getframerate()
                     speak_frames = wf.getnframes()
 
+            exp_resp = client.post(
+                "/v1/documents/export",
+                json={
+                    "export_format": "docx",
+                    "filename": "clinic_rx.pdf",
+                    "target_lang": "hi",
+                    "target_language_name": "Hindi",
+                    "markdown": "# ओपीडी पर्चा\n\n- पैरासिटामोल 650mg",
+                },
+                headers={"Origin": "https://vaanisetu.pages.dev"},
+            )
+            export_docx_ok = (
+                exp_resp.status_code == 200
+                and exp_resp.content[:2] == b"PK"
+                and exp_resp.headers.get("x-vaanisetu-disk-bytes") == "0"
+            )
+
+            qa_resp = client.post(
+                "/v1/documents/qa",
+                json={
+                    "extracted_markdown": "# OPD\n- Take Paracetamol 650mg for fever",
+                    "question": "Which medicine for fever?",
+                    "target_lang": "hi",
+                    "speak_answer": True,
+                },
+                headers={"Origin": "https://vaanisetu.pages.dev"},
+            )
+            qa_ok = (
+                qa_resp.status_code == 200
+                and qa_resp.json().get("grounded") is True
+                and qa_resp.json().get("bytes_stored_on_disk") == 0
+                and bool(qa_resp.json().get("audio_wav_b64"))
+            )
+
         live_caps_ok: bool | None = None
         if self.mode == "live" and self.backend_url:
             base = self.backend_url.rstrip("/")
@@ -748,16 +784,19 @@ class VaaniSetuEvalHarness:
             and speak_status == 200
             and speak_sr == 24000
             and speak_frames > 0
+            and export_docx_ok
+            and qa_ok
             and (live_caps_ok is not False)
         )
         return GateResult(
             gate_id="gate_7",
-            name="Document AI OCR, Tables, PII Masking & Read-Aloud",
+            name="Document AI OCR, Tables, PII Masking, Export, Q&A & Read-Aloud",
             passed=passed,
             duration_ms=round((time.perf_counter() - t0) * 1000.0, 2),
             summary=(
                 f"pdf={pdf_status}, tables={table_extracted}, pii={pii_redacted}, "
-                f"xss_esc={xss_escaped}, spoof={spoof_status}, speak_hz={speak_sr}"
+                f"xss_esc={xss_escaped}, spoof={spoof_status}, speak_hz={speak_sr}, "
+                f"docx={export_docx_ok}, qa={qa_ok}"
             ),
             details={
                 "pdf_status": pdf_status,
@@ -769,6 +808,8 @@ class VaaniSetuEvalHarness:
                 "speak_status": speak_status,
                 "speak_sample_rate_hz": speak_sr,
                 "speak_frames": speak_frames,
+                "export_docx_ok": export_docx_ok,
+                "qa_ok": qa_ok,
                 "live_capabilities_ok": live_caps_ok,
             },
         )

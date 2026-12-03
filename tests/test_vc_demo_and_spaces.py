@@ -180,14 +180,14 @@ def test_start_vc_demo_ps1_mobile_ci_yaml_and_vc_data_room_docs() -> None:
     assert "build-android-apk" in wf["jobs"]
     assert "build-ios-unsigned" in wf["jobs"]
     wf_raw = wf_path.read_text(encoding="utf-8")
-    assert "VaaniSetu-v1.0-arm64-v8a.apk" in wf_raw
-    assert "VaaniSetu-v1.0-unsigned.ipa" in wf_raw
+    assert "-arm64-v8a.apk" in wf_raw
+    assert "-unsigned.ipa" in wf_raw
 
     for doc_name, key_phrase in (
         ("VC_DATA_ROOM.md", "330.67 MB"),
         ("COMPETITIVE_BENCHMARK.md", "Gemini 4 Live"),
         ("ENTERPRISE_SDK_SPEC.md", "/v1/s2s/stream"),
-        ("MOBILE_OFFLINE_GUIDE.md", "VaaniSetu-v1.0-arm64-v8a.apk"),
+        ("MOBILE_OFFLINE_GUIDE.md", "VaaniSetu-v1.3.0-arm64-v8a.apk"),
     ):
         doc_path = ROOT_DIR / "docs" / doc_name
         assert doc_path.is_file(), f"Missing doc: {doc_path}"

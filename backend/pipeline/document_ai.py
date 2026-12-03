@@ -35,7 +35,13 @@ from backend.pipeline.image_enhancer import enhance_document_image
 from backend.pipeline.indian_validators import run_indian_validation_suite
 from backend.pipeline.interfaces import BaseMT, BaseTTS
 from backend.pipeline.register_agent import RegisterToneAdapter
-from scripts.export_rl_preferences import _AADHAAR_RE, _EMAIL_RE, _PHONE_IN_RE, _UPI_RE
+from scripts.export_rl_preferences import (
+    _AADHAAR_RE,
+    _EMAIL_RE,
+    _EXISTING_REDACTED_RE,
+    _PHONE_IN_RE,
+    _UPI_RE,
+)
 
 MAX_DOC_UPLOAD_BYTES = 15 * 1024 * 1024  # 15 MiB strict RAM budget
 MAX_DOC_PAGES = 20
@@ -45,9 +51,28 @@ MAX_TRANSLATE_WALL_S = 14.0
 MAX_OOXML_UNCOMPRESSED_BYTES = 20 * 1024 * 1024
 
 _PAN_RE = re.compile(r"\b[A-Z]{5}[0-9]{4}[A-Z]\b")
+_MANGLED_REDACTED_RE = re.compile(r"\[\s*REDACTED\s*[_\s]+\s*([A-Z0-9_]+)\s*\]", re.I)
+_DOC_PII_UNION_RE = re.compile(
+    rf"(?P<SKIP>{_EXISTING_REDACTED_RE.pattern})"
+    rf"|(?P<EMAIL>{_EMAIL_RE.pattern})"
+    rf"|(?P<UPI>(?i:{_UPI_RE.pattern}))"
+    rf"|(?P<AADHAAR>{_AADHAAR_RE.pattern})"
+    rf"|(?P<PHONE>{_PHONE_IN_RE.pattern})"
+    rf"|(?P<PAN>{_PAN_RE.pattern})"
+)
 _KV_LINE_RE = re.compile(r"^([^:\n|]{2,48})\s*:\s+(.+?)$")
 _BULLET_RE = re.compile(r"^(?:[-*•]|\d+[.)])\s+(.+)$")
 _MD_HEADING_RE = re.compile(r"^(#{1,4})\s+(.+)$")
+
+SCHEMA_MODES: tuple[str, ...] = (
+    "auto",
+    "id_card",
+    "gst_invoice",
+    "medical_prescription",
+    "banking_kyc",
+    "govt_circular",
+    "general_picture",
+)
 
 DOC_CATEGORIES: tuple[str, ...] = (
     "DIGITAL_DOC",
@@ -143,6 +168,8 @@ class DocumentAnalysisResult:
     audio_wav_b64: str | None = None
     sample_rate_hz: int = 24_000
     doc_category: str = "DIGITAL_DOC"
+    schema_mode: str = "auto"
+    structured_schema: dict[str, Any] = field(default_factory=dict)
     image_quality: dict[str, Any] = field(default_factory=dict)
     validation_report: dict[str, Any] = field(default_factory=dict)
     scene_details: dict[str, Any] = field(default_factory=dict)
@@ -159,6 +186,8 @@ class DocumentAnalysisResult:
             "domain": self.domain,
             "document_type": self.document_type,
             "doc_category": self.doc_category,
+            "schema_mode": self.schema_mode,
+            "structured_schema": self.structured_schema,
             "ocr_engine": self.ocr_engine,
             "redacted_pii": self.redacted_pii,
             "redacted_count": self.redacted_count,
@@ -300,21 +329,47 @@ def detect_document_format(data: bytes, filename: str = "") -> str:
     )
 
 
+def normalize_redacted_placeholders(text: str) -> str:
+    """Collapse accidental whitespace or duplicated adjacent [REDACTED_*] tokens."""
+    if not text:
+        return ""
+    norm = _MANGLED_REDACTED_RE.sub(
+        lambda m: f"[REDACTED_{m.group(1).upper().replace(' ', '')}]",
+        text,
+    )
+    # Collapse accidental MT-emitted repeats like '[REDACTED_EMAIL] @[REDACTED_EMAIL]'
+    norm = re.sub(
+        r"(\[REDACTED_[A-Z0-9_]+\])\s*(?:@\s*)?\1",
+        r"\1",
+        norm,
+    )
+    return norm
+
+
 def redact_document_pii(text: str) -> tuple[str, int]:
-    """Redact emails, UPI IDs, 12-digit IDs, Indian phones, and PAN identifiers."""
+    """Single-pass non-overlapping PII scrubber skipping already-redacted placeholders."""
     if not text:
         return "", 0
     count = 0
-    for pattern, token in (
-        (_EMAIL_RE, "[REDACTED_EMAIL]"),
-        (_UPI_RE, "[REDACTED_UPI]"),
-        (_AADHAAR_RE, "[REDACTED_ID]"),
-        (_PHONE_IN_RE, "[REDACTED_PHONE]"),
-        (_PAN_RE, "[REDACTED_PAN]"),
-    ):
-        text, n = pattern.subn(token, text)
-        count += n
-    return text, count
+
+    def _repl(match: re.Match[str]) -> str:
+        nonlocal count
+        group = match.lastgroup
+        if group == "SKIP":
+            return match.group(0)
+        count += 1
+        if group == "EMAIL":
+            return "[REDACTED_EMAIL]"
+        if group == "UPI":
+            return "[REDACTED_UPI]"
+        if group == "AADHAAR":
+            return "[REDACTED_ID]"
+        if group == "PHONE":
+            return "[REDACTED_PHONE]"
+        return "[REDACTED_PAN]"
+
+    scrubbed = _DOC_PII_UNION_RE.sub(_repl, text)
+    return scrubbed, count
 
 
 def detect_script_flores(text: str) -> str:
@@ -841,7 +896,7 @@ def _route_openai_vlm_endpoint(
     *,
     image: Image.Image,
     category: str,
-    timeout_s: float = 12.0,
+    timeout_s: float = 25.0,
 ) -> dict[str, Any] | None:
     """Stage 2 pluggable HTTP VLM caller for Ollama (GLM-OCR) or vLLM (PaddleOCR-VL-1.8).
 
@@ -1076,6 +1131,95 @@ class DocumentAIProcessor:
                 f"Corrupted or unreadable image payload: {exc}", status_code=400
             ) from exc
 
+    def _translate_single_segment(
+        self,
+        text: str,
+        *,
+        mt_stage: BaseMT,
+        src_flores: str,
+        tgt_flores: str,
+        domain: str,
+        cache: dict[str, str],
+        budget: list[int],
+        deadline: float,
+    ) -> str:
+        """Translate a segment while preserving every [REDACTED_*] PII token intact."""
+        cleaned = normalize_redacted_placeholders(text.strip())
+        if not cleaned or src_flores == tgt_flores:
+            return cleaned
+        if _EXISTING_REDACTED_RE.fullmatch(cleaned):
+            return cleaned
+        if not any(ch.isalpha() for ch in cleaned) or len(cleaned) <= 2:
+            return cleaned
+        if cleaned in cache:
+            return cache[cleaned]
+        if budget[0] <= 0 or time.perf_counter() >= deadline:
+            return cleaned
+
+        tags = _EXISTING_REDACTED_RE.findall(cleaned)
+        if not tags:
+            budget[0] -= 1
+            normed = self.tone_adapter.prepare_for_mt(cleaned, tone="neutral", domain=domain)
+            out = normalize_redacted_placeholders(
+                mt_stage.translate(normed, src_flores, tgt_flores).strip() or cleaned
+            )
+            cache[cleaned] = out
+            return out
+
+        # Replace inline [REDACTED_*] tags with atomic sentinels before MT,
+        # and verify 1-to-1 restoration afterward to block NMT token mangling.
+        sentinel_map: dict[str, str] = {}
+        idx_box = [0]
+
+        def _to_sentinel(match: re.Match[str]) -> str:
+            sentinel = f"⟦PII{idx_box[0]}⟧"
+            sentinel_map[sentinel] = match.group(0)
+            idx_box[0] += 1
+            return sentinel
+
+        masked_input = _EXISTING_REDACTED_RE.sub(_to_sentinel, cleaned)
+        budget[0] -= 1
+        normed = self.tone_adapter.prepare_for_mt(masked_input, tone="neutral", domain=domain)
+        candidate = mt_stage.translate(normed, src_flores, tgt_flores).strip()
+
+        sentinel_ok = bool(candidate) and all(
+            candidate.count(sent) == 1 for sent in sentinel_map
+        )
+        if sentinel_ok:
+            restored = candidate
+            for sent, orig_tag in sentinel_map.items():
+                restored = restored.replace(sent, f" {orig_tag} ")
+            restored = re.sub(r"\s{2,}", " ", restored).strip()
+            restored = normalize_redacted_placeholders(restored)
+            if all(restored.count(t) == tags.count(t) for t in set(tags)):
+                cache[cleaned] = restored
+                return restored
+
+        # Deterministic fallback if IndicTrans2 dropped, duplicated, or altered any sentinel:
+        # split cleanly around [REDACTED_*] tokens and translate only clean natural text slices.
+        parts = _EXISTING_REDACTED_RE.split(cleaned)
+        rebuilt: list[str] = []
+        for pos, piece in enumerate(parts):
+            piece_clean = piece.strip()
+            if piece_clean:
+                if any(ch.isalpha() for ch in piece_clean) and len(piece_clean) > 2:
+                    if budget[0] > 0 and time.perf_counter() < deadline:
+                        budget[0] -= 1
+                        sub_norm = self.tone_adapter.prepare_for_mt(
+                            piece_clean, tone="neutral", domain=domain
+                        )
+                        sub_tx = mt_stage.translate(sub_norm, src_flores, tgt_flores).strip()
+                        rebuilt.append(normalize_redacted_placeholders(sub_tx or piece_clean))
+                    else:
+                        rebuilt.append(piece_clean)
+                else:
+                    rebuilt.append(piece_clean)
+            if pos < len(tags):
+                rebuilt.append(tags[pos])
+        joined = normalize_redacted_placeholders(" ".join(rebuilt).strip())
+        cache[cleaned] = joined
+        return joined
+
     def _translate_blocks(
         self,
         *,
@@ -1091,22 +1235,16 @@ class DocumentAIProcessor:
         deadline = time.perf_counter() + MAX_TRANSLATE_WALL_S
 
         def _tx(text: str) -> str:
-            cleaned = text.strip()
-            if not cleaned or src_flores == tgt_flores:
-                return cleaned
-            if cleaned.startswith("[REDACTED_") and cleaned.endswith("]"):
-                return cleaned
-            if not any(ch.isalpha() for ch in cleaned) or len(cleaned) <= 2:
-                return cleaned
-            if cleaned in cache:
-                return cache[cleaned]
-            if budget[0] <= 0 or time.perf_counter() >= deadline:
-                return cleaned
-            budget[0] -= 1
-            normed = self.tone_adapter.prepare_for_mt(cleaned, tone="neutral", domain=domain)
-            out = mt_stage.translate(normed, src_flores, tgt_flores).strip() or cleaned
-            cache[cleaned] = out
-            return out
+            return self._translate_single_segment(
+                text,
+                mt_stage=mt_stage,
+                src_flores=src_flores,
+                tgt_flores=tgt_flores,
+                domain=domain,
+                cache=cache,
+                budget=budget,
+                deadline=deadline,
+            )
 
         tx_blocks: list[DocumentBlock] = [
             DocumentBlock(kind=blk.kind, text=_tx(blk.text), level=blk.level)
@@ -1179,6 +1317,7 @@ class DocumentAIProcessor:
         filename: str = "document.txt",
         target_lang: str = "hi",
         domain: str = "general",
+        schema_mode: str = "auto",
         redact_pii: bool = True,
         translate: bool = True,
         generate_audio: bool = False,
@@ -1188,6 +1327,7 @@ class DocumentAIProcessor:
         """Ingest, enhance, classify, OCR/VLM, validate checksums, redact PII & translate."""
         t0 = time.perf_counter()
         fmt = detect_document_format(data, filename)
+        schema_clean = resolve_schema_mode(schema_mode)
         domain_clean = domain.strip().lower()
         tone_domain = "general" if domain_clean in {"picture", "scene", "id", "id_kyc"} else domain
         parsed_domain = self.tone_adapter.parse_domain(tone_domain).value
@@ -1202,6 +1342,7 @@ class DocumentAIProcessor:
         doc_category = classify_document_category(
             raw_text, fmt=fmt, domain=domain_clean, ocr_engine=ocr_engine
         )
+        doc_category = apply_schema_mode_to_category(doc_category, schema_clean)
         blocks_pre, fields_pre, _ = parse_document_layout(raw_text)
         tables_pre = [
             b.table.to_dict() for b in blocks_pre if b.kind == "table" and b.table is not None
@@ -1235,6 +1376,14 @@ class DocumentAIProcessor:
 
         src_flores = detect_script_flores(raw_text)
         blocks, fields, doc_type = parse_document_layout(raw_text)
+        if schema_clean == "govt_circular":
+            doc_type = "govt_notice"
+        elif schema_clean == "id_card" or schema_clean == "banking_kyc":
+            doc_type = "id_form"
+        elif schema_clean == "gst_invoice":
+            doc_type = "invoice"
+        elif schema_clean == "medical_prescription":
+            doc_type = "prescription"
         tables = [b.table for b in blocks if b.kind == "table" and b.table is not None]
         markdown = render_blocks_markdown(blocks)
         html_doc = render_blocks_html(blocks)
@@ -1264,6 +1413,18 @@ class DocumentAIProcessor:
             tx_plain, extra_r1 = redact_document_pii(tx_plain)
             tx_markdown, extra_r2 = redact_document_pii(tx_markdown)
             redacted_count += extra_r1 + extra_r2
+        tx_plain = normalize_redacted_placeholders(tx_plain)
+        tx_markdown = normalize_redacted_placeholders(tx_markdown)
+
+        structured_schema = build_structured_schema(
+            schema_mode=schema_clean,
+            doc_category=doc_category,
+            doc_type=doc_type,
+            fields=fields,
+            tables=[t.to_dict() for t in tables],
+            validation_report=validation_report,
+            scene_details=scene_details,
+        )
 
         summary = self.build_speech_summary(tx_blocks)
         wav_b64: str | None = None
@@ -1288,6 +1449,8 @@ class DocumentAIProcessor:
             domain=parsed_domain,
             document_type=doc_type,
             doc_category=doc_category,
+            schema_mode=schema_clean,
+            structured_schema=structured_schema,
             ocr_engine=ocr_engine,
             redacted_pii=redact_pii,
             redacted_count=redacted_count,
@@ -1312,3 +1475,377 @@ class DocumentAIProcessor:
             validation_report=validation_report,
             scene_details=scene_details,
         )
+
+
+def resolve_schema_mode(raw_schema: str | None) -> str:
+    """Validate and normalize structured Document AI extraction schema template."""
+    cleaned = (raw_schema or "auto").strip().lower()
+    if cleaned not in SCHEMA_MODES:
+        raise ValueError(
+            f"Unsupported schema_mode {raw_schema!r}; expected {', '.join(SCHEMA_MODES)}"
+        )
+    return cleaned
+
+
+def apply_schema_mode_to_category(doc_category: str, schema_mode: str) -> str:
+    """Apply explicit user schema selection onto classified category."""
+    if schema_mode == "auto":
+        return doc_category
+    mapping = {
+        "id_card": doc_category if doc_category.startswith("ID_") else "ID_PASSPORT_DL",
+        "gst_invoice": "GST_INVOICE",
+        "medical_prescription": "MEDICAL_PRESCRIPTION",
+        "banking_kyc": "DIGITAL_DOC" if doc_category == "DIGITAL_DOC" else doc_category,
+        "govt_circular": "DIGITAL_DOC" if doc_category == "DIGITAL_DOC" else doc_category,
+        "general_picture": "GENERAL_PICTURE",
+    }
+    return mapping.get(schema_mode, doc_category)
+
+
+def build_structured_schema(
+    *,
+    schema_mode: str,
+    doc_category: str,
+    doc_type: str,
+    fields: dict[str, str],
+    tables: list[dict[str, Any]],
+    validation_report: dict[str, Any],
+    scene_details: dict[str, Any],
+) -> dict[str, Any]:
+    """Build Sarvam-style typed JSON extraction payload strictly from scrubbed RAM fields."""
+    resolved = schema_mode
+    if resolved == "auto":
+        if doc_category.startswith("ID_"):
+            resolved = "id_card"
+        elif doc_category in {"GST_INVOICE", "RECEIPT"} or doc_type == "invoice":
+            resolved = "gst_invoice"
+        elif doc_category == "MEDICAL_PRESCRIPTION" or doc_type == "prescription":
+            resolved = "medical_prescription"
+        elif doc_type == "govt_notice":
+            resolved = "govt_circular"
+        elif doc_category == "GENERAL_PICTURE":
+            resolved = "general_picture"
+        else:
+            resolved = "banking_kyc" if doc_type == "id_form" else "auto"
+
+    return {
+        "schema_template": resolved,
+        "doc_category": doc_category,
+        "document_type": doc_type,
+        "key_fields": dict(fields),
+        "tables_count": len(tables),
+        "checksum_checks_passed": int(validation_report.get("checks_passed", 0)),
+        "checksum_checks_total": int(validation_report.get("checks_total", 0)),
+        "needs_human_review": bool(validation_report.get("needs_human_review", False)),
+        "has_scene_details": bool(scene_details),
+    }
+
+
+def _safe_export_stem(filename: str) -> str:
+    base = os.path.basename(filename.strip() or "vaanisetu_document")
+    stem = re.sub(r"\.[A-Za-z0-9]{1,8}$", "", base)
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", stem).strip("._-")
+    return (cleaned or "vaanisetu_document")[:80]
+
+
+def build_exported_document(
+    *,
+    export_format: str,
+    filename: str = "vaanisetu_document",
+    target_lang_code: str = "hi",
+    target_lang_name: str = "Hindi",
+    markdown_text: str = "",
+    html_text: str = "",
+    csv_text: str = "",
+    fields: dict[str, str] | None = None,
+    doc_category: str = "DIGITAL_DOC",
+    validation_report: dict[str, Any] | None = None,
+) -> tuple[bytes, str, str]:
+    """Generate downloadable DOCX / print-HTML / MD / JSON / CSV strictly in RAM (0 B disk)."""
+    fmt = export_format.strip().lower()
+    if fmt not in {"docx", "html", "md", "json", "csv"}:
+        raise ValueError("Unsupported export_format; expected docx, html, md, json, or csv")
+
+    stem = _safe_export_stem(filename)
+    lang_tag = re.sub(r"[^a-z0-9_-]+", "", target_lang_code.lower()) or "out"
+    blocks, parsed_fields, _ = parse_document_layout(markdown_text or "")
+    merged_fields = {**(fields or {}), **parsed_fields}
+
+    if fmt == "md":
+        content = (markdown_text or "").strip() + "\n"
+        return content.encode("utf-8"), f"{stem}.{lang_tag}.md", "text/markdown; charset=utf-8"
+
+    if fmt == "csv":
+        if csv_text.strip():
+            payload_csv = csv_text.strip() + "\n"
+        else:
+            tables = [b.table for b in blocks if b.kind == "table" and b.table is not None]
+            payload_csv = (_tables_to_csv(tables) or "Section,Content\nSummary,Empty\n") + "\n"
+        return payload_csv.encode("utf-8"), f"{stem}.{lang_tag}.csv", "text/csv; charset=utf-8"
+
+    if fmt == "json":
+        obj = {
+            "brand": "VaaniSetu Document AI (© 2026 Quantum Mind Network)",
+            "filename": stem,
+            "target_lang": lang_tag,
+            "target_language_name": target_lang_name,
+            "doc_category": doc_category,
+            "bytes_stored_on_disk": 0,
+            "fields": merged_fields,
+            "markdown": markdown_text,
+            "tables": [
+                b.table.to_dict() for b in blocks if b.kind == "table" and b.table is not None
+            ],
+            "validation_report": validation_report or {},
+        }
+        return (
+            (json.dumps(obj, indent=2, ensure_ascii=False) + "\n").encode("utf-8"),
+            f"{stem}.{lang_tag}.json",
+            "application/json; charset=utf-8",
+        )
+
+    if fmt == "html":
+        safe_body = render_blocks_html(blocks) if blocks else html_text
+        # Strip any residual active tags unconditionally as defense-in-depth
+        safe_body = re.sub(
+            r"<\s*(?:script|iframe|object)\b.*?>.*?</\s*(?:script|iframe|object)\s*>",
+            "",
+            safe_body,
+            flags=re.I | re.S,
+        )
+        safe_title = html.escape(f"{stem} — VaaniSetu ({target_lang_name})", quote=True)
+        safe_cat = html.escape(doc_category, quote=True)
+        safe_lang = html.escape(target_lang_name, quote=True)
+        html_doc = (
+            '<!DOCTYPE html>\n<html lang="en">\n<head>\n'
+            '<meta charset="utf-8" />\n'
+            f"<title>{safe_title}</title>\n"
+            "<style>"
+            "body{font-family:'Plus Jakarta Sans','Noto Sans',"
+            "'Noto Sans Devanagari','Noto Sans Tamil',sans-serif;"
+            "max-width:860px;margin:32px auto;padding:0 20px;color:#0F172A;line-height:1.55;}"
+            "h1,h2,h3{color:#14244B;margin-top:1.2em;}"
+            ".meta{font-size:12px;color:#475569;border-bottom:1px solid #E2DDD3;"
+            "padding-bottom:8px;margin-bottom:16px;}"
+            "table{width:100%;border-collapse:collapse;margin:14px 0;font-size:13.5px;}"
+            "th,td{border:1px solid #CBD5E1;padding:7px 10px;text-align:left;}"
+            "th{background:#F2EDE4;color:#14244B;}"
+            "@media print{body{margin:12mm;} .no-print{display:none;}}"
+            "</style>\n</head>\n<body>\n"
+            f'<div class="meta"><strong>VaaniSetu Document AI</strong> · {safe_cat}'
+            f" · {safe_lang} · 0 B Stored on Disk (DPDP Safe)</div>\n"
+            f"{safe_body}\n"
+            "</body>\n</html>\n"
+        )
+        return html_doc.encode("utf-8"), f"{stem}.{lang_tag}.print.html", "text/html; charset=utf-8"
+
+    # fmt == "docx" -> RAM-only OOXML generation via python-docx
+    import docx  # noqa: PLC0415
+
+    document = docx.Document()
+    header_para = document.add_paragraph()
+    header_run = header_para.add_run(
+        f"VaaniSetu Document AI · {doc_category} · {target_lang_name} · 0 B Stored on Disk"
+    )
+    header_run.italic = True
+    if not blocks and markdown_text.strip():
+        document.add_paragraph(markdown_text.strip())
+    for blk in blocks:
+        if blk.kind == "heading":
+            document.add_heading(blk.text, level=max(1, min(4, blk.level)))
+        elif blk.kind == "list_item":
+            document.add_paragraph(blk.text, style="List Bullet")
+        elif blk.kind == "table" and blk.table is not None:
+            headers = blk.table.headers
+            rows = blk.table.rows
+            col_count = max(1, len(headers), max((len(r) for r in rows), default=0))
+            tbl = document.add_table(rows=1 + len(rows), cols=col_count)
+            tbl.style = "Table Grid"
+            for ci in range(col_count):
+                tbl.rows[0].cells[ci].text = headers[ci] if ci < len(headers) else ""
+            for ri, row in enumerate(rows, start=1):
+                for ci in range(col_count):
+                    tbl.rows[ri].cells[ci].text = row[ci] if ci < len(row) else ""
+        elif blk.text.strip():
+            document.add_paragraph(blk.text)
+
+    out_buf = io.BytesIO()
+    document.save(out_buf)
+    return (
+        out_buf.getvalue(),
+        f"{stem}.{lang_tag}.docx",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    )
+
+
+_QA_STOPWORDS = frozenset(
+    {
+        "the",
+        "is",
+        "are",
+        "was",
+        "were",
+        "what",
+        "when",
+        "where",
+        "which",
+        "who",
+        "how",
+        "why",
+        "this",
+        "that",
+        "these",
+        "those",
+        "in",
+        "on",
+        "at",
+        "to",
+        "of",
+        "for",
+        "by",
+        "and",
+        "or",
+        "do",
+        "does",
+        "did",
+        "need",
+        "any",
+        "my",
+        "me",
+        "can",
+        "please",
+        "tell",
+        "document",
+    }
+)
+
+
+def answer_document_question(
+    *,
+    extracted_markdown: str,
+    translated_markdown: str = "",
+    question: str,
+    target_lang: str = "hi",
+    mt_stage: BaseMT | None = None,
+    tts_stage: BaseTTS | None = None,
+    speak_answer: bool = False,
+    resolver: HometownResolver | None = None,
+    tone_adapter: RegisterToneAdapter | None = None,
+) -> dict[str, Any]:
+    """Answer user questions strictly grounded in extracted document text (stateless RAM-only)."""
+    t0 = time.perf_counter()
+    shared_resolver = resolver or HometownResolver()
+    shared_tone = tone_adapter or RegisterToneAdapter()
+    target_match = shared_resolver.resolve(target_lang)
+    tgt_lang = target_match.language
+
+    clean_q, _ = redact_document_pii(question.strip())
+    clean_extracted, _ = redact_document_pii(extracted_markdown.strip())
+    clean_translated, _ = redact_document_pii(translated_markdown.strip())
+    corpus = clean_extracted or clean_translated
+    if not corpus:
+        raise DocumentValidationError(
+            "Provide extracted_markdown or translated_markdown before asking a question.",
+            status_code=400,
+        )
+
+    blocks, _, _ = parse_document_layout(clean_extracted or clean_translated)
+    tx_blocks, _, _ = (
+        parse_document_layout(clean_translated) if clean_translated else ([], {}, "general")
+    )
+
+    candidates: list[str] = []
+    for blk in blocks:
+        if blk.kind in {"heading", "list_item", "paragraph"} and blk.text.strip():
+            candidates.append(blk.text.strip())
+        elif blk.kind == "table" and blk.table is not None:
+            for row in blk.table.rows:
+                hdrs = blk.table.headers
+                row_txt = ", ".join(
+                    f"{hdrs[i] if i < len(hdrs) else f'Col {i + 1}'}: {cell}"
+                    for i, cell in enumerate(row)
+                    if cell.strip()
+                )
+                if row_txt:
+                    candidates.append(row_txt)
+    if not candidates:
+        candidates = [ln.strip() for ln in corpus.splitlines() if ln.strip()]
+
+    tx_candidates: list[str] = [
+        b.text.strip()
+        for b in tx_blocks
+        if b.kind in {"heading", "list_item", "paragraph"} and b.text.strip()
+    ]
+
+    q_tokens = {
+        tok
+        for tok in re.findall(r"[^\W_]{2,}", clean_q.lower())
+        if tok not in _QA_STOPWORDS
+    }
+
+    scored: list[tuple[float, int, str]] = []
+    for idx, cand in enumerate(candidates[:200]):
+        search_blob = cand.lower()
+        if idx < len(tx_candidates):
+            search_blob += " " + tx_candidates[idx].lower()
+        cand_tokens = set(re.findall(r"[^\W_]{2,}", search_blob))
+        overlap = len(q_tokens & cand_tokens)
+        substr_hits = sum(0.5 for tok in q_tokens if len(tok) >= 4 and tok in search_blob)
+        score = float(overlap) + substr_hits
+        if score > 0:
+            scored.append((score, idx, cand))
+
+    scored.sort(key=lambda item: (-item[0], item[1]))
+    grounded = bool(scored)
+    top_quotes = [item[2] for item in scored[:3]] if scored else candidates[:2]
+    if grounded:
+        answer_source = "Based on this document: " + " | ".join(top_quotes)
+    else:
+        answer_source = (
+            "No exact match found for that wording; key document summary: "
+            + " | ".join(top_quotes)
+        )
+    answer_source = normalize_redacted_placeholders(redact_document_pii(answer_source)[0])
+
+    src_flores = detect_script_flores(answer_source)
+    if mt_stage is not None and src_flores != tgt_lang.flores_code:
+        helper_proc = DocumentAIProcessor(resolver=shared_resolver, tone_adapter=shared_tone)
+        answer_tx = helper_proc._translate_single_segment(
+            answer_source,
+            mt_stage=mt_stage,
+            src_flores=src_flores,
+            tgt_flores=tgt_lang.flores_code,
+            domain="general",
+            cache={},
+            budget=[8],
+            deadline=time.perf_counter() + 8.0,
+        )
+        answer_tx = normalize_redacted_placeholders(redact_document_pii(answer_tx)[0])
+    else:
+        answer_tx = answer_source
+
+    wav_b64: str | None = None
+    sample_rate = 24_000
+    if speak_answer and tts_stage is not None and answer_tx.strip():
+        wav_bytes, sample_rate = DocumentAIProcessor.synthesize_audio_wav(
+            text=answer_tx,
+            tts_stage=tts_stage,
+            target_lang_code=tgt_lang.code,
+            speaker=tgt_lang.female_voice,
+        )
+        if wav_bytes:
+            wav_b64 = base64.b64encode(wav_bytes).decode("ascii")
+
+    return {
+        "question": clean_q,
+        "target_lang": tgt_lang.code,
+        "target_language_name": tgt_lang.name,
+        "grounded": grounded,
+        "answer": answer_tx,
+        "answer_source": answer_source,
+        "quotes": top_quotes,
+        "audio_wav_b64": wav_b64,
+        "sample_rate_hz": sample_rate,
+        "bytes_stored_on_disk": 0,
+        "processing_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+    }

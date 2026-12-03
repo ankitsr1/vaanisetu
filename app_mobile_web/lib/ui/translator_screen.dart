@@ -1312,107 +1312,125 @@ class _TranslatorScreenState extends State<TranslatorScreen>
         autofocus: true,
         child: Scaffold(
           appBar: AppBar(
-            titleSpacing: isCompactPhone ? 12 : 16,
-            title: Row(
-              children: <Widget>[
-                Container(
-                  padding: const EdgeInsets.all(2),
-                  decoration: BoxDecoration(
-                    color: const Color(0xFF0E1B3B),
-                    borderRadius: BorderRadius.circular(11),
-                    border: Border.all(color: Colors.white.withValues(alpha: 0.24)),
+            automaticallyImplyLeading: false,
+            titleSpacing: 0,
+            actions: const <Widget>[],
+            title: Padding(
+              padding: EdgeInsets.symmetric(horizontal: isCompactPhone ? 10 : 16),
+              child: Row(
+                children: <Widget>[
+                  Container(
+                    padding: const EdgeInsets.all(2),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF0E1B3B),
+                      borderRadius: BorderRadius.circular(11),
+                      border: Border.all(color: Colors.white.withValues(alpha: 0.24)),
+                    ),
+                    child: VaaniSetuBrandLogo.mark(
+                      size: isCompactPhone ? 28 : 32,
+                      onDarkSurface: true,
+                      borderRadius: 8,
+                    ),
                   ),
-                  child: VaaniSetuBrandLogo.mark(
-                    size: isCompactPhone ? 28 : 32,
-                    onDarkSurface: true,
-                    borderRadius: 8,
-                  ),
-                ),
-                SizedBox(width: isCompactPhone ? 8 : 10),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: <Widget>[
-                      Text(
-                        kAppBrandName,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: isCompactPhone ? 16 : 17,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                      GestureDetector(
-                        onTap: widget.onOpenHometownPicker,
-                        child: Text(
-                          isCompactPhone
-                              ? 'To: ${widget.targetMatch.hometown?.city ?? widget.targetMatch.language.name} (${widget.targetMatch.language.code.toUpperCase()})'
-                              : 'To: ${widget.targetMatch.shortLocationLabel} · Change',
+                  SizedBox(width: isCompactPhone ? 8 : 10),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: <Widget>[
+                        Text(
+                          kAppBrandName,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: const TextStyle(fontSize: 11.5, color: Colors.white70),
+                          style: TextStyle(
+                            fontSize: isCompactPhone ? 15.5 : 17,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        GestureDetector(
+                          onTap: widget.onOpenHometownPicker,
+                          child: Text(
+                            isCompactPhone
+                                ? 'To: ${widget.targetMatch.hometown?.city ?? widget.targetMatch.language.name} (${widget.targetMatch.language.code.toUpperCase()})'
+                                : 'To: ${widget.targetMatch.shortLocationLabel} · Change',
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(fontSize: 11.5, color: Colors.white70),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      Tooltip(
+                        message: 'Face-to-Face Split View',
+                        child: TextButton.icon(
+                          key: const Key('split_mode_toggle'),
+                          style: TextButton.styleFrom(
+                            foregroundColor: Colors.white,
+                            backgroundColor: _isFaceToFaceMode
+                                ? scheme.secondary
+                                : Colors.white.withValues(alpha: 0.12),
+                            padding: EdgeInsets.symmetric(
+                              horizontal: isCompactPhone ? 8 : 10,
+                              vertical: 6,
+                            ),
+                            minimumSize: Size.zero,
+                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(20),
+                            ),
+                          ),
+                          onPressed: () =>
+                              setState(() => _isFaceToFaceMode = !_isFaceToFaceMode),
+                          icon: const Icon(Icons.screen_rotation_rounded, size: 15),
+                          label: Text(
+                            isCompactPhone ? 'Split' : 'Face-to-Face',
+                            style: const TextStyle(fontSize: 12),
+                          ),
                         ),
                       ),
+                      if (widget.settingsStore != null && !hasDesktopRail)
+                        IconButton(
+                          key: const Key('appbar_theme_toggle'),
+                          tooltip: isDarkTheme ? 'Switch to Light Mode' : 'Switch to Dark Mode',
+                          visualDensity: VisualDensity.compact,
+                          padding: const EdgeInsets.all(6),
+                          constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+                          icon: Icon(
+                            isDarkTheme ? Icons.light_mode_rounded : Icons.dark_mode_rounded,
+                          ),
+                          onPressed: () {
+                            unawaited(
+                              widget.settingsStore!.update(
+                                settings.copyWith(
+                                  themeMode: isDarkTheme ? ThemeMode.light : ThemeMode.dark,
+                                ),
+                              ),
+                            );
+                          },
+                        ),
+                      if (widget.settingsStore != null)
+                        IconButton(
+                          key: const Key('open_settings_button'),
+                          tooltip: 'Settings',
+                          visualDensity: VisualDensity.compact,
+                          padding: const EdgeInsets.all(6),
+                          constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+                          icon: const Icon(Icons.tune_rounded),
+                          onPressed: () => showVaaniSettingsSheet(
+                            context,
+                            settingsStore: widget.settingsStore!,
+                          ),
+                        ),
                     ],
                   ),
-                ),
-              ],
-            ),
-            actions: <Widget>[
-              Padding(
-                padding: const EdgeInsets.only(right: 2),
-                child: Tooltip(
-                  message: 'Face-to-Face Split View',
-                  child: TextButton.icon(
-                    key: const Key('split_mode_toggle'),
-                    style: TextButton.styleFrom(
-                      foregroundColor: Colors.white,
-                      backgroundColor: _isFaceToFaceMode
-                          ? scheme.secondary
-                          : Colors.white.withValues(alpha: 0.12),
-                      padding: EdgeInsets.symmetric(
-                        horizontal: isCompactPhone ? 8 : 10,
-                        vertical: 6,
-                      ),
-                      minimumSize: Size.zero,
-                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-                    ),
-                    onPressed: () => setState(() => _isFaceToFaceMode = !_isFaceToFaceMode),
-                    icon: const Icon(Icons.screen_rotation_rounded, size: 15),
-                    label: Text(
-                      isCompactPhone ? 'Split' : 'Face-to-Face',
-                      style: const TextStyle(fontSize: 12),
-                    ),
-                  ),
-                ),
+                ],
               ),
-              if (widget.settingsStore != null && !hasDesktopRail)
-                IconButton(
-                  key: const Key('appbar_theme_toggle'),
-                  tooltip: isDarkTheme ? 'Switch to Light Mode' : 'Switch to Dark Mode',
-                  icon: Icon(isDarkTheme ? Icons.light_mode_rounded : Icons.dark_mode_rounded),
-                  onPressed: () {
-                    unawaited(
-                      widget.settingsStore!.update(
-                        settings.copyWith(
-                          themeMode: isDarkTheme ? ThemeMode.light : ThemeMode.dark,
-                        ),
-                      ),
-                    );
-                  },
-                ),
-              if (widget.settingsStore != null)
-                IconButton(
-                  key: const Key('open_settings_button'),
-                  tooltip: 'Settings',
-                  icon: const Icon(Icons.tune_rounded),
-                  onPressed: () => showVaaniSettingsSheet(
-                    context,
-                    settingsStore: widget.settingsStore!,
-                  ),
-                ),
-            ],
+            ),
           ),
           body: SafeArea(
             child: Center(

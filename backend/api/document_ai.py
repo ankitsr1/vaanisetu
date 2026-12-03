@@ -15,13 +15,17 @@ from backend.pipeline.document_ai import (
     MAX_DOC_PAGES,
     MAX_DOC_UPLOAD_BYTES,
     MAX_SPEAK_CHARS,
+    SCHEMA_MODES,
     DocumentAIProcessor,
     DocumentValidationError,
+    answer_document_question,
+    build_exported_document,
 )
 from backend.pipeline.register_agent import RegisterToneAdapter
 from backend.security.guard import SecurityPolicy, SlidingWindowRateLimiter
 
 DEFAULT_DOCS_PER_MIN_LIMIT = 10
+MAX_EXPORT_TEXT_CHARS = 120_000
 
 
 class DocumentSpeakRequest(BaseModel):
@@ -30,6 +34,31 @@ class DocumentSpeakRequest(BaseModel):
     text: str = Field(..., min_length=1, max_length=MAX_SPEAK_CHARS)
     target_lang: str = Field(default="hi", min_length=2, max_length=24)
     speaker: str = Field(default="auto", max_length=40)
+
+
+class DocumentExportRequest(BaseModel):
+    """Validated stateless export request generating DOCX / print-HTML / MD / JSON / CSV."""
+
+    export_format: str = Field(..., min_length=2, max_length=8)
+    filename: str = Field(default="vaanisetu_document", max_length=160)
+    target_lang: str = Field(default="hi", min_length=2, max_length=24)
+    target_language_name: str = Field(default="Hindi", max_length=64)
+    doc_category: str = Field(default="DIGITAL_DOC", max_length=48)
+    markdown: str = Field(default="", max_length=MAX_EXPORT_TEXT_CHARS)
+    html: str = Field(default="", max_length=MAX_EXPORT_TEXT_CHARS)
+    csv: str = Field(default="", max_length=MAX_EXPORT_TEXT_CHARS)
+    fields: dict[str, str] = Field(default_factory=dict)
+    validation_report: dict[str, Any] = Field(default_factory=dict)
+
+
+class DocumentQARequest(BaseModel):
+    """Validated stateless Ask-This-Document question request (with optional 24 kHz voice)."""
+
+    extracted_markdown: str = Field(default="", max_length=MAX_EXPORT_TEXT_CHARS)
+    translated_markdown: str = Field(default="", max_length=MAX_EXPORT_TEXT_CHARS)
+    question: str = Field(..., min_length=2, max_length=500)
+    target_lang: str = Field(default="hi", min_length=2, max_length=24)
+    speak_answer: bool = Field(default=False)
 
 
 def create_document_ai_router(
@@ -99,12 +128,16 @@ def create_document_ai_router(
                 "vlm_routing_glm_ocr_paddle_vl",
                 "indian_id_gst_tax_checksums",
                 "general_picture_scene_mode",
+                "structured_schema_templates",
+                "translated_docx_html_exports",
+                "grounded_document_qa_24khz",
                 "layout_reading_order",
                 "table_markdown_csv_json",
                 "key_value_fields",
                 "direct_22x22_translation",
                 "voice_read_aloud_24khz",
             ],
+            "schema_modes": list(SCHEMA_MODES),
         }
 
     @router.post("/process")
@@ -113,6 +146,7 @@ def create_document_ai_router(
         file: Annotated[UploadFile, File(...)],
         target_lang: Annotated[str, Form()] = "hi",
         domain: Annotated[str, Form()] = "general",
+        schema_mode: Annotated[str, Form()] = "auto",
         output_format: Annotated[str, Form()] = "all",
         redact_pii: Annotated[bool, Form()] = True,
         translate: Annotated[bool, Form()] = True,
@@ -143,6 +177,7 @@ def create_document_ai_router(
                     filename=file.filename or "upload.bin",
                     target_lang=target_lang,
                     domain=domain,
+                    schema_mode=schema_mode,
                     redact_pii=redact_pii,
                     translate=translate,
                     generate_audio=generate_audio,
@@ -155,6 +190,59 @@ def create_document_ai_router(
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
         return result.to_dict(output_format=fmt_norm)
+
+    @router.post("/export")
+    async def export_document(request: Request, payload: DocumentExportRequest) -> Response:
+        _guard_http(request)
+        try:
+            content, dl_name, media_type = await asyncio.to_thread(
+                build_exported_document,
+                export_format=payload.export_format,
+                filename=payload.filename,
+                target_lang_code=payload.target_lang,
+                target_lang_name=payload.target_language_name,
+                markdown_text=payload.markdown,
+                html_text=payload.html,
+                csv_text=payload.csv,
+                fields=payload.fields,
+                doc_category=payload.doc_category,
+                validation_report=payload.validation_report,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        return Response(
+            content=content,
+            media_type=media_type,
+            headers={
+                "Content-Disposition": f'attachment; filename="{dl_name}"',
+                "X-VaaniSetu-Disk-Bytes": "0",
+                "Cache-Control": "no-store",
+            },
+        )
+
+    @router.post("/qa")
+    async def qa_document(request: Request, payload: DocumentQARequest) -> dict[str, Any]:
+        _guard_http(request)
+        try:
+            async with shared_sem:
+                rt = await asyncio.to_thread(runtime_getter)
+                return await asyncio.to_thread(
+                    answer_document_question,
+                    extracted_markdown=payload.extracted_markdown,
+                    translated_markdown=payload.translated_markdown,
+                    question=payload.question,
+                    target_lang=payload.target_lang,
+                    mt_stage=rt.mt,
+                    tts_stage=rt.tts if payload.speak_answer else None,
+                    speak_answer=payload.speak_answer,
+                    resolver=shared_resolver,
+                    tone_adapter=shared_tone,
+                )
+        except DocumentValidationError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @router.post("/speak")
     async def speak_document(request: Request, payload: DocumentSpeakRequest) -> Response:

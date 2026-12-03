@@ -16,6 +16,7 @@ from backend.pipeline.document_ai import (
     DocumentValidationError,
     classify_document_category,
     detect_document_format,
+    redact_document_pii,
 )
 from backend.pipeline.image_enhancer import enhance_document_image
 from backend.pipeline.indian_validators import (
@@ -240,3 +241,147 @@ def test_fastapi_endpoints_expose_v2_capabilities_and_blurred_image_route() -> N
     assert parsed["image_quality"]["blur_detected"] is True
     assert parsed["doc_category"] == "GENERAL_PICTURE"
     assert parsed["bytes_stored_on_disk"] == 0
+
+
+class _ManglingIndicMT(BaseMT):
+    """Simulates NMT corrupting inline placeholder underscores or duplicating @ tokens."""
+
+    def translate(self, text: str, src_flores: str, tgt_flores: str) -> str:
+        _ = (src_flores, tgt_flores)
+        if "⟦PII" in text:
+            return text.replace("⟦PII0⟧", "⟦PII0⟧ @⟦PII0⟧")
+        return f"[HI] {text}"
+
+
+def test_non_overlapping_pii_redaction_and_mt_placeholder_preservation() -> None:
+    src = (
+        "# Student Visa Guide\n"
+        "Email visa@university.edu.my or accounts@sbi.co.in, or pay fees@okaxis.\n"
+        "Call +91-9810012345 if urgent."
+    )
+    scrubbed1, count1 = redact_document_pii(src)
+    assert count1 == 4
+    assert scrubbed1.count("[REDACTED_EMAIL]") == 2
+    assert scrubbed1.count("[REDACTED_UPI]") == 1
+    assert "[REDACTED_PHONE]" in scrubbed1
+    assert "university.edu.my" not in scrubbed1
+    assert "sbi.co.in" not in scrubbed1
+    # Re-running scrub skips existing [REDACTED_*] tokens without double-counting
+    scrubbed2, count2 = redact_document_pii(scrubbed1)
+    assert count2 == 0
+    assert scrubbed2 == scrubbed1
+
+    proc = DocumentAIProcessor()
+    res = proc.process_document(
+        data=src.encode("utf-8"),
+        filename="visa.md",
+        target_lang="hi",
+        schema_mode="govt_circular",
+        redact_pii=True,
+        translate=True,
+        mt_stage=_ManglingIndicMT(),
+    )
+    assert "[REDACTED _ EMAIL]" not in res.translated_markdown
+    assert "@[REDACTED_EMAIL]" not in res.translated_markdown
+    assert res.translated_markdown.count("[REDACTED_EMAIL]") == 2
+    assert res.translated_markdown.count("[REDACTED_UPI]") == 1
+    assert res.structured_schema["schema_template"] == "govt_circular"
+
+
+def test_document_export_docx_html_and_grounded_qa_with_24khz_voice() -> None:
+    import base64
+    import wave
+
+    app = create_app(runtime=build_mock_runtime())
+    client = TestClient(app)
+
+    caps = client.get("/v1/documents/capabilities")
+    assert caps.status_code == 200
+    assert "grounded_document_qa_24khz" in caps.json()["features"]
+    assert "gst_invoice" in caps.json()["schema_modes"]
+
+    # Export DOCX (PK zip opened back cleanly via python-docx)
+    exp_docx = client.post(
+        "/v1/documents/export",
+        json={
+            "export_format": "docx",
+            "filename": "../visa_guide.pdf",
+            "target_lang": "hi",
+            "target_language_name": "Hindi",
+            "doc_category": "DIGITAL_DOC",
+            "markdown": (
+                "# छात्र वीजा गाइड\n\n"
+                "- पासपोर्ट की प्रति जमा करें\n\n"
+                "| शुल्क | राशि |\n| --- | --- |\n| प्रोसेसिंग | 2500 |\n"
+            ),
+            "fields": {"Category": "Student Visa"},
+        },
+        headers={"Origin": "https://vaanisetu.pages.dev"},
+    )
+    assert exp_docx.status_code == 200
+    assert exp_docx.headers["x-vaanisetu-disk-bytes"] == "0"
+    assert exp_docx.content[:2] == b"PK"
+    parsed_doc = docx.Document(io.BytesIO(exp_docx.content))
+    full_docx_txt = "\n".join(p.text for p in parsed_doc.paragraphs)
+    assert "छात्र वीजा गाइड" in full_docx_txt
+    assert len(parsed_doc.tables) == 1
+
+    # Export HTML strips any injected script and returns printable HTML5
+    exp_html = client.post(
+        "/v1/documents/export",
+        json={
+            "export_format": "html",
+            "filename": "report.md",
+            "target_lang": "ta",
+            "target_language_name": "Tamil",
+            "markdown": "# அறிக்கை\n\n<script>alert(1)</script>\n\nபாதுகாப்பான உரை",
+        },
+        headers={"Origin": "https://vaanisetu.pages.dev"},
+    )
+    assert exp_html.status_code == 200
+    html_txt = exp_html.content.decode("utf-8")
+    assert "<script>" not in html_txt
+    assert "@media print" in html_txt
+
+    # Invalid export format blocked with 400
+    bad_exp = client.post(
+        "/v1/documents/export",
+        json={"export_format": "exe", "markdown": "x"},
+        headers={"Origin": "https://vaanisetu.pages.dev"},
+    )
+    assert bad_exp.status_code == 400
+
+    # Grounded Q&A with PII scrubbing and 24 kHz WAV response
+    qa_resp = client.post(
+        "/v1/documents/qa",
+        json={
+            "extracted_markdown": (
+                "# Hospital Discharge\n"
+                "- Take Tab Paracetamol 650mg after food for fever.\n"
+                "- Emergency helpline: +91-9810012345\n"
+            ),
+            "question": "Which medicine for fever?",
+            "target_lang": "hi",
+            "speak_answer": True,
+        },
+        headers={"Origin": "https://vaanisetu.pages.dev"},
+    )
+    assert qa_resp.status_code == 200
+    qa_json = qa_resp.json()
+    assert qa_json["grounded"] is True
+    assert qa_json["bytes_stored_on_disk"] == 0
+    assert "Paracetamol" in " ".join(qa_json["quotes"])
+    assert "9810012345" not in str(qa_json)
+    assert qa_json["audio_wav_b64"]
+    wav_bytes = base64.b64decode(qa_json["audio_wav_b64"])
+    with wave.open(io.BytesIO(wav_bytes), "rb") as wf:
+        assert wf.getframerate() == 24000
+        assert wf.getnframes() > 0
+
+    # Empty corpus rejected with 400
+    empty_qa = client.post(
+        "/v1/documents/qa",
+        json={"extracted_markdown": "", "question": "What?", "target_lang": "hi"},
+        headers={"Origin": "https://vaanisetu.pages.dev"},
+    )
+    assert empty_qa.status_code == 400

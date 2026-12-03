@@ -9,7 +9,7 @@
 | **Stage 1 (Classifier)** | `classify_document_category()` | All ingested pages & photos | Auto-routes to `ID_PAN`, `ID_AADHAAR`, `ID_PASSPORT_DL`, `GST_INVOICE`, `RECEIPT`, `MEDICAL_PRESCRIPTION`, `GENERAL_PICTURE`, `DIGITAL_DOC`, or `SCANNED_DOC`. |
 | **Stage 2 (Pluggable VLM / CPU Fallback)** | OpenAI-compatible HTTP client (`Ollama glm-ocr:q8_0`, `vLLM PaddleOCR-VL-1.8`, Scene Vision) + `RapidOCR ONNX` | Hard ID cards, nested GST tables, medicine strips, street signs & general photos | **97.44 OmniDocBench** open-weight architecture (`PaddleOCR-VL-1.8`) + **1.8 GB VRAM** `glm-ocr:q8_0` strict JSON + automatic CPU fallback when offline. |
 | **Stage 3 (Checksums & DPDP PII)** | `backend/pipeline/indian_validators.py` + `redact_document_pii()` | ID proofs & financial bills | Exact **Verhoeff** 12-digit ID check, **PAN** holder-code check, **GSTIN** weighted mod-36 check digit, **Subtotal + GST == Total** verification BEFORE masking all PII tokens in RAM (`0 B stored on disk`). |
-| **Stage 4 (Translate + 24 kHz Voice)** | `IndicTrans2` (`22×22`) + `Indic-Speak / Mithi TTS` | Extracted blocks & visual scene details | Direct 22-language translation + instant **24 kHz Voice Read-Aloud** (`/v1/documents/speak`). |
+| **Stage 4 (Translate + Studio + 24 kHz Voice)** | `IndicTrans2` (`22×22`) + `Indic-Speak / Mithi TTS` | Extracted blocks, tables, Ask-Doc Q&A & visual scene details | Direct 22-language translation preserving PII tokens seamlessly, Side-by-Side formatted view, grounded **Ask This Document** Q&A, 1-tap translated `.docx`/print-`.html` exports (`0 B` disk), and **24 kHz Voice Read-Aloud** (`/v1/documents/speak`, `/v1/documents/qa`, `/v1/documents/export`). |
 
 ---
 

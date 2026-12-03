@@ -27,12 +27,26 @@ jobs:
   build-android-apk:
     name: Build Android Release APK (ARM64 Offline FFI)
     runs-on: ubuntu-latest
+    outputs:
+      version_tag: ${{ steps.ver.outputs.tag }}
     defaults:
       run:
         working-directory: app_mobile_web
+    env:
+      GRADLE_OPTS: "-Dorg.gradle.vfs.watch=false"
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
+
+      - name: Resolve Release Version Tag
+        id: ver
+        run: |
+          if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            TAG="${{ github.ref_name }}"
+          else
+            TAG="v$(grep -m1 '^version:' pubspec.yaml | awk '{print $2}' | cut -d+ -f1)"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
 
       - name: Set up Java 21
         uses: actions/setup-java@v5
@@ -57,37 +71,60 @@ jobs:
 
       - name: Build Android Split-Per-ABI Release APK
         run: |
-          if ! flutter build apk --release --split-per-abi >/tmp/android_build.log 2>&1; then
-            err_lines=$(grep -iE "FAILURE:|What went wrong:|Error:|Exception:|requires .* API|R8|Missing class" -A 3 /tmp/android_build.log | head -n 30 | tr '\n' ' ')
-            echo "::error title=Android Gradle Build Failure::$err_lines"
-            tail -n 120 /tmp/android_build.log
-            exit 1
+          run_build() {
+            flutter build apk --release --split-per-abi >/tmp/android_build.log 2>&1
+          }
+          if ! run_build; then
+            echo "First Gradle build attempt failed; clearing partial SDK installers and retrying once without VFS watch..."
+            rm -rf "${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}/cmake"/*/.* 2>/dev/null || true
+            rm -rf android/.gradle 2>/dev/null || true
+            if ! run_build; then
+              err_lines=$(grep -iE "FAILURE:|What went wrong:|Error:|Exception:|requires .* API|R8|Missing class|ZipException" -A 3 /tmp/android_build.log | head -n 30 | tr '\n' ' ')
+              echo "::error title=Android Gradle Build Failure::$err_lines"
+              tail -n 120 /tmp/android_build.log
+              exit 1
+            fi
           fi
 
-      - name: Rename Canonical ARM64 Release APK
+      - name: Rename Versioned Release APKs
         run: |
+          VER="${{ steps.ver.outputs.tag }}"
           cp build/app/outputs/flutter-apk/app-arm64-v8a-release.apk \
-             build/app/outputs/flutter-apk/VaaniSetu-v1.0-arm64-v8a.apk
+             "build/app/outputs/flutter-apk/VaaniSetu-${VER}-arm64-v8a.apk"
+          cp build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk \
+             "build/app/outputs/flutter-apk/VaaniSetu-${VER}-armeabi-v7a.apk"
 
       - name: Upload VaaniSetu Android APK Artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
-          name: VaaniSetu-v1.0-android-apk
+          name: vaanisetu-android-apk
           path: |
-            app_mobile_web/build/app/outputs/flutter-apk/VaaniSetu-v1.0-arm64-v8a.apk
-            app_mobile_web/build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk
+            app_mobile_web/build/app/outputs/flutter-apk/VaaniSetu-*-arm64-v8a.apk
+            app_mobile_web/build/app/outputs/flutter-apk/VaaniSetu-*-armeabi-v7a.apk
           if-no-files-found: error
 
   build-ios-unsigned:
     name: Build iOS Unsigned Bundle (TestFlight Ready)
     runs-on: macos-latest
     timeout-minutes: 45
+    outputs:
+      version_tag: ${{ steps.ver.outputs.tag }}
     defaults:
       run:
         working-directory: app_mobile_web
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
+
+      - name: Resolve Release Version Tag
+        id: ver
+        run: |
+          if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            TAG="${{ github.ref_name }}"
+          else
+            TAG="v$(grep -m1 '^version:' pubspec.yaml | awk '{print $2}' | cut -d+ -f1)"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
 
       - name: Set up Flutter Stable
         uses: subosito/flutter-action@v2
@@ -111,15 +148,16 @@ jobs:
 
       - name: Package Unsigned Payload IPA
         run: |
+          VER="${{ steps.ver.outputs.tag }}"
           mkdir -p build/ios/ipa/Payload
           cp -r build/ios/iphoneos/Runner.app build/ios/ipa/Payload/
-          cd build/ios/ipa && zip -r VaaniSetu-v1.0-unsigned.ipa Payload
+          cd build/ios/ipa && zip -r "VaaniSetu-${VER}-unsigned.ipa" Payload
 
       - name: Upload Unsigned iOS IPA Artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
-          name: VaaniSetu-v1.0-ios-unsigned
-          path: app_mobile_web/build/ios/ipa/VaaniSetu-v1.0-unsigned.ipa
+          name: vaanisetu-ios-unsigned
+          path: app_mobile_web/build/ios/ipa/VaaniSetu-*-unsigned.ipa
           if-no-files-found: error
 
   publish-github-release:
@@ -131,28 +169,28 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Download Android & iOS Artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v5
         with:
           path: release-artifacts
 
       - name: Flatten & Generate SHA-256 Checksums
         run: |
           mkdir -p dist
-          cp release-artifacts/VaaniSetu-v1.0-android-apk/VaaniSetu-v1.0-arm64-v8a.apk dist/
-          cp release-artifacts/VaaniSetu-v1.0-android-apk/app-armeabi-v7a-release.apk dist/VaaniSetu-v1.0-armeabi-v7a.apk
-          cp release-artifacts/VaaniSetu-v1.0-ios-unsigned/VaaniSetu-v1.0-unsigned.ipa dist/
-          cd dist && sha256sum VaaniSetu-v1.0-arm64-v8a.apk VaaniSetu-v1.0-armeabi-v7a.apk VaaniSetu-v1.0-unsigned.ipa > SHA256SUMS.txt
+          cp release-artifacts/vaanisetu-android-apk/VaaniSetu-*-arm64-v8a.apk dist/
+          cp release-artifacts/vaanisetu-android-apk/VaaniSetu-*-armeabi-v7a.apk dist/
+          cp release-artifacts/vaanisetu-ios-unsigned/VaaniSetu-*-unsigned.ipa dist/
+          cd dist && sha256sum VaaniSetu-* > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
       - name: Create Public GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'v1.0.0' }}
-          name: "VaaniSetu ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'v1.0.0' }} — Offline Android APK & iOS Bundle"
+          tag_name: ${{ needs.build-android-apk.outputs.version_tag }}
+          name: "VaaniSetu ${{ needs.build-android-apk.outputs.version_tag }} — Offline Android APK & iOS Bundle"
           generate_release_notes: true
           make_latest: true
           files: |
-            dist/VaaniSetu-v1.0-arm64-v8a.apk
-            dist/VaaniSetu-v1.0-armeabi-v7a.apk
-            dist/VaaniSetu-v1.0-unsigned.ipa
+            dist/VaaniSetu-*-arm64-v8a.apk
+            dist/VaaniSetu-*-armeabi-v7a.apk
+            dist/VaaniSetu-*-unsigned.ipa
             dist/SHA256SUMS.txt

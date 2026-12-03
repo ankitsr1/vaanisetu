@@ -38,6 +38,8 @@ def test_eval_harness_local_gates_pass_with_scorecards(tmp_path: Path) -> None:
     assert gate7.details["xss_escaped"] is True
     assert gate7.details["spoof_status"] == 415
     assert gate7.details["speak_sample_rate_hz"] == 24000
+    assert gate7.details["export_docx_ok"] is True
+    assert gate7.details["qa_ok"] is True
     gate8 = report.gates[7]
     assert gate8.details["blur_ok"] is True
     assert gate8.details["checksums_ok"] is True

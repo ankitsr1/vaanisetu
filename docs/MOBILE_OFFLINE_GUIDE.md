@@ -18,14 +18,14 @@
    ```
 2. Open **GitHub → Actions → VaaniSetu Mobile Offline Builds** (defined in `.github/workflows/build_mobile.yml`).
 3. Click **Run workflow** (or let the push trigger run automatically):
-   - **`build-android-apk` (`ubuntu-latest`)** compiles `sherpa_onnx` C++ ARM64 `.so` libraries and outputs **`VaaniSetu-v1.0-arm64-v8a.apk`**.
-   - **`build-ios-unsigned` (`macos-latest`)** runs `flutter build ios --release --no-codesign` and outputs **`VaaniSetu-v1.0-unsigned.ipa`**.
+   - **`build-android-apk` (`ubuntu-latest`)** compiles `sherpa_onnx` C++ ARM64 `.so` libraries and outputs **`VaaniSetu-v1.3.0-arm64-v8a.apk`**.
+   - **`build-ios-unsigned` (`macos-latest`)** runs `flutter build ios --release --no-codesign` and outputs **`VaaniSetu-v1.3.0-unsigned.ipa`**.
 
 ---
 
 ## 2. 3-Step Android Offline & Airplane-Mode Demo Setup
 
-1. **Install APK:** Download `VaaniSetu-v1.0-arm64-v8a.apk` from the GitHub Actions run onto your Android phone, tap the `.apk`, and allow **Install unknown apps** if prompted.
+1. **Install APK:** Download `VaaniSetu-v1.3.0-arm64-v8a.apk` from the GitHub Actions run onto your Android phone, tap the `.apk`, and allow **Install unknown apps** if prompted.
 2. **Download Verified Packs on Wi-Fi:**
    - Open **VaaniSetu → Packs**.
    - Verify **Wi-Fi Only Downloads** is enabled.

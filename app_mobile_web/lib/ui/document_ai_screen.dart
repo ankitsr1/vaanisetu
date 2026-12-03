@@ -13,6 +13,7 @@ import '../storage/app_settings.dart';
 
 enum _DocResultView {
   translated,
+  sideBySide,
   markdown,
   tables,
   jsonHtml,
@@ -50,22 +51,28 @@ class _DocumentAiScreenState extends State<DocumentAiScreen> {
   late final ProgressiveAudioPlayer _player = ProgressiveAudioPlayer(bridge: _audioBridge);
 
   final TextEditingController _pasteCtrl = TextEditingController();
+  final TextEditingController _qaCtrl = TextEditingController();
 
   late SpeechDomain _domain = widget.settingsStore.value.domain;
+  DocSchemaMode _schemaMode = DocSchemaMode.auto;
   bool _redactPii = true;
   bool _translate = true;
   bool _showPasteComposer = false;
   bool _isProcessing = false;
   bool _isSynthesizingSpeech = false;
   bool _isSpeaking = false;
+  bool _isAskingQa = false;
+  bool _speakQaAnswer = false;
   String? _statusNotice;
   String? _errorNotice;
   DocumentAiResult? _result;
+  DocumentQaResult? _qaResult;
   _DocResultView _viewMode = _DocResultView.translated;
 
   @override
   void dispose() {
     _pasteCtrl.dispose();
+    _qaCtrl.dispose();
     _player.stopAndFlush();
     if (widget.audioBridge == null) {
       unawaited(_audioBridge.dispose());
@@ -163,6 +170,7 @@ class _DocumentAiScreenState extends State<DocumentAiScreen> {
     setState(() {
       _isProcessing = true;
       _isSpeaking = false;
+      _qaResult = null;
       _errorNotice = null;
       _statusNotice = 'Analyzing $filename cleanly in RAM...';
     });
@@ -175,6 +183,7 @@ class _DocumentAiScreenState extends State<DocumentAiScreen> {
         filename: filename,
         targetLanguage: widget.targetMatch.language,
         domain: _domain,
+        schemaMode: _schemaMode,
         redactPii: _redactPii,
         translate: _translate,
         generateAudio: false,
@@ -313,40 +322,176 @@ class _DocumentAiScreenState extends State<DocumentAiScreen> {
     }
   }
 
+  Future<void> _exportAndSave(String exportFormat, {bool preferTranslated = true}) async {
+    final res = _result;
+    if (res == null) return;
+    final settings = widget.settingsStore.value;
+    try {
+      final bytes = await _docClient.exportDocument(
+        backendUrl: settings.backendWsUrl,
+        result: res,
+        exportFormat: exportFormat,
+        preferTranslated: preferTranslated,
+        forceOfflineLocal: widget.offlinePrivacyOnly,
+        apiKey: settings.apiKey,
+      );
+      if (!mounted) return;
+      final mime = switch (exportFormat) {
+        'docx' =>
+          'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+        'html' => 'text/html;charset=utf-8',
+        'csv' => 'text/csv;charset=utf-8',
+        'json' => 'application/json;charset=utf-8',
+        _ => 'text/markdown;charset=utf-8',
+      };
+      final ext = exportFormat == 'html' ? 'print.html' : exportFormat;
+      final dlName = '${res.filename}.${res.targetLang}.$ext';
+      final saved = await _fileBridge.saveExportFile(
+        bytes: bytes,
+        filename: dlName,
+        mimeType: mime,
+      );
+      if (!mounted) return;
+      setState(() {
+        _errorNotice = null;
+        _statusNotice = saved
+            ? 'Downloaded $dlName cleanly (0 bytes retained on server).'
+            : 'Exported $dlName cleanly in memory ($exportFormat).';
+      });
+    } catch (err) {
+      if (!mounted) return;
+      setState(() {
+        _errorNotice = _friendlyDocError(err, settings.backendWsUrl);
+      });
+    }
+  }
+
+  Future<void> _askQuestion(String rawQuestion, {bool speak = false}) async {
+    final res = _result;
+    if (res == null) return;
+    final question = rawQuestion.trim();
+    if (question.length < 2) {
+      setState(() {
+        _errorNotice = 'Enter a question about this document first.';
+      });
+      return;
+    }
+    if (speak) {
+      _player.unlock();
+    }
+    setState(() {
+      _isAskingQa = true;
+      _errorNotice = null;
+    });
+    final settings = widget.settingsStore.value;
+    try {
+      final qa = await _docClient.askDocumentQuestion(
+        backendUrl: settings.backendWsUrl,
+        result: res,
+        question: question,
+        targetLanguage: widget.targetMatch.language,
+        speakAnswer: speak,
+        forceOfflineLocal: widget.offlinePrivacyOnly,
+        apiKey: settings.apiKey,
+      );
+      if (!mounted) return;
+      if (qa.audioWavBytes != null && qa.audioWavBytes!.isNotEmpty) {
+        _player.stopAndFlush();
+        _player.enqueueWav(qa.audioWavBytes!);
+      } else if (speak) {
+        _player.stopAndFlush();
+        _player.enqueuePcm16(buildWarmChimePcm16());
+      }
+      setState(() {
+        _qaResult = qa;
+        _isAskingQa = false;
+        _statusNotice = qa.grounded
+            ? 'Answered from extracted document content (${qa.quotes.length} grounded quote${qa.quotes.length == 1 ? '' : 's'}).'
+            : 'Closest document summary returned.';
+      });
+    } catch (err) {
+      if (!mounted) return;
+      setState(() {
+        _isAskingQa = false;
+        _errorNotice = _friendlyDocError(err, settings.backendWsUrl);
+      });
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final lang = widget.targetMatch.language;
+    final isCompact = MediaQuery.sizeOf(context).width < 520;
 
     return Scaffold(
       appBar: AppBar(
-        title: const Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: <Widget>[
-            Text(
-              'VaaniSetu Document AI',
-              style: TextStyle(fontSize: 16.5, fontWeight: FontWeight.w700),
-            ),
-            Text(
-              'PDF · Camera OCR · Tables · 22-Language Read Aloud',
-              style: TextStyle(fontSize: 11.5, color: Colors.white70),
-            ),
-          ],
-        ),
-        actions: <Widget>[
-          Padding(
-            padding: const EdgeInsets.only(right: 12),
-            child: ActionChip(
-              key: const Key('doc_target_lang_chip'),
-              avatar: const Icon(Icons.translate_rounded, size: 16),
-              label: Text(
-                '${lang.nativeName} · Change',
-                style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+        automaticallyImplyLeading: false,
+        titleSpacing: 0,
+        actions: const <Widget>[],
+        title: Padding(
+          padding: EdgeInsets.symmetric(horizontal: isCompact ? 12 : 16),
+          child: Row(
+            children: <Widget>[
+              const Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    Text(
+                      'VaaniSetu Document AI',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 16.5, fontWeight: FontWeight.w700),
+                    ),
+                    Text(
+                      'PDF · Camera OCR · Tables · 22-Language Read Aloud',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 11.5, color: Colors.white70),
+                    ),
+                  ],
+                ),
               ),
-              onPressed: widget.onOpenHometownPicker,
-            ),
+              const SizedBox(width: 10),
+              Flexible(
+                flex: 0,
+                child: Material(
+                  color: Colors.white.withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(20),
+                  child: InkWell(
+                    key: const Key('doc_target_lang_chip'),
+                    borderRadius: BorderRadius.circular(20),
+                    onTap: widget.onOpenHometownPicker,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: <Widget>[
+                          const Icon(Icons.translate_rounded, size: 15, color: Colors.white),
+                          const SizedBox(width: 6),
+                          ConstrainedBox(
+                            constraints: BoxConstraints(maxWidth: isCompact ? 130 : 210),
+                            child: Text(
+                              '${lang.nativeName} · Change',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                                color: Colors.white,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
           ),
-        ],
+        ),
       ),
       body: SafeArea(
         child: Center(
@@ -410,6 +555,24 @@ class _DocumentAiScreenState extends State<DocumentAiScreen> {
                                 onSelected: (val) {
                                   if (val != null) {
                                     setState(() => _domain = val);
+                                  }
+                                },
+                              ),
+                              DropdownMenu<DocSchemaMode>(
+                                key: const Key('doc_schema_dropdown'),
+                                initialSelection: _schemaMode,
+                                label: const Text('Extraction Schema'),
+                                dropdownMenuEntries: DocSchemaMode.values
+                                    .map(
+                                      (s) => DropdownMenuEntry<DocSchemaMode>(
+                                        value: s,
+                                        label: s.label,
+                                      ),
+                                    )
+                                    .toList(growable: false),
+                                onSelected: (val) {
+                                  if (val != null) {
+                                    setState(() => _schemaMode = val);
                                   }
                                 },
                               ),
@@ -762,6 +925,12 @@ class _DocumentAiScreenState extends State<DocumentAiScreen> {
                   onSelected: (_) => setState(() => _viewMode = _DocResultView.translated),
                 ),
                 ChoiceChip(
+                  key: const Key('doc_tab_side_by_side'),
+                  label: const Text('Side-by-Side'),
+                  selected: _viewMode == _DocResultView.sideBySide,
+                  onSelected: (_) => setState(() => _viewMode = _DocResultView.sideBySide),
+                ),
+                ChoiceChip(
                   key: const Key('doc_tab_markdown'),
                   label: const Text('Extracted (Markdown)'),
                   selected: _viewMode == _DocResultView.markdown,
@@ -783,50 +952,103 @@ class _DocumentAiScreenState extends State<DocumentAiScreen> {
             ),
             const SizedBox(height: 14),
             if (_viewMode == _DocResultView.translated) ...<Widget>[
-              SelectableText(
-                res.translatedMarkdown.isNotEmpty
+              _VaaniFormattedDocView(
+                key: const Key('doc_formatted_translated'),
+                markdownText: res.translatedMarkdown.isNotEmpty
                     ? res.translatedMarkdown
                     : (res.translatedText.isNotEmpty ? res.translatedText : res.markdown),
                 textDirection: lang.textDirection,
-                style: const TextStyle(fontSize: 15, height: 1.5),
               ),
               const SizedBox(height: 12),
-              Wrap(
-                spacing: 8,
-                children: <Widget>[
-                  OutlinedButton.icon(
-                    onPressed: () => _copyToClipboard(res.translatedText, 'Translation'),
-                    icon: const Icon(Icons.copy_rounded, size: 16),
-                    label: const Text('Copy Translation'),
-                  ),
-                ],
-              ),
-            ] else if (_viewMode == _DocResultView.markdown) ...<Widget>[
-              SelectableText(
-                res.markdown.isNotEmpty ? res.markdown : res.rawText,
-                style: const TextStyle(fontSize: 14, height: 1.45),
-              ),
-              const SizedBox(height: 12),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: <Widget>[
-                  OutlinedButton.icon(
-                    onPressed: () => _copyToClipboard(res.markdown, 'Markdown'),
-                    icon: const Icon(Icons.copy_rounded, size: 16),
-                    label: const Text('Copy Markdown'),
-                  ),
-                  OutlinedButton.icon(
-                    onPressed: () => _downloadText(
-                      res.markdown,
-                      '${res.filename}.extracted.md',
-                      'text/markdown;charset=utf-8',
+              _buildExportActionStrip(res, preferTranslated: true),
+            ] else if (_viewMode == _DocResultView.sideBySide) ...<Widget>[
+              LayoutBuilder(
+                builder: (context, constraints) {
+                  final wide = constraints.maxWidth >= 780;
+                  final origPane = Container(
+                    key: const Key('doc_side_original_pane'),
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: scheme.surfaceContainerLow,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: scheme.outline),
                     ),
-                    icon: const Icon(Icons.download_rounded, size: 16),
-                    label: const Text('Download .md'),
-                  ),
-                ],
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Text(
+                          'Original Extracted (${res.detectedFormat.toUpperCase()})',
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w700,
+                            color: scheme.primary,
+                          ),
+                        ),
+                        const Divider(height: 14),
+                        _VaaniFormattedDocView(
+                          markdownText: res.markdown.isNotEmpty ? res.markdown : res.rawText,
+                        ),
+                      ],
+                    ),
+                  );
+                  final txPane = Container(
+                    key: const Key('doc_side_translated_pane'),
+                    padding: const EdgeInsets.all(12),
+                    decoration: BoxDecoration(
+                      color: scheme.surfaceContainerLow,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: scheme.secondary.withValues(alpha: 0.4)),
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Text(
+                          'Translated (${lang.nativeName} · ${lang.name})',
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w700,
+                            color: scheme.secondary,
+                          ),
+                        ),
+                        const Divider(height: 14),
+                        _VaaniFormattedDocView(
+                          markdownText: res.translatedMarkdown.isNotEmpty
+                              ? res.translatedMarkdown
+                              : (res.translatedText.isNotEmpty ? res.translatedText : res.markdown),
+                          textDirection: lang.textDirection,
+                        ),
+                      ],
+                    ),
+                  );
+                  if (wide) {
+                    return Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: <Widget>[
+                        Expanded(child: origPane),
+                        const SizedBox(width: 12),
+                        Expanded(child: txPane),
+                      ],
+                    );
+                  }
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: <Widget>[
+                      origPane,
+                      const SizedBox(height: 12),
+                      txPane,
+                    ],
+                  );
+                },
               ),
+              const SizedBox(height: 12),
+              _buildExportActionStrip(res, preferTranslated: true),
+            ] else if (_viewMode == _DocResultView.markdown) ...<Widget>[
+              _VaaniFormattedDocView(
+                key: const Key('doc_formatted_extracted'),
+                markdownText: res.markdown.isNotEmpty ? res.markdown : res.rawText,
+              ),
+              const SizedBox(height: 12),
+              _buildExportActionStrip(res, preferTranslated: false),
             ] else if (_viewMode == _DocResultView.tables) ...<Widget>[
               if (activeFields.isNotEmpty) ...<Widget>[
                 const Text(
@@ -917,19 +1139,429 @@ class _DocumentAiScreenState extends State<DocumentAiScreen> {
                     label: const Text('Copy JSON'),
                   ),
                   OutlinedButton.icon(
-                    onPressed: () => _downloadText(
-                      const JsonEncoder.withIndent('  ').convert(res.toJson()),
-                      '${res.filename}.extracted.json',
-                      'application/json;charset=utf-8',
-                    ),
+                    key: const Key('doc_download_json_btn'),
+                    onPressed: () => _exportAndSave('json'),
                     icon: const Icon(Icons.download_rounded, size: 16),
                     label: const Text('Download .json'),
                   ),
                 ],
               ),
             ],
+            const SizedBox(height: 16),
+            _buildAskDocumentCard(context, lang),
           ],
         ),
+      ),
+    );
+  }
+
+  Widget _buildExportActionStrip(DocumentAiResult res, {required bool preferTranslated}) {
+    final textToCopy = preferTranslated
+        ? (res.translatedMarkdown.isNotEmpty ? res.translatedMarkdown : res.translatedText)
+        : (res.markdown.isNotEmpty ? res.markdown : res.rawText);
+    return Wrap(
+      key: const Key('doc_exports_wrap'),
+      spacing: 8,
+      runSpacing: 8,
+      children: <Widget>[
+        OutlinedButton.icon(
+          onPressed: () =>
+              _copyToClipboard(textToCopy, preferTranslated ? 'Translation' : 'Markdown'),
+          icon: const Icon(Icons.copy_rounded, size: 16),
+          label: Text(preferTranslated ? 'Copy Translation' : 'Copy Markdown'),
+        ),
+        FilledButton.tonalIcon(
+          key: const Key('doc_download_docx_btn'),
+          onPressed: () => _exportAndSave('docx', preferTranslated: preferTranslated),
+          icon: const Icon(Icons.description_outlined, size: 16),
+          label: const Text('Download .docx'),
+        ),
+        OutlinedButton.icon(
+          key: const Key('doc_download_html_btn'),
+          onPressed: () => _exportAndSave('html', preferTranslated: preferTranslated),
+          icon: const Icon(Icons.picture_as_pdf_outlined, size: 16),
+          label: const Text('Print / Save PDF'),
+        ),
+        OutlinedButton.icon(
+          key: const Key('doc_download_md_btn'),
+          onPressed: () => _exportAndSave('md', preferTranslated: preferTranslated),
+          icon: const Icon(Icons.download_rounded, size: 16),
+          label: const Text('Download .md'),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildAskDocumentCard(BuildContext context, LanguageInfo lang) {
+    final scheme = Theme.of(context).colorScheme;
+    const quickPrompts = <String>[
+      'Summarize key requirements',
+      'List dates, fees & amounts',
+      'Important medicines or instructions',
+    ];
+    final qa = _qaResult;
+
+    return Container(
+      key: const Key('doc_qa_card'),
+      padding: const EdgeInsets.all(14),
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: scheme.outline),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              Icon(Icons.question_answer_rounded, size: 18, color: scheme.primary),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  'Ask This Document (Grounded in Extracted Text · ${lang.nativeName})',
+                  style: TextStyle(
+                    fontWeight: FontWeight.w700,
+                    fontSize: 13.5,
+                    color: scheme.primary,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: quickPrompts
+                .map(
+                  (q) => ActionChip(
+                    label: Text(q, style: const TextStyle(fontSize: 11.5)),
+                    onPressed: _isAskingQa
+                        ? null
+                        : () {
+                            _qaCtrl.text = q;
+                            unawaited(_askQuestion(q, speak: _speakQaAnswer));
+                          },
+                  ),
+                )
+                .toList(growable: false),
+          ),
+          const SizedBox(height: 10),
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final narrow = constraints.maxWidth < 500;
+              final field = TextField(
+                key: const Key('doc_qa_input'),
+                controller: _qaCtrl,
+                decoration: InputDecoration(
+                  isDense: true,
+                  hintText: 'Ask anything about this document (e.g. What documents do I need?)',
+                  border: const OutlineInputBorder(),
+                  suffixIcon: IconButton(
+                    tooltip: 'Toggle 24 kHz Voice Answer',
+                    icon: Icon(
+                      _speakQaAnswer ? Icons.volume_up_rounded : Icons.volume_off_outlined,
+                      color: _speakQaAnswer ? scheme.secondary : null,
+                    ),
+                    onPressed: () => setState(() => _speakQaAnswer = !_speakQaAnswer),
+                  ),
+                ),
+                onSubmitted: (val) =>
+                    _isAskingQa ? null : unawaited(_askQuestion(val, speak: _speakQaAnswer)),
+              );
+              final askBtn = FilledButton.icon(
+                key: const Key('doc_qa_ask_btn'),
+                onPressed: _isAskingQa
+                    ? null
+                    : () => _askQuestion(_qaCtrl.text, speak: _speakQaAnswer),
+                icon: const Icon(Icons.auto_awesome_rounded, size: 16),
+                label: Text(_isAskingQa ? 'Answering...' : 'Ask'),
+              );
+              final speakBtn = FilledButton.tonalIcon(
+                key: const Key('doc_qa_speak_btn'),
+                onPressed: _isAskingQa
+                    ? null
+                    : () => _askQuestion(
+                          _qaCtrl.text.trim().isEmpty
+                              ? 'Summarize key requirements'
+                              : _qaCtrl.text,
+                          speak: true,
+                        ),
+                icon: const Icon(Icons.record_voice_over_rounded, size: 16),
+                label: const Text('Ask & Speak'),
+              );
+              if (narrow) {
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: <Widget>[
+                    field,
+                    const SizedBox(height: 8),
+                    Wrap(spacing: 8, runSpacing: 8, children: <Widget>[askBtn, speakBtn]),
+                  ],
+                );
+              }
+              return Row(
+                children: <Widget>[
+                  Expanded(child: field),
+                  const SizedBox(width: 8),
+                  askBtn,
+                  const SizedBox(width: 8),
+                  speakBtn,
+                ],
+              );
+            },
+          ),
+          if (qa != null) ...<Widget>[
+            const SizedBox(height: 12),
+            Container(
+              key: const Key('doc_qa_answer_card'),
+              width: double.infinity,
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: scheme.tertiaryContainer.withValues(alpha: 0.35),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: scheme.tertiary.withValues(alpha: 0.35)),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Directionality(
+                    textDirection: lang.textDirection,
+                    child: _VaaniFormattedDocView(markdownText: qa.answer),
+                  ),
+                  if (qa.quotes.isNotEmpty) ...<Widget>[
+                    const SizedBox(height: 8),
+                    Text(
+                      'Grounded source quote: "${qa.quotes.first}"',
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontStyle: FontStyle.italic,
+                        color: scheme.onSurface.withValues(alpha: 0.72),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _VaaniFormattedDocView extends StatelessWidget {
+  const _VaaniFormattedDocView({
+    super.key,
+    required this.markdownText,
+    this.textDirection = TextDirection.ltr,
+  });
+
+  final String markdownText;
+  final TextDirection textDirection;
+
+  static final RegExp _piiTokenRe = RegExp(r'\[REDACTED_[A-Z0-9_]+\]');
+
+  TextSpan _styledLineSpan(
+    String text,
+    ColorScheme scheme, {
+    required TextStyle baseStyle,
+  }) {
+    final normalized = DocumentAiClient.normalizeRedactedTags(text);
+    final spans = <InlineSpan>[];
+    var cursor = 0;
+    for (final m in _piiTokenRe.allMatches(normalized)) {
+      if (m.start > cursor) {
+        spans.add(TextSpan(text: normalized.substring(cursor, m.start)));
+      }
+      spans.add(
+        TextSpan(
+          text: m.group(0),
+          style: baseStyle.copyWith(
+            color: scheme.tertiary,
+            backgroundColor: scheme.tertiaryContainer.withValues(alpha: 0.7),
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+      );
+      cursor = m.end;
+    }
+    if (cursor < normalized.length) {
+      final tail = normalized.substring(cursor);
+      final kvMatch = RegExp(r'^([^:\n|]{2,42}:)\s+(.+)$').firstMatch(tail);
+      if (spans.isEmpty && kvMatch != null) {
+        spans.add(
+          TextSpan(
+            text: '${kvMatch.group(1)} ',
+            style: baseStyle.copyWith(fontWeight: FontWeight.w700),
+          ),
+        );
+        spans.add(TextSpan(text: kvMatch.group(2)));
+      } else {
+        spans.add(TextSpan(text: tail));
+      }
+    }
+    return TextSpan(style: baseStyle, children: spans);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final cleanMd = DocumentAiClient.normalizeRedactedTags(markdownText);
+    final lines = cleanMd.split('\n');
+    final widgets = <Widget>[];
+    var idx = 0;
+
+    while (idx < lines.length) {
+      final trimmed = lines[idx].trim();
+      if (trimmed.isEmpty) {
+        idx += 1;
+        continue;
+      }
+
+      if (trimmed.startsWith('|') && trimmed.contains('|')) {
+        final rawRows = <List<String>>[];
+        while (idx < lines.length && lines[idx].trim().startsWith('|')) {
+          final cells = lines[idx]
+              .trim()
+              .replaceAll(RegExp(r'^\|+|\|+$'), '')
+              .split('|')
+              .map((c) => c.trim())
+              .toList(growable: false);
+          final isSep =
+              cells.isNotEmpty && cells.every((c) => RegExp(r'^:?-{2,}:?$').hasMatch(c));
+          if (!isSep && cells.isNotEmpty) {
+            rawRows.add(cells);
+          }
+          idx += 1;
+        }
+        if (rawRows.isNotEmpty) {
+          final headers = rawRows.first;
+          final body = rawRows.length > 1 ? rawRows.sublist(1) : const <List<String>>[];
+          widgets.add(
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 6),
+              child: SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: DataTable(
+                  headingRowHeight: 38,
+                  dataRowMinHeight: 34,
+                  dataRowMaxHeight: 52,
+                  columns: headers
+                      .map((h) => DataColumn(label: Text(h, style: const TextStyle(fontWeight: FontWeight.w700))))
+                      .toList(growable: false),
+                  rows: body
+                      .map(
+                        (r) => DataRow(
+                          cells: List<DataCell>.generate(
+                            headers.length,
+                            (c) => DataCell(Text(c < r.length ? r[c] : '')),
+                          ),
+                        ),
+                      )
+                      .toList(growable: false),
+                ),
+              ),
+            ),
+          );
+        }
+        continue;
+      }
+
+      final heading = RegExp(r'^(#{1,4})\s+(.+)$').firstMatch(trimmed);
+      if (heading != null) {
+        final level = heading.group(1)!.length;
+        final headingText = heading.group(2)!.trim();
+        final size = level == 1 ? 18.5 : (level == 2 ? 16.5 : 15.0);
+        widgets.add(
+          Padding(
+            padding: const EdgeInsets.only(top: 6, bottom: 4),
+            child: SelectableText.rich(
+              _styledLineSpan(
+                headingText,
+                scheme,
+                baseStyle: TextStyle(
+                  fontSize: size,
+                  fontWeight: FontWeight.w800,
+                  color: scheme.primary,
+                  height: 1.35,
+                ),
+              ),
+              textDirection: textDirection,
+            ),
+          ),
+        );
+        idx += 1;
+        continue;
+      }
+
+      final bullet = RegExp(r'^(?:[-*•]|(\d+[.)]))\s+(.+)$').firstMatch(trimmed);
+      if (bullet != null) {
+        final marker = bullet.group(1) ?? '•';
+        final itemText = bullet.group(2)!.trim();
+        widgets.add(
+          Padding(
+            padding: const EdgeInsets.only(bottom: 4, left: 4),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text(
+                  '$marker ',
+                  style: TextStyle(
+                    fontWeight: FontWeight.w700,
+                    color: scheme.secondary,
+                    fontSize: 14.5,
+                    height: 1.45,
+                  ),
+                ),
+                Expanded(
+                  child: SelectableText.rich(
+                    _styledLineSpan(
+                      itemText,
+                      scheme,
+                      baseStyle: TextStyle(
+                        fontSize: 14.5,
+                        height: 1.45,
+                        color: scheme.onSurface,
+                      ),
+                    ),
+                    textDirection: textDirection,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+        idx += 1;
+        continue;
+      }
+
+      widgets.add(
+        Padding(
+          padding: const EdgeInsets.only(bottom: 6),
+          child: SelectableText.rich(
+            _styledLineSpan(
+              trimmed,
+              scheme,
+              baseStyle: TextStyle(
+                fontSize: 14.5,
+                height: 1.5,
+                color: scheme.onSurface,
+              ),
+            ),
+            textDirection: textDirection,
+          ),
+        ),
+      );
+      idx += 1;
+    }
+
+    return Directionality(
+      textDirection: textDirection,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: widgets,
       ),
     );
   }
