@@ -49,6 +49,7 @@ $env:HF_DATASETS_CACHE = Join-Path $HfCache "datasets"
 $env:TORCH_HOME = $TorchCache
 $env:VAANISETU_DEVICE = "auto"
 $env:HF_HUB_DISABLE_XET = "1"
+$env:VAANISETU_PREWARM = "1"
 
 # Ensure tiny pure-Python QR helper is ready outside workspace
 python -c "import qrcode" 2>$null
@@ -73,7 +74,7 @@ try {
         -PassThru -NoNewWindow
 
     $healthReady = $false
-    for ($i = 0; $i -lt 40; $i++) {
+    for ($i = 0; $i -lt 240; $i++) {
         if ($uvicornProc.HasExited) {
             throw "Uvicorn exited early with code $($uvicornProc.ExitCode)."
         }

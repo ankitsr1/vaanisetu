@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import sys
 import threading
 import time
 from collections.abc import Callable
@@ -573,6 +574,16 @@ def create_app(
         if hasattr(rt.tts, "_ensure_loaded") and getattr(rt.tts, "_tts", None) is None:
             rt.tts._ensure_loaded()
 
+    def _stabilize_windows_lazy_imports() -> None:
+        """Import heavy native modules on main thread on Windows before threadpool warmup."""
+        if sys.platform != "win32" or os.environ.get("VAANISETU_PROFILE", "") == "mock":
+            return
+        for mod_name in ("pyarrow", "pandas", "sklearn", "transformers.generation.utils"):
+            try:
+                __import__(mod_name)
+            except Exception:  # noqa: BLE001
+                pass
+
     def _detect_gpu_label() -> str:
         try:
             import torch  # noqa: PLC0415
@@ -593,6 +604,7 @@ def create_app(
         if not warmup_rl.allow(client_ip):
             raise HTTPException(status_code=429, detail="Warmup rate limit exceeded")
         t0 = time.perf_counter()
+        _stabilize_windows_lazy_imports()
         async with warm_lock:
             rt = await asyncio.to_thread(_get_runtime)
             if not state_holder["warmed"]:

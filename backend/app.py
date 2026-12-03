@@ -89,6 +89,23 @@ def create_configured_app():
             resolver=resolver,
         )
 
+    if (
+        profile == RuntimeProfile.LOCAL_RTX_8GB
+        and os.environ.get("VAANISETU_PREWARM", "").strip() == "1"
+    ):
+        pre_rt = _build_profile_runtime()
+        _ = pre_rt.vad_factory()
+        if hasattr(pre_rt.asr, "warmup"):
+            pre_rt.asr.warmup()
+        if hasattr(pre_rt.mt, "warmup"):
+            pre_rt.mt.warmup()
+        if hasattr(pre_rt.tts, "_ensure_loaded"):
+            pre_rt.tts._ensure_loaded()
+        return create_app(
+            runtime=pre_rt,
+            resolver=resolver,
+        )
+
     return create_app(
         runtime_factory=_build_profile_runtime,
         resolver=resolver,
