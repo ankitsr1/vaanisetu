@@ -14,9 +14,9 @@ venv/
 .mypy_cache/
 
 # Hugging Face / model / audio artifacts (never store heavy weights locally)
-hf_cache/
-checkpoints/
-models/
+/hf_cache/
+/checkpoints/
+/models/
 *.safetensors
 *.bin
 *.pt
