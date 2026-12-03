@@ -2591,6 +2591,123 @@ void main() {
     expect(find.textContaining('12004'), findsWidgets);
     expect(tester.takeException(), isNull);
   });
+
+  test(
+      '63. AppSettingsStore.resolveRemoteRuntimeConfig resolves empty URL, auto-heals stale trycloudflare, and preserves custom/query URLs',
+      () async {
+    Future<String?> fakeFetcher(Uri uri) async {
+      if (uri.path == '/runtime-config.json') {
+        return jsonEncode(<String, Object?>{
+          'backend_ws_url': 'wss://live-fresh.trycloudflare.com',
+          'ephemeral_tunnel': true,
+          'source': 'cloudflare_kv',
+        });
+      }
+      return null;
+    }
+
+    // 1. Empty initial URL auto-discovers live backend when opened on canonical URL.
+    final emptyStore = AppSettingsStore(
+      useSharedPreferences: false,
+      autoResolveRuntimeConfig: true,
+      runtimeConfigFetcher: fakeFetcher,
+    );
+    final updatedEmpty = await emptyStore.resolveRemoteRuntimeConfig(
+      overrideBaseUri: Uri.parse('https://vaanisetu.pages.dev/'),
+    );
+    expect(updatedEmpty, isTrue);
+    expect(emptyStore.value.backendWsUrl, 'wss://live-fresh.trycloudflare.com');
+
+    // 2. Stale *.trycloudflare.com URL auto-heals to the active KV tunnel.
+    final staleStore = AppSettingsStore(
+      initialSettings: const AppSettings(backendWsUrl: 'wss://old-dead.trycloudflare.com'),
+      useSharedPreferences: false,
+      autoResolveRuntimeConfig: true,
+      runtimeConfigFetcher: fakeFetcher,
+    );
+    final updatedStale = await staleStore.resolveRemoteRuntimeConfig(
+      overrideBaseUri: Uri.parse('https://vaanisetu.pages.dev/'),
+    );
+    expect(updatedStale, isTrue);
+    expect(staleStore.value.backendWsUrl, 'wss://live-fresh.trycloudflare.com');
+
+    // 3. Explicit custom permanent server URL is never overwritten.
+    final customStore = AppSettingsStore(
+      initialSettings: const AppSettings(backendWsUrl: 'wss://api.vaanisetu.quantummindnetwork.com'),
+      useSharedPreferences: false,
+      autoResolveRuntimeConfig: true,
+      runtimeConfigFetcher: fakeFetcher,
+    );
+    final updatedCustom = await customStore.resolveRemoteRuntimeConfig(
+      overrideBaseUri: Uri.parse('https://vaanisetu.pages.dev/'),
+    );
+    expect(updatedCustom, isFalse);
+    expect(customStore.value.backendWsUrl, 'wss://api.vaanisetu.quantummindnetwork.com');
+
+    // 4. Explicit ?backend= URL parameter wins over remote KV config.
+    final queryStore = AppSettingsStore(
+      initialSettings: const AppSettings(backendWsUrl: 'wss://explicit-param.trycloudflare.com'),
+      useSharedPreferences: false,
+      autoResolveRuntimeConfig: true,
+      runtimeConfigFetcher: fakeFetcher,
+    );
+    final updatedQuery = await queryStore.resolveRemoteRuntimeConfig(
+      overrideBaseUri:
+          Uri.parse('https://vaanisetu.pages.dev/?backend=wss://explicit-param.trycloudflare.com'),
+    );
+    expect(updatedQuery, isFalse);
+    expect(queryStore.value.backendWsUrl, 'wss://explicit-param.trycloudflare.com');
+  });
+
+  testWidgets('64. TranslatorScreen auto-heals expired cached trycloudflare URL via runtime-config',
+      (tester) async {
+    final store = AppSettingsStore(
+      initialSettings: const AppSettings(backendWsUrl: 'wss://old-expired.trycloudflare.com'),
+      useSharedPreferences: false,
+      autoResolveRuntimeConfig: true,
+      runtimeConfigFetcher: (_) async => jsonEncode(<String, Object?>{
+        'backend_ws_url': 'wss://live-restarted.trycloudflare.com',
+        'ephemeral_tunnel': true,
+      }),
+    );
+    const router = HardwareRouter();
+    final target = resolver.resolve('Kanpur');
+    final probedUrls = <String>[];
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.lightTheme(),
+        home: TranslatorScreen(
+          targetMatch: target,
+          routingDecision: router.selectTier(const DeviceTelemetry(
+            totalRamGb: 6.0,
+            freeRamGb: 2.6,
+            freeStorageGb: 8.0,
+            targetLang: 'hi',
+          )),
+          offlinePrivacyOnly: false,
+          onOfflinePrivacyChanged: (_) {},
+          onOpenHometownPicker: () {},
+          settingsStore: store,
+          warmupRetryDelays: const <Duration>[Duration(milliseconds: 5)],
+          warmupProbe: (url, {apiKey}) async {
+            probedUrls.add(url);
+            if (url.contains('live-restarted.trycloudflare.com')) {
+              return const HealthProbeResult(reachable: true, rttMs: 42, brand: 'VaaniSetu');
+            }
+            return const HealthProbeResult(reachable: false, error: '530 Tunnel expired');
+          },
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(store.value.backendWsUrl, 'wss://live-restarted.trycloudflare.com');
+    expect(probedUrls, contains('wss://old-expired.trycloudflare.com'));
+    expect(probedUrls, contains('wss://live-restarted.trycloudflare.com'));
+    expect(find.textContaining('Live AI Ready'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
 }
 
 class _SpyDocExportBridge implements DocFileBridge {

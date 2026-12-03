@@ -224,6 +224,14 @@ class _TranslatorScreenState extends State<TranslatorScreen>
     }
     final probeFn = widget.warmupProbe ?? S2SWebSocketClient.probeServerWarmup;
     HealthProbeResult res = await probeFn(url, apiKey: apiKey);
+    if (!res.reachable &&
+        mounted &&
+        _warmedUrl == url &&
+        (widget.settingsStore?.autoResolveRuntimeConfig ?? false) &&
+        AppSettingsStore.isEphemeralQuickTunnelUrl(url)) {
+      final refreshed = await widget.settingsStore!.resolveRemoteRuntimeConfig();
+      if (refreshed || !mounted || _warmedUrl != url) return;
+    }
     for (final delay in widget.warmupRetryDelays) {
       if (res.reachable || !mounted || _warmedUrl != url) break;
       final wait = Completer<void>();

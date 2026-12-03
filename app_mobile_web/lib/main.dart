@@ -32,7 +32,7 @@ Future<void> main() async {
     bundledPacks = const <EdgePack>[];
   }
 
-  final settingsStore = AppSettingsStore();
+  final settingsStore = AppSettingsStore(autoResolveRuntimeConfig: true);
   await settingsStore.load();
 
   runApp(
@@ -83,6 +83,9 @@ class _VaaniSetuAppState extends State<VaaniSetuApp> {
     _packs = widget.initialPacks;
     _selectedTarget = widget.resolver.resolve(_settingsStore.value.selectedTargetQuery);
     _settingsStore.addListener(_onSettingsUpdated);
+    if (_settingsStore.autoResolveRuntimeConfig) {
+      unawaited(_settingsStore.resolveRemoteRuntimeConfig());
+    }
     if (_packs.isNotEmpty) {
       unawaited(_restoreLocalPacks());
       unawaited(_syncRemotePacksInBackground());

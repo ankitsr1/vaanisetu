@@ -22,3 +22,8 @@
 
 /flutter_service_worker.js
   Cache-Control: no-cache
+
+/runtime-config.json
+  Content-Type: application/json; charset=utf-8
+  Cache-Control: no-store, no-cache, must-revalidate
+  Access-Control-Allow-Origin: *

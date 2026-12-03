@@ -158,7 +158,36 @@ try {
     }
 
     $WsUrl = $PublicHttpsUrl -replace "^https://", "wss://"
-    $InvestorUrl = "https://vaanisetu.pages.dev/?backend=$WsUrl"
+    $CanonicalInvestorUrl = "https://vaanisetu.pages.dev/"
+    $FallbackInvestorUrl = "https://vaanisetu.pages.dev/?backend=$WsUrl"
+    $KvNamespaceId = "3221229a1b084f6eb2fe9ca437fc77d3"
+    $KvSynced = $false
+
+    Write-Host "[VaaniSetu VC Demo] Publishing live backend URL to Cloudflare KV..."
+    $prevEap = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    try {
+        $nowUtc = [DateTimeOffset]::UtcNow.ToString("o")
+        if (Get-Command wrangler -ErrorAction SilentlyContinue) {
+            wrangler kv key put --namespace-id $KvNamespaceId --remote "active_backend_ws" "$WsUrl" 2>$null | Out-Null
+            if ($LASTEXITCODE -eq 0) {
+                wrangler kv key put --namespace-id $KvNamespaceId --remote "active_backend_updated_at" "$nowUtc" 2>$null | Out-Null
+                $KvSynced = ($LASTEXITCODE -eq 0)
+            }
+        } elseif (Get-Command npx -ErrorAction SilentlyContinue) {
+            npx --yes wrangler kv key put --namespace-id $KvNamespaceId --remote "active_backend_ws" "$WsUrl" 2>$null | Out-Null
+            if ($LASTEXITCODE -eq 0) {
+                npx --yes wrangler kv key put --namespace-id $KvNamespaceId --remote "active_backend_updated_at" "$nowUtc" 2>$null | Out-Null
+                $KvSynced = ($LASTEXITCODE -eq 0)
+            }
+        }
+    } catch {
+        $KvSynced = $false
+    } finally {
+        $ErrorActionPreference = $prevEap
+    }
+
+    $PrimaryUrl = if ($KvSynced) { $CanonicalInvestorUrl } else { $FallbackInvestorUrl }
 
     Write-Host ""
     Write-Host "========================================================================" -ForegroundColor Cyan
@@ -166,9 +195,15 @@ try {
     Write-Host "========================================================================" -ForegroundColor Cyan
     Write-Host "  Backend API : $PublicHttpsUrl"
     Write-Host "  WebSocket   : $WsUrl/v1/s2s/stream"
-    Write-Host "  Investor URL: $InvestorUrl"
+    if ($KvSynced) {
+        Write-Host "  Fixed URL   : $CanonicalInvestorUrl  (Auto-synced to Cloudflare KV!)" -ForegroundColor Green
+        Write-Host "  Direct Link : $FallbackInvestorUrl"
+    } else {
+        Write-Host "  Investor URL: $FallbackInvestorUrl" -ForegroundColor Yellow
+        Write-Host "  Note        : Cloudflare KV sync skipped (run 'npx wrangler login' to enable fixed URL)." -ForegroundColor Yellow
+    }
     Write-Host ""
-    python -m scripts.qr_terminal "$InvestorUrl"
+    python -m scripts.qr_terminal "$PrimaryUrl"
     Write-Host ""
     Write-Host "  Scan the QR code on your phone to speak live! Press Ctrl+C to shut down cleanly." -ForegroundColor Yellow
     Write-Host "========================================================================" -ForegroundColor Cyan

@@ -1,3 +1,7 @@
+import 'dart:convert';
+
+import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:http/http.dart' as http;
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -62,6 +66,8 @@ class AppSettingsStore extends ChangeNotifier {
   AppSettingsStore({
     AppSettings initialSettings = const AppSettings(),
     this.useSharedPreferences = true,
+    this.autoResolveRuntimeConfig = false,
+    this.runtimeConfigFetcher,
   }) : _settings = initialSettings;
 
   static const String _keyBackendUrl = 'vaanisetu.backend_ws_url';
@@ -76,7 +82,10 @@ class AppSettingsStore extends ChangeNotifier {
   static const String _keyTelemetryHud = 'vaanisetu.show_telemetry_hud';
 
   final bool useSharedPreferences;
+  final bool autoResolveRuntimeConfig;
+  final Future<String?> Function(Uri configUri)? runtimeConfigFetcher;
   AppSettings _settings;
+  bool _resolvingRuntimeConfig = false;
 
   AppSettings get value => _settings;
 
@@ -173,6 +182,117 @@ class AppSettingsStore extends ChangeNotifier {
           domain: SpeechDomain.general,
         ),
       );
+
+  static bool isEphemeralQuickTunnelUrl(String raw) {
+    final cleaned = sanitizeBackendUrl(raw);
+    if (cleaned.isEmpty) return false;
+    final parsed = Uri.tryParse(cleaned);
+    if (parsed == null) return false;
+    return parsed.host.trim().toLowerCase().endsWith('.trycloudflare.com');
+  }
+
+  static List<Uri> runtimeConfigCandidates({Uri? baseUri}) {
+    final candidates = <Uri>[];
+    final effectiveBase = baseUri ?? (kIsWeb ? Uri.base : null);
+    if (effectiveBase != null) {
+      final scheme = effectiveBase.scheme.toLowerCase();
+      if ((scheme == 'http' || scheme == 'https') && effectiveBase.host.isNotEmpty) {
+        candidates.add(effectiveBase.resolve('/runtime-config.json'));
+      }
+    }
+    final canonical = Uri.parse('$kCanonicalWebUrl/runtime-config.json');
+    if (!candidates.any((uri) => uri.toString() == canonical.toString())) {
+      candidates.add(canonical);
+    }
+    return candidates;
+  }
+
+  static String? parseRuntimeConfigBackendUrl(String rawBody) {
+    if (rawBody.trim().isEmpty) return null;
+    try {
+      final decoded = jsonDecode(rawBody);
+      if (decoded is! Map) return null;
+      final candidate = decoded['backend_ws_url']?.toString() ?? '';
+      final sanitized = sanitizeBackendUrl(candidate);
+      return sanitized.isNotEmpty ? sanitized : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Auto-discovers the active demo tunnel from Cloudflare Pages `/runtime-config.json`
+  /// when running without a `?backend=` override, replacing empty or stale
+  /// `*.trycloudflare.com` URLs without overriding custom permanent servers.
+  Future<bool> resolveRemoteRuntimeConfig({
+    Uri? overrideBaseUri,
+    Future<String?> Function(Uri configUri)? fetcher,
+    http.Client? client,
+    bool forceRefresh = false,
+  }) async {
+    if (_resolvingRuntimeConfig) return false;
+    final effectiveBaseUri = overrideBaseUri ?? (kIsWeb ? Uri.base : null);
+    final queryOverride = extractQueryBackendOverride(effectiveBaseUri);
+    if (!forceRefresh && queryOverride != null) {
+      return false;
+    }
+
+    final current = sanitizeBackendUrl(_settings.backendWsUrl);
+    final currentIsEphemeral = isEphemeralQuickTunnelUrl(current);
+    if (!forceRefresh && current.isNotEmpty && !currentIsEphemeral) {
+      return false;
+    }
+
+    _resolvingRuntimeConfig = true;
+    final activeFetcher = fetcher ?? runtimeConfigFetcher;
+    final ownedClient = (activeFetcher == null && client == null) ? http.Client() : null;
+    final httpClient = client ?? ownedClient;
+
+    try {
+      final candidates = runtimeConfigCandidates(baseUri: effectiveBaseUri);
+      String? resolvedUrl;
+      for (final uri in candidates) {
+        String? rawBody;
+        if (activeFetcher != null) {
+          rawBody = await activeFetcher(uri);
+        } else if (httpClient != null) {
+          try {
+            final resp = await httpClient
+                .get(uri, headers: const <String, String>{'Accept': 'application/json'})
+                .timeout(const Duration(seconds: 4));
+            if (resp.statusCode == 200) {
+              rawBody = resp.body;
+            }
+          } catch (_) {
+            rawBody = null;
+          }
+        }
+        if (rawBody == null) continue;
+        final parsed = parseRuntimeConfigBackendUrl(rawBody);
+        if (parsed != null) {
+          resolvedUrl = parsed;
+          break;
+        }
+      }
+
+      if (resolvedUrl == null) {
+        return false;
+      }
+      final latestCurrent = sanitizeBackendUrl(_settings.backendWsUrl);
+      if (!forceRefresh &&
+          latestCurrent.isNotEmpty &&
+          !isEphemeralQuickTunnelUrl(latestCurrent)) {
+        return false;
+      }
+      if (resolvedUrl == latestCurrent) {
+        return false;
+      }
+      await update(_settings.copyWith(backendWsUrl: resolvedUrl));
+      return true;
+    } finally {
+      ownedClient?.close();
+      _resolvingRuntimeConfig = false;
+    }
+  }
 
   Future<void> update(AppSettings next) async {
     _settings = next.copyWith(

@@ -264,3 +264,41 @@ def test_mithi_flash_tts_rejects_unsupported_beta_lang(tmp_path: Path) -> None:
     with pytest.raises(ValueError, match="Beta"):
         list(tts.synthesize_stream("hello", tgt_lang="brx"))
 
+
+def test_permanent_pages_url_kv_runtime_config_contract() -> None:
+    wrangler_cfg = json.loads(
+        (ROOT_DIR / "app_mobile_web" / "wrangler.jsonc").read_text(encoding="utf-8")
+    )
+    kv_bindings = wrangler_cfg.get("kv_namespaces") or []
+    assert any(
+        b.get("binding") == "VAANISETU_RUNTIME"
+        and b.get("id") == "3221229a1b084f6eb2fe9ca437fc77d3"
+        for b in kv_bindings
+    )
+
+    fn_src = (
+        ROOT_DIR / "app_mobile_web" / "functions" / "runtime-config.json.js"
+    ).read_text(encoding="utf-8")
+    for token in (
+        "onRequestGet",
+        "VAANISETU_RUNTIME",
+        "active_backend_ws",
+        "no-store",
+        "VALID_BACKEND_RE",
+    ):
+        assert token in fn_src
+
+    headers_src = (ROOT_DIR / "app_mobile_web" / "web" / "_headers").read_text(
+        encoding="utf-8"
+    )
+    assert "/runtime-config.json" in headers_src
+
+    ps_src = (ROOT_DIR / "scripts" / "start_vc_demo.ps1").read_text(encoding="utf-8")
+    for token in (
+        "active_backend_ws",
+        "3221229a1b084f6eb2fe9ca437fc77d3",
+        "https://vaanisetu.pages.dev/",
+    ):
+        assert token in ps_src
+
+
