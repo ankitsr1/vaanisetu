@@ -3,3 +3,5 @@
 -keep class io.flutter.** { *; }
 -dontwarn com.k2fsa.sherpa.onnx.**
 -dontwarn ai.onnxruntime.**
+-dontwarn com.google.android.play.core.**
+-dontwarn java.lang.invoke.StringConcatFactory
