@@ -6,7 +6,8 @@
     [string]$LicenseMode = "commercial_clean",
     [string]$TunnelName = $env:CLOUDFLARED_TUNNEL_NAME,
     [string]$TunnelPublicUrl = $env:CLOUDFLARED_PUBLIC_URL,
-    [string]$CacheDir = ""
+    [string]$CacheDir = "",
+    [string]$RestorePermanentUrl = "wss://ankitsr--vaanisetu-s2s.us-east.modal.run"
 )
 
 $ErrorActionPreference = "Stop"
@@ -161,31 +162,37 @@ try {
     $CanonicalInvestorUrl = "https://vaanisetu.pages.dev/"
     $FallbackInvestorUrl = "https://vaanisetu.pages.dev/?backend=$WsUrl"
     $KvNamespaceId = "3221229a1b084f6eb2fe9ca437fc77d3"
-    $KvSynced = $false
+
+    function Publish-VaaniSetuKvBackend {
+        param([string]$TargetWsUrl)
+        $synced = $false
+        $prevEap = $ErrorActionPreference
+        $ErrorActionPreference = "Continue"
+        try {
+            $nowUtc = [DateTimeOffset]::UtcNow.ToString("o")
+            if (Get-Command wrangler -ErrorAction SilentlyContinue) {
+                wrangler kv key put --namespace-id $KvNamespaceId --remote "active_backend_ws" "$TargetWsUrl" 2>$null | Out-Null
+                if ($LASTEXITCODE -eq 0) {
+                    wrangler kv key put --namespace-id $KvNamespaceId --remote "active_backend_updated_at" "$nowUtc" 2>$null | Out-Null
+                    $synced = ($LASTEXITCODE -eq 0)
+                }
+            } elseif (Get-Command npx -ErrorAction SilentlyContinue) {
+                npx --yes wrangler kv key put --namespace-id $KvNamespaceId --remote "active_backend_ws" "$TargetWsUrl" 2>$null | Out-Null
+                if ($LASTEXITCODE -eq 0) {
+                    npx --yes wrangler kv key put --namespace-id $KvNamespaceId --remote "active_backend_updated_at" "$nowUtc" 2>$null | Out-Null
+                    $synced = ($LASTEXITCODE -eq 0)
+                }
+            }
+        } catch {
+            $synced = $false
+        } finally {
+            $ErrorActionPreference = $prevEap
+        }
+        return $synced
+    }
 
     Write-Host "[VaaniSetu VC Demo] Publishing live backend URL to Cloudflare KV..."
-    $prevEap = $ErrorActionPreference
-    $ErrorActionPreference = "Continue"
-    try {
-        $nowUtc = [DateTimeOffset]::UtcNow.ToString("o")
-        if (Get-Command wrangler -ErrorAction SilentlyContinue) {
-            wrangler kv key put --namespace-id $KvNamespaceId --remote "active_backend_ws" "$WsUrl" 2>$null | Out-Null
-            if ($LASTEXITCODE -eq 0) {
-                wrangler kv key put --namespace-id $KvNamespaceId --remote "active_backend_updated_at" "$nowUtc" 2>$null | Out-Null
-                $KvSynced = ($LASTEXITCODE -eq 0)
-            }
-        } elseif (Get-Command npx -ErrorAction SilentlyContinue) {
-            npx --yes wrangler kv key put --namespace-id $KvNamespaceId --remote "active_backend_ws" "$WsUrl" 2>$null | Out-Null
-            if ($LASTEXITCODE -eq 0) {
-                npx --yes wrangler kv key put --namespace-id $KvNamespaceId --remote "active_backend_updated_at" "$nowUtc" 2>$null | Out-Null
-                $KvSynced = ($LASTEXITCODE -eq 0)
-            }
-        }
-    } catch {
-        $KvSynced = $false
-    } finally {
-        $ErrorActionPreference = $prevEap
-    }
+    $KvSynced = Publish-VaaniSetuKvBackend -TargetWsUrl $WsUrl
 
     $PrimaryUrl = if ($KvSynced) { $CanonicalInvestorUrl } else { $FallbackInvestorUrl }
 
@@ -213,6 +220,12 @@ try {
     }
 } finally {
     Write-Host "`n[VaaniSetu VC Demo] Shutting down tunnel and backend cleanly..."
+    if (-not [string]::IsNullOrWhiteSpace($RestorePermanentUrl) -and (Get-Command Publish-VaaniSetuKvBackend -ErrorAction SilentlyContinue)) {
+        $restored = Publish-VaaniSetuKvBackend -TargetWsUrl $RestorePermanentUrl
+        if ($restored) {
+            Write-Host "[VaaniSetu VC Demo] Restored Cloudflare KV back to 24/7 permanent backend: $RestorePermanentUrl" -ForegroundColor Green
+        }
+    }
     if ($cfProc -ne $null -and -not $cfProc.HasExited) {
         Stop-Process -Id $cfProc.Id -Force -ErrorAction SilentlyContinue
     }

@@ -2657,6 +2657,40 @@ void main() {
     );
     expect(updatedQuery, isFalse);
     expect(queryStore.value.backendWsUrl, 'wss://explicit-param.trycloudflare.com');
+
+    // 5. Runtime-config-managed permanent backends (e.g. Modal <-> RTX) stay auto-switchable,
+    // while explicit user Settings edits become manual and are protected.
+    var kvTarget = 'wss://ankitsr--vaanisetu-s2s.modal.run';
+    final managedStore = AppSettingsStore(
+      useSharedPreferences: false,
+      autoResolveRuntimeConfig: true,
+      runtimeConfigFetcher: (uri) async => jsonEncode(<String, Object?>{
+        'backend_ws_url': kvTarget,
+      }),
+    );
+    await managedStore.resolveRemoteRuntimeConfig(
+      overrideBaseUri: Uri.parse('https://vaanisetu.pages.dev/'),
+    );
+    expect(managedStore.value.backendWsUrl, 'wss://ankitsr--vaanisetu-s2s.modal.run');
+    expect(managedStore.isBackendManagedByRuntimeConfig, isTrue);
+
+    kvTarget = 'wss://new-pitch-demo.trycloudflare.com';
+    final updatedToNewKv = await managedStore.resolveRemoteRuntimeConfig(
+      overrideBaseUri: Uri.parse('https://vaanisetu.pages.dev/'),
+    );
+    expect(updatedToNewKv, isTrue);
+    expect(managedStore.value.backendWsUrl, 'wss://new-pitch-demo.trycloudflare.com');
+
+    await managedStore.update(
+      managedStore.value.copyWith(backendWsUrl: 'wss://user-private-onprem.example.com'),
+    );
+    expect(managedStore.isBackendManagedByRuntimeConfig, isFalse);
+    kvTarget = 'wss://should-not-overwrite.trycloudflare.com';
+    final overwritten = await managedStore.resolveRemoteRuntimeConfig(
+      overrideBaseUri: Uri.parse('https://vaanisetu.pages.dev/'),
+    );
+    expect(overwritten, isFalse);
+    expect(managedStore.value.backendWsUrl, 'wss://user-private-onprem.example.com');
   });
 
   testWidgets('64. TranslatorScreen auto-heals expired cached trycloudflare URL via runtime-config',

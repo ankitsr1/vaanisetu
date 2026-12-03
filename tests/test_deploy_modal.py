@@ -26,7 +26,9 @@ def test_modal_app_definition_syntax_volume_and_l4_config() -> None:
     assert modal_app.HF_SECRET_NAME == "vaanisetu-hf-secret"
     assert "/opt/venvs/mt_it2" in src
     assert "transformers==4.46.3" in src
-    assert 'gpu="L4"' in src
+    assert 'gpu="L4"' in src or 'else "L4"' in src
+    assert "VAANISETU_MODAL_NO_GPU" in src
+    assert modal_app._USE_CPU_ONLY is False
     assert "scaledown_window=120" in src
     assert '@modal.asgi_app(label="vaanisetu-s2s")' in src
 

@@ -228,7 +228,8 @@ class _TranslatorScreenState extends State<TranslatorScreen>
         mounted &&
         _warmedUrl == url &&
         (widget.settingsStore?.autoResolveRuntimeConfig ?? false) &&
-        AppSettingsStore.isEphemeralQuickTunnelUrl(url)) {
+        (AppSettingsStore.isEphemeralQuickTunnelUrl(url) ||
+            (widget.settingsStore?.isBackendManagedByRuntimeConfig ?? false))) {
       final refreshed = await widget.settingsStore!.resolveRemoteRuntimeConfig();
       if (refreshed || !mounted || _warmedUrl != url) return;
     }

@@ -87,10 +87,14 @@ class RegisterToneAdapter:
     @staticmethod
     def parse_tone(raw_tone: str | None) -> SpeechTone:
         cleaned = (raw_tone or "neutral").strip().lower()
+        if cleaned == "natural":
+            return SpeechTone.NEUTRAL
         for member in SpeechTone:
             if member.value == cleaned:
                 return member
-        raise ValueError(f"Unsupported tone {raw_tone!r}; expected neutral, polite, or casual")
+        raise ValueError(
+            f"Unsupported tone {raw_tone!r}; expected neutral (or natural), polite, or casual"
+        )
 
     @staticmethod
     def parse_domain(raw_domain: str | None) -> SpeechDomain:

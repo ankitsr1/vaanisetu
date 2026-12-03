@@ -80,14 +80,17 @@ class AppSettingsStore extends ChangeNotifier {
   static const String _keyTelemetry = 'vaanisetu.telemetry_opt_in';
   static const String _keyDomain = 'vaanisetu.speech_domain';
   static const String _keyTelemetryHud = 'vaanisetu.show_telemetry_hud';
+  static const String _keyBackendSource = 'vaanisetu.backend_source';
 
   final bool useSharedPreferences;
   final bool autoResolveRuntimeConfig;
   final Future<String?> Function(Uri configUri)? runtimeConfigFetcher;
   AppSettings _settings;
   bool _resolvingRuntimeConfig = false;
+  bool _backendManagedByRuntimeConfig = false;
 
   AppSettings get value => _settings;
+  bool get isBackendManagedByRuntimeConfig => _backendManagedByRuntimeConfig;
 
   static String sanitizeBackendUrl(String raw) {
     final trimmed = raw.trim();
@@ -123,6 +126,7 @@ class AppSettingsStore extends ChangeNotifier {
     bool? storedTelemetry;
     String? storedDomain;
     bool? storedHud;
+    String? storedBackendSource;
 
     if (useSharedPreferences) {
       try {
@@ -139,6 +143,7 @@ class AppSettingsStore extends ChangeNotifier {
             prefs.getBool(_keyTelemetry) ?? prefs.getBool('bhashasetu.telemetry_opt_in');
         storedDomain = prefs.getString(_keyDomain);
         storedHud = prefs.getBool(_keyTelemetryHud);
+        storedBackendSource = prefs.getString(_keyBackendSource);
       } catch (_) {
         // Safe fallback in headless/sandbox environments without SharedPreferences plugin
       }
@@ -149,6 +154,7 @@ class AppSettingsStore extends ChangeNotifier {
       try {
         final prefs = await SharedPreferences.getInstance();
         await prefs.setString(_keyBackendUrl, queryOverride);
+        await prefs.setString(_keyBackendSource, 'manual');
       } catch (_) {
         // Ignore storage persistence errors on restricted ephemeral contexts
       }
@@ -158,6 +164,9 @@ class AppSettingsStore extends ChangeNotifier {
     final defaultOrSavedBackend = effectiveBackend.isNotEmpty
         ? effectiveBackend
         : sanitizeBackendUrl(kDefaultBackendWsUrl);
+    _backendManagedByRuntimeConfig = queryOverride == null &&
+        (storedBackendSource == 'runtime_config' ||
+            isEphemeralQuickTunnelUrl(defaultOrSavedBackend));
 
     _settings = AppSettings(
       backendWsUrl: defaultOrSavedBackend,
@@ -237,8 +246,10 @@ class AppSettingsStore extends ChangeNotifier {
     }
 
     final current = sanitizeBackendUrl(_settings.backendWsUrl);
-    final currentIsEphemeral = isEphemeralQuickTunnelUrl(current);
-    if (!forceRefresh && current.isNotEmpty && !currentIsEphemeral) {
+    final canOverrideCurrent = current.isEmpty ||
+        _backendManagedByRuntimeConfig ||
+        isEphemeralQuickTunnelUrl(current);
+    if (!forceRefresh && !canOverrideCurrent) {
       return false;
     }
 
@@ -278,15 +289,19 @@ class AppSettingsStore extends ChangeNotifier {
         return false;
       }
       final latestCurrent = sanitizeBackendUrl(_settings.backendWsUrl);
-      if (!forceRefresh &&
-          latestCurrent.isNotEmpty &&
-          !isEphemeralQuickTunnelUrl(latestCurrent)) {
+      final canOverrideLatest = latestCurrent.isEmpty ||
+          _backendManagedByRuntimeConfig ||
+          isEphemeralQuickTunnelUrl(latestCurrent);
+      if (!forceRefresh && !canOverrideLatest) {
         return false;
       }
       if (resolvedUrl == latestCurrent) {
         return false;
       }
-      await update(_settings.copyWith(backendWsUrl: resolvedUrl));
+      await update(
+        _settings.copyWith(backendWsUrl: resolvedUrl),
+        managedByRuntimeConfig: true,
+      );
       return true;
     } finally {
       ownedClient?.close();
@@ -294,16 +309,25 @@ class AppSettingsStore extends ChangeNotifier {
     }
   }
 
-  Future<void> update(AppSettings next) async {
-    _settings = next.copyWith(
-      backendWsUrl: sanitizeBackendUrl(next.backendWsUrl),
-    );
+  Future<void> update(AppSettings next, {bool? managedByRuntimeConfig}) async {
+    final cleanedUrl = sanitizeBackendUrl(next.backendWsUrl);
+    final urlChanged = cleanedUrl != _settings.backendWsUrl;
+    if (managedByRuntimeConfig != null) {
+      _backendManagedByRuntimeConfig = managedByRuntimeConfig;
+    } else if (urlChanged) {
+      _backendManagedByRuntimeConfig = false;
+    }
+    _settings = next.copyWith(backendWsUrl: cleanedUrl);
     notifyListeners();
 
     if (!useSharedPreferences) return;
     try {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString(_keyBackendUrl, _settings.backendWsUrl);
+      await prefs.setString(
+        _keyBackendSource,
+        _backendManagedByRuntimeConfig ? 'runtime_config' : 'manual',
+      );
       await prefs.setString(_keyApiKey, _settings.apiKey);
       await prefs.setString(_keyThemeMode, _settings.themeMode.name);
       await prefs.setString(_keyTone, _settings.tone.apiValue);

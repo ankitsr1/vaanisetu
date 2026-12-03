@@ -302,3 +302,71 @@ def test_permanent_pages_url_kv_runtime_config_contract() -> None:
         assert token in ps_src
 
 
+def test_colab_t4_serve_kv_publisher_and_modal_commercial_parity(monkeypatch) -> None:
+    import urllib.request
+
+    from scripts.colab_t4_serve import (
+        CLOUDFLARE_KV_NAMESPACE_ID,
+        publish_kv_backend_url,
+    )
+
+    recorded_calls: list[tuple[str, str, str]] = []
+
+    class _FakeResp(io.BytesIO):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return None
+
+    def _fake_urlopen(req, timeout=15):
+        _ = timeout
+        body = req.data.decode("utf-8") if req.data else ""
+        recorded_calls.append((req.get_method(), req.full_url, body))
+        return _FakeResp(b'{"success": true}')
+
+    monkeypatch.setattr(urllib.request, "urlopen", _fake_urlopen)
+    ok = publish_kv_backend_url(
+        "wss://colab-t4-demo.trycloudflare.com",
+        account_id="acct-123",
+        api_token="tok-xyz",
+    )
+    assert ok is True
+    assert len(recorded_calls) == 2
+    assert recorded_calls[0][0] == "PUT"
+    assert CLOUDFLARE_KV_NAMESPACE_ID in recorded_calls[0][1]
+    assert recorded_calls[0][1].endswith("/values/active_backend_ws")
+    assert recorded_calls[0][2] == "wss://colab-t4-demo.trycloudflare.com"
+    assert recorded_calls[1][1].endswith("/values/active_backend_updated_at")
+
+    modal_src = (ROOT_DIR / "deploy" / "modal_app.py").read_text(encoding="utf-8")
+    for token in (
+        "commercial_clean",
+        "build_local_rtx_8gb_runtime",
+        "rapidocr-onnxruntime",
+        "python-docx",
+        "glm-ocr:q8_0",
+    ):
+        assert token in modal_src
+
+
+def test_parse_tone_natural_alias_and_ws_handshake(monkeypatch) -> None:
+    monkeypatch.setenv("VAANISETU_PROFILE", "mock")
+    adapter = RegisterToneAdapter()
+    assert adapter.parse_tone("natural").value == "neutral"
+    app = create_configured_app()
+    with TestClient(app) as client, client.websocket_connect(
+        "/v1/s2s/stream?target_lang=hi&tone=natural&domain=general"
+    ) as ws:
+        ready = ws.receive_json()
+        assert ready["type"] == "ready"
+        ws.send_json({"type": "config", "target_lang": "hi", "tone": "natural"})
+        ack = ws.receive_json()
+        assert ack["type"] == "config_ack"
+        assert ack["tone"] == "neutral"
+        ws.send_json({"type": "barge_in"})
+        barge = ws.receive_json()
+        assert barge["type"] == "barge_in_ack"
+
+
+

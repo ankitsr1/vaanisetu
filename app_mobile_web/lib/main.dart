@@ -34,6 +34,11 @@ Future<void> main() async {
 
   final settingsStore = AppSettingsStore(autoResolveRuntimeConfig: true);
   await settingsStore.load();
+  try {
+    await settingsStore.resolveRemoteRuntimeConfig().timeout(const Duration(milliseconds: 900));
+  } catch (_) {
+    // Preserve fast offline startup if /runtime-config.json is unreachable within 900ms.
+  }
 
   runApp(
     VaaniSetuApp(
