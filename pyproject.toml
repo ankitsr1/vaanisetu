@@ -20,6 +20,9 @@ Organization = "https://www.quantummindnetwork.com"
 testpaths = ["tests"]
 pythonpath = ["."]
 asyncio_default_fixture_loop_scope = "function"
+filterwarnings = [
+  "ignore:builtin type Swig.* has no __module__ attribute:DeprecationWarning",
+]
 
 [tool.ruff]
 line-length = 100

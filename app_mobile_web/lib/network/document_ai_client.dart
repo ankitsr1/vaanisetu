@@ -390,7 +390,7 @@ class DocumentAiClient {
       ),
     );
 
-    final streamed = await _httpClient.send(request).timeout(const Duration(seconds: 45));
+    final streamed = await _httpClient.send(request).timeout(const Duration(seconds: 90));
     final resp = await http.Response.fromStream(streamed);
     if (resp.statusCode != 200) {
       var detail = 'Document AI server returned HTTP ${resp.statusCode}';

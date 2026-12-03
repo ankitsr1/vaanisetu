@@ -30,7 +30,8 @@ from scripts.export_rl_preferences import _AADHAAR_RE, _EMAIL_RE, _PHONE_IN_RE, 
 MAX_DOC_UPLOAD_BYTES = 15 * 1024 * 1024  # 15 MiB strict RAM budget
 MAX_DOC_PAGES = 20
 MAX_SPEAK_CHARS = 1500
-MAX_TRANSLATE_SEGMENTS = 60
+MAX_TRANSLATE_SEGMENTS = 24
+MAX_TRANSLATE_WALL_S = 14.0
 
 _PAN_RE = re.compile(r"\b[A-Z]{5}[0-9]{4}[A-Z]\b")
 _KV_LINE_RE = re.compile(r"^([^:\n|]{2,48})\s*:\s+(.+?)$")
@@ -617,14 +618,19 @@ class DocumentAIProcessor:
     ) -> tuple[list[DocumentBlock], dict[str, str]]:
         cache: dict[str, str] = {}
         budget = [MAX_TRANSLATE_SEGMENTS]
+        deadline = time.perf_counter() + MAX_TRANSLATE_WALL_S
 
         def _tx(text: str) -> str:
             cleaned = text.strip()
             if not cleaned or src_flores == tgt_flores:
                 return cleaned
+            if cleaned.startswith("[REDACTED_") and cleaned.endswith("]"):
+                return cleaned
+            if not any(ch.isalpha() for ch in cleaned) or len(cleaned) <= 2:
+                return cleaned
             if cleaned in cache:
                 return cache[cleaned]
-            if budget[0] <= 0:
+            if budget[0] <= 0 or time.perf_counter() >= deadline:
                 return cleaned
             budget[0] -= 1
             normed = self.tone_adapter.prepare_for_mt(cleaned, tone="neutral", domain=domain)
@@ -632,8 +638,13 @@ class DocumentAIProcessor:
             cache[cleaned] = out
             return out
 
-        tx_blocks: list[DocumentBlock] = []
-        for blk in blocks:
+        tx_blocks: list[DocumentBlock] = [
+            DocumentBlock(kind=blk.kind, text=_tx(blk.text), level=blk.level)
+            if blk.kind != "table"
+            else blk
+            for blk in blocks
+        ]
+        for idx, blk in enumerate(tx_blocks):
             if blk.kind == "table" and blk.table is not None:
                 tx_headers = [_tx(h) for h in blk.table.headers]
                 tx_rows = [[_tx(cell) for cell in row] for row in blk.table.rows]
@@ -642,11 +653,7 @@ class DocumentAIProcessor:
                     rows=tx_rows,
                     markdown=_build_markdown_table(tx_headers, tx_rows),
                 )
-                tx_blocks.append(DocumentBlock(kind="table", table=tx_tbl))
-            else:
-                tx_blocks.append(
-                    DocumentBlock(kind=blk.kind, text=_tx(blk.text), level=blk.level)
-                )
+                tx_blocks[idx] = DocumentBlock(kind="table", table=tx_tbl)
 
         tx_fields = {_tx(k): _tx(v) for k, v in fields.items()}
         return tx_blocks, tx_fields

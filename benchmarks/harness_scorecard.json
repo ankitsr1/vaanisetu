@@ -1,15 +1,15 @@
 {
   "mode": "local",
-  "generated_at": "2026-12-03T12:05:42.193737+00:00",
+  "generated_at": "2026-12-03T12:21:59.965336+00:00",
   "overall_passed": true,
-  "total_duration_ms": 44021.08,
+  "total_duration_ms": 25622.98,
   "gates": [
     {
       "gate_id": "gate_1",
       "name": "Static Analysis, Pytest Zero-Warning & Source Footprint",
       "passed": true,
-      "duration_ms": 38374.56,
-      "summary": "ruff=OK, pytest=120 passed (0 warnings), tracked=6.592 MB (233 files)",
+      "duration_ms": 21203.65,
+      "summary": "ruff=OK, pytest=120 passed (0 warnings), tracked=6.704 MB (241 files)",
       "details": {
         "ruff_ok": true,
         "ruff_output": "All checks passed!",
@@ -17,16 +17,16 @@
         "pytest_ok": true,
         "passed_count": 120,
         "warnings_count": 0,
-        "pytest_tail": "120 passed in 34.76s",
-        "tracked_files": 233,
-        "tracked_mb": 6.592
+        "pytest_tail": "120 passed in 19.13s",
+        "tracked_files": 241,
+        "tracked_mb": 6.704
       }
     },
     {
       "gate_id": "gate_2",
       "name": "Deterministic S2S E2E Streaming & Script Integrity",
       "passed": true,
-      "duration_ms": 189.17,
+      "duration_ms": 132.18,
       "summary": "4/4 S2S routes passed",
       "details": {
         "routes": [
@@ -38,7 +38,7 @@
             "mt_text": "வணக்கம், தயவுசெய்து OPD-இல் உதவுங்கள்.",
             "script_ok": true,
             "pcm_bytes": 16800,
-            "latency_ms": 47.28,
+            "latency_ms": 32.54,
             "error": "",
             "ok": true
           },
@@ -50,7 +50,7 @@
             "mt_text": "नमस्ते, कृपया OPD में मदद करें।",
             "script_ok": true,
             "pcm_bytes": 16800,
-            "latency_ms": 20.57,
+            "latency_ms": 14.1,
             "error": "",
             "ok": true
           },
@@ -62,7 +62,7 @@
             "mt_text": "नमस्ते, कृपया OPD में मदद करें।",
             "script_ok": true,
             "pcm_bytes": 16800,
-            "latency_ms": 21.81,
+            "latency_ms": 15.74,
             "error": "",
             "ok": true
           },
@@ -74,7 +74,7 @@
             "mt_text": "नमस्ते, कृपया OPD में मदद करें।",
             "script_ok": true,
             "pcm_bytes": 16800,
-            "latency_ms": 23.61,
+            "latency_ms": 16.52,
             "error": "",
             "ok": true
           }
@@ -86,7 +86,7 @@
       "gate_id": "gate_3",
       "name": "IP License Cleanliness, 17-Pack Parity & Demo WAV Integrity",
       "passed": true,
-      "duration_ms": 2.73,
+      "duration_ms": 1.92,
       "summary": "parity=True, packs=17, nc_blocked=True, wavs=True",
       "details": {
         "manifest_parity": true,
@@ -122,7 +122,7 @@
       "gate_id": "gate_4",
       "name": "Cybersecurity Hygiene, Manifest Hardening & Origin Guards",
       "passed": true,
-      "duration_ms": 1742.65,
+      "duration_ms": 1096.45,
       "summary": "secrets=0, android_cleartext_false=True, web_headers=True, evil_origin_403=True",
       "details": {
         "secret_hits": [],
@@ -135,7 +135,7 @@
       "gate_id": "gate_5",
       "name": "Dead-Link Audit & Anti-404 UI CTA Policy",
       "passed": true,
-      "duration_ms": 3527.63,
+      "duration_ms": 3063.31,
       "summary": "hf_sandbox_hidden=True, apk_cta=True, probed_urls=8, links_ok=True",
       "details": {
         "hf_sandbox_gated_off": true,
@@ -170,7 +170,7 @@
       "gate_id": "gate_6",
       "name": "Scorecard & Audit Artifact Emission",
       "passed": true,
-      "duration_ms": 2.53,
+      "duration_ms": 0.93,
       "summary": "Wrote harness_scorecard.json and HARNESS_SCORECARD.md",
       "details": {
         "json_path": "D:\\Projects\\Speechtospeech\\benchmarks\\harness_scorecard.json",
@@ -181,7 +181,7 @@
       "gate_id": "gate_7",
       "name": "Document AI OCR, Tables, PII Masking & Read-Aloud",
       "passed": true,
-      "duration_ms": 181.41,
+      "duration_ms": 124.33,
       "summary": "pdf=200, tables=True, pii=True, xss_esc=True, spoof=415, speak_hz=24000",
       "details": {
         "pdf_status": 200,
