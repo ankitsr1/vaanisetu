@@ -13,10 +13,12 @@ import 'storage/app_settings.dart';
 import 'storage/pack_manager.dart';
 import 'storage/pack_storage_io.dart';
 import 'theme/app_theme.dart';
+import 'ui/content_studio_screen.dart';
 import 'ui/document_ai_screen.dart';
 import 'ui/hometown_picker_screen.dart';
 import 'ui/pack_manager_screen.dart';
 import 'ui/translator_screen.dart';
+import 'ui/voice_agent_studio_screen.dart';
 import 'ui/widgets/vaanisetu_brand_logo.dart';
 
 Future<void> main() async {
@@ -93,10 +95,69 @@ class _VaaniSetuAppState extends State<VaaniSetuApp> {
   late HometownMatch _selectedTarget;
   late List<EdgePack> _packs;
   int _tabIndex = 1; // Speak tab active immediately on launch
+  static const List<int> _desktopRailOrder = <int>[1, 2, 4, 5, 0, 3];
+
+  int _initialTabFromUrl() {
+    final rawTab = Uri.base.queryParameters['tab']?.trim().toLowerCase() ?? '';
+    switch (rawTab) {
+      case 'hometown':
+        return 0;
+      case 'speak':
+        return 1;
+      case 'docs':
+        return 2;
+      case 'packs':
+        return 3;
+      case 'agents':
+        return 4;
+      case 'studio':
+        return 5;
+      default:
+        return 1;
+    }
+  }
+
+  Future<void> _openMobileMoreSheet(BuildContext sheetContext) async {
+    final chosen = await showModalBottomSheet<int>(
+      context: sheetContext,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            ListTile(
+              key: const Key('more_sheet_studio'),
+              leading: const Icon(Icons.graphic_eq_rounded),
+              title: const Text('Content Studio & Playground'),
+              subtitle: const Text('Own voices, transliteration & live model registry'),
+              onTap: () => Navigator.of(ctx).pop(5),
+            ),
+            ListTile(
+              key: const Key('more_sheet_hometown'),
+              leading: const Icon(Icons.location_on_outlined),
+              title: const Text('Hometown & Script Picker'),
+              subtitle: const Text('Choose any district across 22 scheduled Indian languages'),
+              onTap: () => Navigator.of(ctx).pop(0),
+            ),
+            ListTile(
+              key: const Key('more_sheet_packs'),
+              leading: const Icon(Icons.download_for_offline_outlined),
+              title: const Text('Offline Language Packs'),
+              subtitle: const Text('Manage airplane-mode on-device packs'),
+              onTap: () => Navigator.of(ctx).pop(3),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (chosen != null && mounted) {
+      setState(() => _tabIndex = chosen);
+    }
+  }
 
   @override
   void initState() {
     super.initState();
+    _tabIndex = _initialTabFromUrl();
     _packs = widget.initialPacks;
     _selectedTarget = widget.resolver.resolve(_settingsStore.value.selectedTargetQuery);
     _settingsStore.addListener(_onSettingsUpdated);
@@ -240,6 +301,14 @@ class _VaaniSetuAppState extends State<VaaniSetuApp> {
         onPacksChanged: () => setState(() {}),
         edgeEngine: widget.edgeEngine,
       ),
+      VoiceAgentStudioScreen(
+        targetMatch: _selectedTarget,
+        settingsStore: _settingsStore,
+      ),
+      ContentStudioScreen(
+        targetMatch: _selectedTarget,
+        settingsStore: _settingsStore,
+      ),
     ];
 
     return MaterialApp(
@@ -257,14 +326,14 @@ class _VaaniSetuAppState extends State<VaaniSetuApp> {
                 children: <Widget>[
                   NavigationRail(
                     key: const Key('desktop_navigation_rail'),
-                    selectedIndex: _tabIndex,
+                    selectedIndex: _desktopRailOrder.indexOf(_tabIndex).clamp(0, 5),
                     labelType: NavigationRailLabelType.all,
                     leading: const Padding(
-                      padding: EdgeInsets.symmetric(vertical: 14),
+                      padding: EdgeInsets.symmetric(vertical: 8),
                       child: Column(
                         children: <Widget>[
-                          VaaniSetuBrandLogo.mark(size: 36),
-                          SizedBox(height: 5),
+                          VaaniSetuBrandLogo.mark(size: 32),
+                          SizedBox(height: 4),
                           Text(
                             kAppBrandName,
                             style: TextStyle(fontSize: 10.5, fontWeight: FontWeight.w700),
@@ -276,13 +345,8 @@ class _VaaniSetuAppState extends State<VaaniSetuApp> {
                         ],
                       ),
                     ),
-                    onDestinationSelected: (idx) => setState(() => _tabIndex = idx),
+                    onDestinationSelected: (idx) => setState(() => _tabIndex = _desktopRailOrder[idx]),
                     destinations: const <NavigationRailDestination>[
-                      NavigationRailDestination(
-                        icon: Icon(Icons.location_on_outlined),
-                        selectedIcon: Icon(Icons.location_on),
-                        label: Text('Hometown'),
-                      ),
                       NavigationRailDestination(
                         icon: Icon(Icons.mic_none_rounded),
                         selectedIcon: Icon(Icons.mic_rounded),
@@ -292,6 +356,21 @@ class _VaaniSetuAppState extends State<VaaniSetuApp> {
                         icon: Icon(Icons.document_scanner_outlined),
                         selectedIcon: Icon(Icons.document_scanner_rounded),
                         label: Text('Docs'),
+                      ),
+                      NavigationRailDestination(
+                        icon: Icon(Icons.support_agent_outlined),
+                        selectedIcon: Icon(Icons.support_agent_rounded),
+                        label: Text('Agents'),
+                      ),
+                      NavigationRailDestination(
+                        icon: Icon(Icons.graphic_eq_outlined),
+                        selectedIcon: Icon(Icons.graphic_eq_rounded),
+                        label: Text('Studio'),
+                      ),
+                      NavigationRailDestination(
+                        icon: Icon(Icons.location_on_outlined),
+                        selectedIcon: Icon(Icons.location_on),
+                        label: Text('Hometown'),
                       ),
                       NavigationRailDestination(
                         icon: Icon(Icons.download_for_offline_outlined),
@@ -340,14 +419,21 @@ class _VaaniSetuAppState extends State<VaaniSetuApp> {
             body: IndexedStack(index: _tabIndex, children: pages),
             bottomNavigationBar: NavigationBar(
               key: const Key('mobile_navigation_bar'),
-              selectedIndex: _tabIndex,
-              onDestinationSelected: (idx) => setState(() => _tabIndex = idx),
+              selectedIndex: _tabIndex == 1
+                  ? 0
+                  : (_tabIndex == 2 ? 1 : (_tabIndex == 4 ? 2 : 3)),
+              onDestinationSelected: (idx) {
+                if (idx == 0) {
+                  setState(() => _tabIndex = 1);
+                } else if (idx == 1) {
+                  setState(() => _tabIndex = 2);
+                } else if (idx == 2) {
+                  setState(() => _tabIndex = 4);
+                } else {
+                  unawaited(_openMobileMoreSheet(context));
+                }
+              },
               destinations: const <NavigationDestination>[
-                NavigationDestination(
-                  icon: Icon(Icons.location_on_outlined),
-                  selectedIcon: Icon(Icons.location_on),
-                  label: 'Hometown',
-                ),
                 NavigationDestination(
                   icon: Icon(Icons.mic_none_rounded),
                   selectedIcon: Icon(Icons.mic_rounded),
@@ -359,9 +445,14 @@ class _VaaniSetuAppState extends State<VaaniSetuApp> {
                   label: 'Docs',
                 ),
                 NavigationDestination(
-                  icon: Icon(Icons.download_for_offline_outlined),
-                  selectedIcon: Icon(Icons.download_for_offline),
-                  label: 'Packs',
+                  icon: Icon(Icons.support_agent_outlined),
+                  selectedIcon: Icon(Icons.support_agent_rounded),
+                  label: 'Agents',
+                ),
+                NavigationDestination(
+                  icon: Icon(Icons.apps_rounded),
+                  selectedIcon: Icon(Icons.apps_rounded),
+                  label: 'More',
                 ),
               ],
             ),

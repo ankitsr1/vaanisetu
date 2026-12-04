@@ -364,3 +364,39 @@ class TurnTranscript {
     );
   }
 }
+
+enum AsrOutputMode {
+  transcribe('transcribe', 'Transcribe', 'Clean punctuated native script'),
+  translate('translate', 'Translate', 'Stream target language speech & text'),
+  verbatim('verbatim', 'Verbatim', 'Raw unedited spoken transcript'),
+  translit('translit', 'Translit', 'Latin/Romanized Indic script'),
+  codemix('codemix', 'CodeMix', 'Hinglish / Tanglish technical terms');
+
+  const AsrOutputMode(this.apiValue, this.label, this.description);
+  final String apiValue;
+  final String label;
+  final String description;
+
+  static AsrOutputMode fromApi(String? raw) {
+    final cleaned = (raw ?? '').trim().toLowerCase();
+    for (final m in AsrOutputMode.values) {
+      if (m.apiValue == cleaned) return m;
+    }
+    return AsrOutputMode.transcribe;
+  }
+}
+
+enum Visuals3dMode {
+  on('on', '3D Orb'),
+  lite('lite', 'Lite 2D');
+
+  const Visuals3dMode(this.apiValue, this.label);
+  final String apiValue;
+  final String label;
+
+  static Visuals3dMode fromApi(String? raw) {
+    return (raw ?? '').trim().toLowerCase() == 'lite'
+        ? Visuals3dMode.lite
+        : Visuals3dMode.on;
+  }
+}

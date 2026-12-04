@@ -7,6 +7,7 @@ import os
 import subprocess
 import sys
 import threading
+from collections import OrderedDict
 from pathlib import Path
 from typing import Any
 
@@ -270,6 +271,8 @@ class CTranslate2MT(BaseMT):
         self._translator: Any = None
         self._tokenizer: Any = None
         self._processor: Any = None
+        self._beam_size = max(1, min(5, int(os.environ.get("VAANISETU_MT_BEAM_SIZE", "2"))))
+        self._tx_cache: OrderedDict[tuple[str, str, str], str] = OrderedDict()
 
     def _resolve_hf_source(self, model_id: str) -> str:
         slug = model_id.split("/", 1)[-1]
@@ -327,6 +330,11 @@ class CTranslate2MT(BaseMT):
     def translate(self, text: str, src_flores: str, tgt_flores: str) -> str:
         if not text.strip() or src_flores == tgt_flores:
             return text.strip()
+        cache_key = (src_flores, tgt_flores, text.strip())
+        cached = self._tx_cache.get(cache_key)
+        if cached is not None:
+            self._tx_cache.move_to_end(cache_key)
+            return cached
         model_id = self.select_model_id(src_flores, tgt_flores)
         with self._lock:
             self._ensure_loaded(model_id)
@@ -339,7 +347,7 @@ class CTranslate2MT(BaseMT):
                 self._tokenizer(batch, truncation=True)["input_ids"][0]
             )
             results = self._translator.translate_batch(
-                [tokens], beam_size=5, max_decoding_length=256
+                [tokens], beam_size=self._beam_size, max_decoding_length=256
             )
             hyp_tokens = results[0].hypotheses[0]
             if hasattr(self._tokenizer, "_switch_to_target_mode"):
@@ -356,4 +364,9 @@ class CTranslate2MT(BaseMT):
                 post = self._processor.decode_batch(
                     decoded, src_lang=src_flores, tgt_lang=tgt_flores
                 )
-            return str(post[0]).strip() if post else ""
+            out = str(post[0]).strip() if post else ""
+            if out and len(cache_key[2]) <= 320:
+                self._tx_cache[cache_key] = out
+                if len(self._tx_cache) > 128:
+                    self._tx_cache.popitem(last=False)
+            return out

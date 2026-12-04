@@ -1,0 +1,385 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:http/http.dart' as http;
+
+import 's2s_ws_client.dart';
+
+/// Unified client for VaaniSetu's 100% Own-Model Registry, Content Studio & Voice Agents APIs.
+class PlatformStudioClient {
+  const PlatformStudioClient();
+
+  static Uri buildEndpoint(String backendUrl, String path) {
+    final normalized = S2SWebSocketClient.normalizeHttpBaseUri(backendUrl);
+    if (normalized == null) {
+      throw FormatException('Invalid backend URL: $backendUrl');
+    }
+    return normalized.replace(path: path);
+  }
+
+  static Map<String, String> _headers(String apiKey, {bool jsonBody = false}) {
+    final headers = <String, String>{'Accept': 'application/json'};
+    if (jsonBody) {
+      headers['Content-Type'] = 'application/json';
+    }
+    if (apiKey.trim().isNotEmpty) {
+      headers['X-API-Key'] = apiKey.trim();
+    }
+    return headers;
+  }
+
+  static Future<Map<String, dynamic>> fetchModelRegistry(
+    String backendUrl, {
+    String apiKey = '',
+    http.Client? client,
+  }) async {
+    final httpClient = client ?? http.Client();
+    try {
+      final resp = await httpClient
+          .get(
+            buildEndpoint(backendUrl, '/api/v1/models/registry'),
+            headers: _headers(apiKey),
+          )
+          .timeout(const Duration(seconds: 6));
+      if (resp.statusCode != 200) {
+        throw FormatException('HTTP ${resp.statusCode}: ${resp.body}');
+      }
+      return jsonDecode(resp.body) as Map<String, dynamic>;
+    } finally {
+      if (client == null) httpClient.close();
+    }
+  }
+
+  static Future<Map<String, dynamic>> fetchStudioVoices(
+    String backendUrl, {
+    String apiKey = '',
+    http.Client? client,
+  }) async {
+    final httpClient = client ?? http.Client();
+    try {
+      final resp = await httpClient
+          .get(
+            buildEndpoint(backendUrl, '/api/v1/studio/voices'),
+            headers: _headers(apiKey),
+          )
+          .timeout(const Duration(seconds: 6));
+      if (resp.statusCode != 200) {
+        throw FormatException('HTTP ${resp.statusCode}: ${resp.body}');
+      }
+      return jsonDecode(resp.body) as Map<String, dynamic>;
+    } finally {
+      if (client == null) httpClient.close();
+    }
+  }
+
+  static Future<Uint8List> previewTtsAudio(
+    String backendUrl, {
+    required String text,
+    required String targetLang,
+    String voicePersona = 'charvi',
+    double pace = 1.0,
+    String apiKey = '',
+    http.Client? client,
+  }) async {
+    final httpClient = client ?? http.Client();
+    try {
+      final resp = await httpClient
+          .post(
+            buildEndpoint(backendUrl, '/api/v1/studio/tts-preview'),
+            headers: _headers(apiKey, jsonBody: true),
+            body: jsonEncode(<String, dynamic>{
+              'text': text,
+              'target_lang': targetLang,
+              'voice_persona': voicePersona,
+              'pace': pace,
+              'response_format': 'wav',
+            }),
+          )
+          .timeout(const Duration(seconds: 25));
+      if (resp.statusCode != 200) {
+        throw FormatException('HTTP ${resp.statusCode}: ${resp.body}');
+      }
+      return resp.bodyBytes;
+    } finally {
+      if (client == null) httpClient.close();
+    }
+  }
+
+  static Future<Map<String, dynamic>> translateOrTranslitText(
+    String backendUrl, {
+    required String text,
+    String srcLang = 'en',
+    required String targetLang,
+    String mode = 'translate',
+    String domain = 'general',
+    String tone = 'natural',
+    String apiKey = '',
+    http.Client? client,
+  }) async {
+    final httpClient = client ?? http.Client();
+    try {
+      final resp = await httpClient
+          .post(
+            buildEndpoint(backendUrl, '/api/v1/studio/translate-text'),
+            headers: _headers(apiKey, jsonBody: true),
+            body: jsonEncode(<String, dynamic>{
+              'text': text,
+              'src_lang': srcLang,
+              'target_lang': targetLang,
+              'mode': mode,
+              'domain': domain,
+              'tone': tone,
+            }),
+          )
+          .timeout(const Duration(seconds: 20));
+      if (resp.statusCode != 200) {
+        throw FormatException('HTTP ${resp.statusCode}: ${resp.body}');
+      }
+      return jsonDecode(resp.body) as Map<String, dynamic>;
+    } finally {
+      if (client == null) httpClient.close();
+    }
+  }
+
+  static Future<List<Map<String, dynamic>>> listAgents(
+    String backendUrl, {
+    String apiKey = '',
+    http.Client? client,
+  }) async {
+    final httpClient = client ?? http.Client();
+    try {
+      final resp = await httpClient
+          .get(
+            buildEndpoint(backendUrl, '/api/v1/agents'),
+            headers: _headers(apiKey),
+          )
+          .timeout(const Duration(seconds: 6));
+      if (resp.statusCode != 200) {
+        throw FormatException('HTTP ${resp.statusCode}: ${resp.body}');
+      }
+      final body = jsonDecode(resp.body) as Map<String, dynamic>;
+      return ((body['agents'] as List<dynamic>?) ?? const <dynamic>[])
+          .cast<Map<String, dynamic>>();
+    } finally {
+      if (client == null) httpClient.close();
+    }
+  }
+
+  static Future<Map<String, dynamic>> getAgent(
+    String backendUrl,
+    String agentId, {
+    String apiKey = '',
+    http.Client? client,
+  }) async {
+    final httpClient = client ?? http.Client();
+    try {
+      final resp = await httpClient
+          .get(
+            buildEndpoint(backendUrl, '/api/v1/agents/$agentId'),
+            headers: _headers(apiKey),
+          )
+          .timeout(const Duration(seconds: 6));
+      if (resp.statusCode != 200) {
+        throw FormatException('HTTP ${resp.statusCode}: ${resp.body}');
+      }
+      final body = jsonDecode(resp.body) as Map<String, dynamic>;
+      return (body['agent'] as Map<String, dynamic>?) ?? body;
+    } finally {
+      if (client == null) httpClient.close();
+    }
+  }
+
+  static Future<Map<String, dynamic>> autoBuildAgent(
+    String backendUrl, {
+    required String description,
+    String language = 'hi',
+    String domain = 'general',
+    String voicePersona = 'charvi',
+    String apiKey = '',
+    http.Client? client,
+  }) async {
+    final httpClient = client ?? http.Client();
+    try {
+      final resp = await httpClient
+          .post(
+            buildEndpoint(backendUrl, '/api/v1/agents/auto-build'),
+            headers: _headers(apiKey, jsonBody: true),
+            body: jsonEncode(<String, dynamic>{
+              'description': description,
+              'language': language,
+              'domain': domain,
+              'voice_persona': voicePersona,
+            }),
+          )
+          .timeout(const Duration(seconds: 10));
+      if (resp.statusCode != 200) {
+        throw FormatException('HTTP ${resp.statusCode}: ${resp.body}');
+      }
+      final body = jsonDecode(resp.body) as Map<String, dynamic>;
+      return (body['agent'] as Map<String, dynamic>?) ?? body;
+    } finally {
+      if (client == null) httpClient.close();
+    }
+  }
+
+  static Future<Map<String, dynamic>> publishAgentVersion(
+    String backendUrl, {
+    required String agentId,
+    required int version,
+    String apiKey = '',
+    http.Client? client,
+  }) async {
+    final httpClient = client ?? http.Client();
+    try {
+      final resp = await httpClient
+          .post(
+            buildEndpoint(
+              backendUrl,
+              '/api/v1/agents/$agentId/versions/$version/publish',
+            ),
+            headers: _headers(apiKey, jsonBody: true),
+            body: '{}',
+          )
+          .timeout(const Duration(seconds: 8));
+      if (resp.statusCode != 200) {
+        throw FormatException('HTTP ${resp.statusCode}: ${resp.body}');
+      }
+      return jsonDecode(resp.body) as Map<String, dynamic>;
+    } finally {
+      if (client == null) httpClient.close();
+    }
+  }
+
+  static Future<Map<String, dynamic>> fetchAgentInsights(
+    String backendUrl,
+    String agentId, {
+    String apiKey = '',
+    http.Client? client,
+  }) async {
+    final httpClient = client ?? http.Client();
+    try {
+      final resp = await httpClient
+          .get(
+            buildEndpoint(backendUrl, '/api/v1/agents/$agentId/insights'),
+            headers: _headers(apiKey),
+          )
+          .timeout(const Duration(seconds: 6));
+      if (resp.statusCode != 200) {
+        throw FormatException('HTTP ${resp.statusCode}: ${resp.body}');
+      }
+      return jsonDecode(resp.body) as Map<String, dynamic>;
+    } finally {
+      if (client == null) httpClient.close();
+    }
+  }
+
+  static Future<Map<String, dynamic>> runAbVerify(
+    String backendUrl,
+    String agentId, {
+    String? variantBPrompt,
+    String apiKey = '',
+    http.Client? client,
+  }) async {
+    final httpClient = client ?? http.Client();
+    try {
+      final resp = await httpClient
+          .post(
+            buildEndpoint(backendUrl, '/api/v1/agents/$agentId/ab-verify'),
+            headers: _headers(apiKey, jsonBody: true),
+            body: jsonEncode(<String, dynamic>{
+              if (variantBPrompt != null) 'variant_b_prompt': variantBPrompt,
+            }),
+          )
+          .timeout(const Duration(seconds: 10));
+      if (resp.statusCode != 200) {
+        throw FormatException('HTTP ${resp.statusCode}: ${resp.body}');
+      }
+      return jsonDecode(resp.body) as Map<String, dynamic>;
+    } finally {
+      if (client == null) httpClient.close();
+    }
+  }
+
+  static Future<List<Map<String, dynamic>>> fetchTelephonyProviders(
+    String backendUrl, {
+    String apiKey = '',
+    http.Client? client,
+  }) async {
+    final httpClient = client ?? http.Client();
+    try {
+      final resp = await httpClient
+          .get(
+            buildEndpoint(backendUrl, '/api/v1/telephony/providers'),
+            headers: _headers(apiKey),
+          )
+          .timeout(const Duration(seconds: 6));
+      if (resp.statusCode != 200) {
+        throw FormatException('HTTP ${resp.statusCode}: ${resp.body}');
+      }
+      final body = jsonDecode(resp.body) as Map<String, dynamic>;
+      return ((body['providers'] as List<dynamic>?) ?? const <dynamic>[])
+          .cast<Map<String, dynamic>>();
+    } finally {
+      if (client == null) httpClient.close();
+    }
+  }
+
+  static Future<Map<String, dynamic>> createAndStartCampaign(
+    String backendUrl, {
+    required String name,
+    required String agentId,
+    required String provider,
+    required String csvContent,
+    String? nowIstIso,
+    String apiKey = '',
+    http.Client? client,
+  }) async {
+    final httpClient = client ?? http.Client();
+    try {
+      final createResp = await httpClient
+          .post(
+            buildEndpoint(backendUrl, '/api/v1/campaigns'),
+            headers: _headers(apiKey, jsonBody: true),
+            body: jsonEncode(<String, dynamic>{
+              'name': name,
+              'agent_id': agentId,
+              'provider': provider,
+              'csv_content': csvContent,
+            }),
+          )
+          .timeout(const Duration(seconds: 8));
+      if (createResp.statusCode != 200) {
+        throw FormatException('HTTP ${createResp.statusCode}: ${createResp.body}');
+      }
+      final created = (jsonDecode(createResp.body) as Map<String, dynamic>)['campaign']
+          as Map<String, dynamic>;
+      final cid = created['campaign_id'].toString();
+      final startResp = await httpClient
+          .post(
+            buildEndpoint(backendUrl, '/api/v1/campaigns/$cid/start'),
+            headers: _headers(apiKey, jsonBody: true),
+            body: jsonEncode(<String, dynamic>{
+              if (nowIstIso != null) 'now_ist_iso': nowIstIso,
+            }),
+          )
+          .timeout(const Duration(seconds: 10));
+      if (startResp.statusCode != 200) {
+        throw FormatException('HTTP ${startResp.statusCode}: ${startResp.body}');
+      }
+      final started = (jsonDecode(startResp.body) as Map<String, dynamic>)['campaign']
+          as Map<String, dynamic>;
+      final execResp = await httpClient
+          .get(
+            buildEndpoint(backendUrl, '/api/v1/campaigns/$cid/executions'),
+            headers: _headers(apiKey),
+          )
+          .timeout(const Duration(seconds: 8));
+      if (execResp.statusCode == 200) {
+        return jsonDecode(execResp.body) as Map<String, dynamic>;
+      }
+      return started;
+    } finally {
+      if (client == null) httpClient.close();
+    }
+  }
+}

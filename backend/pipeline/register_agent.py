@@ -74,6 +74,56 @@ class SpeechDomain(StrEnum):
     BANKING = "banking"
 
 
+class ASRMode(StrEnum):
+    """5 speech output modes matching Indian enterprise ASR expectations."""
+
+    TRANSCRIBE = "transcribe"
+    TRANSLATE = "translate"
+    VERBATIM = "verbatim"
+    TRANSLIT = "translit"
+    CODEMIX = "codemix"
+
+
+_INDIC_ROMAN_CHAR_MAP: dict[str, str] = {
+    # Devanagari core
+    "अ": "a", "आ": "aa", "इ": "i", "ई": "ee", "उ": "u", "ऊ": "oo", "ए": "e", "ऐ": "ai",
+    "ओ": "o", "औ": "au", "क": "k", "ख": "kh", "ग": "g", "घ": "gh", "च": "ch", "छ": "chh",
+    "ज": "j", "झ": "jh", "ट": "t", "ठ": "th", "ड": "d", "ढ": "dh", "ण": "n", "त": "t",
+    "थ": "th", "द": "d", "ध": "dh", "न": "n", "प": "p", "फ": "ph", "ब": "b", "भ": "bh",
+    "म": "m", "य": "y", "र": "r", "ल": "l", "व": "v", "श": "sh", "ष": "sh", "स": "s",
+    "ह": "h", "ा": "a", "ि": "i", "ी": "ee", "ु": "u", "ू": "oo", "े": "e", "ै": "ai",
+    "ो": "o", "ौ": "au", "ं": "n", "ँ": "n", "ः": "h", "्": "", "।": ".", "॥": ".",
+    # Tamil core
+    "அ": "a", "ஆ": "aa", "இ": "i", "ஈ": "ee", "உ": "u", "ஊ": "oo", "எ": "e", "ஏ": "ae",
+    "ஐ": "ai", "ஒ": "o", "ஓ": "oo", "க": "k", "ச": "s", "ஜ": "j", "ட": "t", "ண": "n",
+    "த": "th", "ந": "n", "ப": "p", "ம": "m", "ய": "y", "ர": "r", "ல": "l", "வ": "v",
+    "ழ": "zh", "ள": "l", "ற": "r", "ன": "n", "ா": "a", "ி": "i", "ீ": "ee", "ு": "u",
+    "ூ": "oo", "ெ": "e", "ே": "ae", "ை": "ai", "ொ": "o", "ோ": "oo", "்": "",
+    # Telugu / Kannada / Bengali / Gujarati / Gurmukhi / Malayalam common vowels & consonants
+    "అ": "a", "ఆ": "aa", "ఇ": "i", "ఈ": "ee", "క": "k", "గ": "g", "చ": "ch", "త": "t",
+    "ద": "d", "న": "n", "ప": "p", "మ": "m", "య": "y", "ర": "r", "ల": "l", "వ": "v",
+    "స": "s", "హ": "h", "ా": "a", "ి": "i", "ీ": "ee", "ు": "u", "ూ": "oo", "ె": "e",
+    "ో": "o", "్": "", "অ": "o", "আ": "aa", "ই": "i", "ক": "k", "খ": "kh", "গ": "g",
+    "চ": "ch", "ত": "t", "দ": "d", "ন": "n", "প": "p", "ব": "b", "ম": "m", "র": "r",
+    "ল": "l", "স": "s", "হ": "h", "া": "a", "ি": "i", "ী": "ee", "ু": "u", "ে": "e",
+    "ো": "o", "্": "",
+}
+
+
+def transliterate_indic_to_latin(text: str) -> str:
+    """Deterministic zero-dependency Romanization for Indic scripts."""
+    if not text:
+        return ""
+    out: list[str] = []
+    for ch in text:
+        if ch in _INDIC_ROMAN_CHAR_MAP:
+            out.append(_INDIC_ROMAN_CHAR_MAP[ch])
+        else:
+            out.append(ch)
+    cleaned = "".join(out)
+    return re.sub(r"\s{2,}", " ", cleaned).strip()
+
+
 class RegisterToneAdapter:
     """Fast, optional register & domain glossary normalizer for real-time S2S turns.
 
@@ -105,6 +155,32 @@ class RegisterToneAdapter:
         raise ValueError(
             f"Unsupported domain {raw_domain!r}; expected general, medical, travel, or banking"
         )
+
+    @staticmethod
+    def parse_asr_mode(raw_mode: str | None) -> ASRMode:
+        cleaned = (raw_mode or ASRMode.TRANSCRIBE.value).strip().lower()
+        for member in ASRMode:
+            if member.value == cleaned:
+                return member
+        raise ValueError(
+            f"Unsupported asr_mode {raw_mode!r}; expected transcribe, translate, "
+            "verbatim, translit, or codemix"
+        )
+
+    def apply_asr_mode(
+        self, text: str, *, mode: str | ASRMode, domain: str | None = None
+    ) -> str:
+        """Shape ASR transcript per requested output mode without blocking real-time turns."""
+        parsed = self.parse_asr_mode(mode.value if isinstance(mode, ASRMode) else mode)
+        cleaned = text.strip()
+        if not cleaned or parsed in {ASRMode.TRANSCRIBE, ASRMode.TRANSLATE}:
+            return cleaned
+        if parsed == ASRMode.VERBATIM:
+            return re.sub(r"\s+", " ", text.strip())
+        if parsed == ASRMode.TRANSLIT:
+            return transliterate_indic_to_latin(cleaned)
+        # codemix -> keep English/Indian tech/BFSI/medical abbreviations crisp
+        return self.normalize_glossary(cleaned, domain=domain)
 
     def normalize_glossary(self, text: str, *, domain: str | None = None) -> str:
         """Preserve canonical Indian digital/medical/travel/banking terms before MT."""

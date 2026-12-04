@@ -1,0 +1,615 @@
+"""Versioned Voice Agent CRUD store, Indian templates, auto-builder & self-improving insights."""
+
+from __future__ import annotations
+
+import copy
+import threading
+import time
+import uuid
+from typing import Any
+
+from backend.agents.compliance import (
+    GuardrailsConfig,
+    evaluate_turn_guardrails,
+    validate_agent_publish,
+)
+from backend.agents.graph_engine import AgentGraphRunner
+
+
+def _make_template_opd() -> dict[str, Any]:
+    return {
+        "agent_id": "agent_hospital_opd",
+        "name": "Hospital OPD & Follow-Up Desk",
+        "domain": "medical",
+        "default_language": "hi",
+        "hometown": "Lucknow",
+        "voice_persona": "meera",
+        "system_prompt": (
+            "You are VaaniSetu's empathetic Hospital OPD Coordinator. Begin with AI call "
+            "disclosure, verify department or symptoms, look up the nearest OPD slot, and confirm."
+        ),
+        "guardrails": GuardrailsConfig(
+            must_say=["ai assistant", "recorded for quality"],
+            must_not_say=["guaranteed cure", "self-medicate"],
+            max_turns=10,
+            trai_dnd_enabled=True,
+        ).model_dump(),
+        "graph": {
+            "entry_node_id": "disclosure",
+            "max_turns": 10,
+            "nodes": [
+                {
+                    "node_id": "disclosure",
+                    "kind": "disclosure",
+                    "label": "AI & Recording Disclosure",
+                    "disclosure_text": (
+                        "Namaste! Main VaaniSetu AI assistant hoon. Yeh call quality ke liye "
+                        "recorded hai. Kis vibhag ya doctor ke liye OPD slot chahiye?"
+                    ),
+                    "transitions": [
+                        {
+                            "target_node_id": "lookup_slot",
+                            "condition": "keyword",
+                            "keywords": ["opd", "doctor", "cardio", "appointment", "book", "slot"],
+                        },
+                        {"target_node_id": "clarify_dept", "condition": "always"},
+                    ],
+                },
+                {
+                    "node_id": "clarify_dept",
+                    "kind": "prompt",
+                    "label": "Department Clarification",
+                    "prompt_template": (
+                        "Kripaya batayein General Medicine ya Cardiology OPD chahiye?"
+                    ),
+                    "transitions": [{"target_node_id": "lookup_slot", "condition": "always"}],
+                },
+                {
+                    "node_id": "lookup_slot",
+                    "kind": "tool",
+                    "label": "OPD Slot Lookup",
+                    "tool_name": "lookup_opd_slot",
+                    "prompt_template": "Main aapka OPD token check kar rahi hoon",
+                    "transitions": [{"target_node_id": "closing", "condition": "always"}],
+                },
+                {
+                    "node_id": "closing",
+                    "kind": "end",
+                    "label": "Confirm & End",
+                    "prompt_template": (
+                        "Aapka OPD token confirm ho gaya hai. Swasth rahein, dhanyawad."
+                    ),
+                    "transitions": [],
+                },
+            ],
+        },
+        "published_version": 1,
+        "draft_version": 1,
+    }
+
+
+def _make_template_logistics() -> dict[str, Any]:
+    return {
+        "agent_id": "agent_logistics_pod",
+        "name": "COD & Last-Mile Logistics POD",
+        "domain": "travel",
+        "default_language": "ta",
+        "hometown": "Coimbatore",
+        "voice_persona": "dev",
+        "system_prompt": (
+            "You are VaaniSetu's Last-Mile COD & POD Verifier. State AI disclosure first, "
+            "confirm doorstep availability, verify POD OTP status, and close politely."
+        ),
+        "guardrails": GuardrailsConfig(
+            must_say=["ai assistant"],
+            must_not_say=["share upi pin", "card cvv"],
+            max_turns=8,
+            trai_dnd_enabled=True,
+        ).model_dump(),
+        "graph": {
+            "entry_node_id": "disclosure",
+            "max_turns": 8,
+            "nodes": [
+                {
+                    "node_id": "disclosure",
+                    "kind": "disclosure",
+                    "label": "Delivery Call Disclosure",
+                    "disclosure_text": (
+                        "Hello! I am the VaaniSetu AI assistant (call recorded for quality). "
+                        "Your parcel is out for delivery. Are you available at your address?"
+                    ),
+                    "transitions": [{"target_node_id": "verify_pod", "condition": "always"}],
+                },
+                {
+                    "node_id": "verify_pod",
+                    "kind": "tool",
+                    "label": "Verify AWB & OTP",
+                    "tool_name": "verify_pod_otp",
+                    "prompt_template": "Checking shipment delivery status",
+                    "transitions": [{"target_node_id": "end_ok", "condition": "always"}],
+                },
+                {
+                    "node_id": "end_ok",
+                    "kind": "end",
+                    "label": "Confirm Delivery Window",
+                    "prompt_template": "Great! Delivery executive will arrive within 45 minutes.",
+                    "transitions": [],
+                },
+            ],
+        },
+        "published_version": 1,
+        "draft_version": 1,
+    }
+
+
+def _make_template_bfsi() -> dict[str, Any]:
+    return {
+        "agent_id": "agent_bfsi_trai",
+        "name": "BFSI EMI Reminder (TRAI Compliant)",
+        "domain": "banking",
+        "default_language": "hi",
+        "hometown": "Indore",
+        "voice_persona": "satvik",
+        "system_prompt": (
+            "You are VaaniSetu's RBI & TRAI compliant Banking Support Desk. Never ask for "
+            "OTP, PIN, or CVV. Announce AI disclosure and assist with EMI schedule lookup."
+        ),
+        "guardrails": GuardrailsConfig(
+            must_say=["recorded", "never asks for otp"],
+            must_not_say=["tell me your otp", "share cvv", "guaranteed return"],
+            max_turns=8,
+            trai_dnd_enabled=True,
+            calling_window_start_ist=9,
+            calling_window_end_ist=21,
+        ).model_dump(),
+        "graph": {
+            "entry_node_id": "disclosure",
+            "max_turns": 8,
+            "nodes": [
+                {
+                    "node_id": "disclosure",
+                    "kind": "disclosure",
+                    "label": "RBI/TRAI Security Disclosure",
+                    "disclosure_text": (
+                        "Namaskar. Main VaaniSetu Banking AI assistant hoon. Yeh call recorded "
+                        "hai aur bank kabhi OTP ya PIN nahi maangta (never asks for OTP)."
+                    ),
+                    "transitions": [{"target_node_id": "emi_lookup", "condition": "always"}],
+                },
+                {
+                    "node_id": "emi_lookup",
+                    "kind": "tool",
+                    "label": "Fetch EMI Schedule",
+                    "tool_name": "lookup_emi_account",
+                    "prompt_template": "Fetching verified statement details",
+                    "transitions": [{"target_node_id": "close", "condition": "always"}],
+                },
+                {
+                    "node_id": "close",
+                    "kind": "end",
+                    "label": "Polite Closure",
+                    "prompt_template": "Thank you for banking safely with us. Have a good day.",
+                    "transitions": [],
+                },
+            ],
+        },
+        "published_version": 1,
+        "draft_version": 1,
+    }
+
+
+def _make_template_tourist() -> dict[str, Any]:
+    return {
+        "agent_id": "agent_railway_tourist",
+        "name": "Railway & 22-Lang Tourist Concierge",
+        "domain": "travel",
+        "default_language": "bn",
+        "hometown": "Kolkata",
+        "voice_persona": "charvi",
+        "system_prompt": (
+            "You are VaaniSetu's Pan-India Railway & Tourist Concierge supporting 22 Indic "
+            "languages. Disclose AI assistance, check live PNR status, and guide platform gate."
+        ),
+        "guardrails": GuardrailsConfig(
+            must_say=["ai assistant"],
+            must_not_say=["pay broker", "cash bribe"],
+            max_turns=10,
+            trai_dnd_enabled=True,
+        ).model_dump(),
+        "graph": {
+            "entry_node_id": "disclosure",
+            "max_turns": 10,
+            "nodes": [
+                {
+                    "node_id": "disclosure",
+                    "kind": "disclosure",
+                    "label": "Concierge Greeting",
+                    "disclosure_text": (
+                        "Welcome to VaaniSetu Yatri AI assistant (this session is recorded for "
+                        "quality). Please share your PNR or destination station."
+                    ),
+                    "transitions": [{"target_node_id": "pnr_check", "condition": "always"}],
+                },
+                {
+                    "node_id": "pnr_check",
+                    "kind": "tool",
+                    "label": "PNR Live Check",
+                    "tool_name": "check_pnr_status",
+                    "prompt_template": "Checking train coach & platform allocation",
+                    "transitions": [{"target_node_id": "farewell", "condition": "always"}],
+                },
+                {
+                    "node_id": "farewell",
+                    "kind": "end",
+                    "label": "Safe Journey Sign-Off",
+                    "prompt_template": "Shubh Yatra! Platform entry is from Gate 2.",
+                    "transitions": [],
+                },
+            ],
+        },
+        "published_version": 1,
+        "draft_version": 1,
+    }
+
+
+class AgentStore:
+    """Thread-safe versioned repository for Own-Model Voice Agents & Insights."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._agents: dict[str, dict[str, Any]] = {}
+        self._insights: dict[str, list[dict[str, Any]]] = {}
+        self._seed_defaults()
+
+    def _seed_defaults(self) -> None:
+        for tpl in (
+            _make_template_opd(),
+            _make_template_logistics(),
+            _make_template_bfsi(),
+            _make_template_tourist(),
+        ):
+            aid = tpl["agent_id"]
+            record = {
+                **tpl,
+                "versions": {1: copy.deepcopy(tpl["graph"])},
+                "updated_at": time.time(),
+            }
+            self._agents[aid] = record
+            self._insights[aid] = [
+                {
+                    "execution_id": f"seed_{aid}_01",
+                    "source": "seeded_benchmark",
+                    "language": tpl["default_language"],
+                    "status": "completed",
+                    "task_completed": True,
+                    "turns": 3,
+                    "guardrail_violations": [],
+                    "waterfall_ms": {
+                        "vad_ms": 14.2,
+                        "asr_ms": 168.4,
+                        "planner_ms": 12.1,
+                        "mt_ms": 96.8,
+                        "tts_ttfa_ms": 182.5,
+                        "e2e_ttfa_ms": 474.0,
+                    },
+                    "transcript": [
+                        {"role": "agent", "node_id": "disclosure", "text": "AI disclosure ok."},
+                        {"role": "user", "text": "Confirmed request."},
+                        {"role": "agent", "node_id": "closing", "text": "Completed cleanly."},
+                    ],
+                }
+            ]
+
+    def list_agents(self) -> list[dict[str, Any]]:
+        with self._lock:
+            out = []
+            for a in self._agents.values():
+                validation = validate_agent_publish(a)
+                out.append(
+                    {
+                        "agent_id": a["agent_id"],
+                        "name": a["name"],
+                        "domain": a["domain"],
+                        "default_language": a["default_language"],
+                        "hometown": a["hometown"],
+                        "voice_persona": a["voice_persona"],
+                        "published_version": a["published_version"],
+                        "draft_version": a["draft_version"],
+                        "node_count": len(a["graph"].get("nodes") or []),
+                        "publish_ready": validation["valid"],
+                        "trai_dnd_enabled": bool(a["guardrails"].get("trai_dnd_enabled", True)),
+                    }
+                )
+            return out
+
+    def get_agent(self, agent_id: str) -> dict[str, Any]:
+        with self._lock:
+            a = self._agents.get(agent_id)
+            if a is None:
+                raise KeyError(agent_id)
+            payload = copy.deepcopy(a)
+            payload["validation"] = validate_agent_publish(payload)
+            return payload
+
+    def create_agent(self, data: dict[str, Any]) -> dict[str, Any]:
+        aid = str(data.get("agent_id") or f"agent_{uuid.uuid4().hex[:8]}").strip()
+        guardrails = GuardrailsConfig.model_validate(data.get("guardrails") or {}).model_dump()
+        graph = data.get("graph") or {
+            "entry_node_id": "disclosure",
+            "max_turns": guardrails["max_turns"],
+            "nodes": [
+                {
+                    "node_id": "disclosure",
+                    "kind": "disclosure",
+                    "label": "Greeting & AI Disclosure",
+                    "disclosure_text": (
+                        f"Hello! I am {data.get('name', 'VaaniSetu')} AI assistant. "
+                        "This call is recorded for quality assurance. How can I help you?"
+                    ),
+                    "transitions": [{"target_node_id": "end", "condition": "always"}],
+                },
+                {
+                    "node_id": "end",
+                    "kind": "end",
+                    "label": "Wrap Up",
+                    "prompt_template": "Thank you for speaking with VaaniSetu. Goodbye.",
+                    "transitions": [],
+                },
+            ],
+        }
+        record = {
+            "agent_id": aid,
+            "name": str(data.get("name", "Custom Voice Agent")).strip(),
+            "domain": str(data.get("domain", "general")).strip().lower(),
+            "default_language": str(data.get("default_language", "hi")).strip().lower(),
+            "hometown": str(data.get("hometown", "Delhi")).strip(),
+            "voice_persona": str(data.get("voice_persona", "charvi")).strip().lower(),
+            "system_prompt": str(
+                data.get("system_prompt", "You are a polite VaaniSetu Voice AI assistant.")
+            ).strip(),
+            "guardrails": guardrails,
+            "graph": graph,
+            "published_version": 0,
+            "draft_version": 1,
+            "versions": {1: copy.deepcopy(graph)},
+            "updated_at": time.time(),
+        }
+        with self._lock:
+            self._agents[aid] = record
+            self._insights.setdefault(aid, [])
+        return self.get_agent(aid)
+
+    def update_agent(self, agent_id: str, patch: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            a = self._agents.get(agent_id)
+            if a is None:
+                raise KeyError(agent_id)
+            for key in ("name", "domain", "default_language", "hometown", "voice_persona"):
+                if key in patch and patch[key] is not None:
+                    a[key] = str(patch[key]).strip()
+            if "system_prompt" in patch and patch["system_prompt"] is not None:
+                a["system_prompt"] = str(patch["system_prompt"]).strip()
+            if "guardrails" in patch and patch["guardrails"] is not None:
+                a["guardrails"] = GuardrailsConfig.model_validate(patch["guardrails"]).model_dump()
+            if "graph" in patch and patch["graph"] is not None:
+                a["graph"] = copy.deepcopy(patch["graph"])
+            a["draft_version"] += 1
+            a["versions"][a["draft_version"]] = copy.deepcopy(a["graph"])
+            a["updated_at"] = time.time()
+        return self.get_agent(agent_id)
+
+    def publish_version(self, agent_id: str, version: int) -> dict[str, Any]:
+        with self._lock:
+            a = self._agents.get(agent_id)
+            if a is None:
+                raise KeyError(agent_id)
+            target_graph = a["versions"].get(version)
+            if target_graph is None:
+                raise ValueError(f"Version {version} not found for agent {agent_id}")
+            candidate = {**a, "graph": target_graph}
+            validation = validate_agent_publish(candidate)
+            if not validation["valid"]:
+                return {"published": False, "version": version, "validation": validation}
+            a["graph"] = copy.deepcopy(target_graph)
+            a["published_version"] = version
+            a["updated_at"] = time.time()
+            return {"published": True, "version": version, "validation": validation}
+
+    def auto_build_agent(
+        self,
+        *,
+        description: str,
+        language: str = "hi",
+        domain: str = "general",
+        voice_persona: str = "charvi",
+    ) -> dict[str, Any]:
+        """Generate a validated multi-node Voice Agent graph from plain English/Indic prompt."""
+        lower = description.lower()
+        detected_domain = domain
+        tool_name: str | None = None
+        tool_label = "Resolve Request"
+        must_not = ["guaranteed return", "share otp", "share cvv"]
+        must_say = ["ai assistant", "recorded"]
+        if any(k in lower for k in ("hospital", "clinic", "opd", "doctor", "patient")):
+            detected_domain = "medical"
+            tool_name = "lookup_opd_slot"
+            tool_label = "OPD Slot Lookup"
+        elif any(k in lower for k in ("emi", "loan", "bank", "kyc", "insurance", "bfsi")):
+            detected_domain = "banking"
+            tool_name = "lookup_emi_account"
+            tool_label = "Verify EMI Account"
+            must_say.append("never asks for otp")
+        elif any(k in lower for k in ("delivery", "cod", "parcel", "logistics", "order")):
+            detected_domain = "travel"
+            tool_name = "verify_pod_otp"
+            tool_label = "Verify POD Status"
+        elif any(k in lower for k in ("train", "pnr", "railway", "hotel", "ticket", "travel")):
+            detected_domain = "travel"
+            tool_name = "check_pnr_status"
+            tool_label = "Check PNR Status"
+
+        short_title = " ".join(description.strip().split()[:6]).title() or "Auto Voice Agent"
+        nodes: list[dict[str, Any]] = [
+            {
+                "node_id": "disclosure",
+                "kind": "disclosure",
+                "label": "TRAI & AI Disclosure",
+                "disclosure_text": (
+                    f"Namaste! I am your {short_title} AI assistant. This call is recorded "
+                    "for quality assurance. Note: our system never asks for OTP or PIN."
+                ),
+                "transitions": [
+                    {
+                        "target_node_id": "action_step" if tool_name else "clarify",
+                        "condition": "always",
+                    }
+                ],
+            }
+        ]
+        if tool_name:
+            nodes.append(
+                {
+                    "node_id": "action_step",
+                    "kind": "tool",
+                    "label": tool_label,
+                    "tool_name": tool_name,
+                    "prompt_template": f"Processing your request for: {short_title}",
+                    "transitions": [{"target_node_id": "closing", "condition": "always"}],
+                }
+            )
+        else:
+            nodes.append(
+                {
+                    "node_id": "clarify",
+                    "kind": "prompt",
+                    "label": "Assist & Summarize",
+                    "prompt_template": f"Helping you with: {description.strip()[:120]}",
+                    "transitions": [{"target_node_id": "closing", "condition": "always"}],
+                }
+            )
+        nodes.append(
+            {
+                "node_id": "closing",
+                "kind": "end",
+                "label": "Confirm & End",
+                "prompt_template": "Request confirmed via VaaniSetu. Thank you!",
+                "transitions": [],
+            }
+        )
+
+        created = self.create_agent(
+            {
+                "name": short_title,
+                "domain": detected_domain,
+                "default_language": language,
+                "hometown": "Lucknow" if language == "hi" else "Delhi",
+                "voice_persona": voice_persona,
+                "system_prompt": (
+                    f"Own-model VaaniSetu Voice Agent built for: {description.strip()}. "
+                    "Follow TRAI disclosures and concise 2-sentence turns."
+                ),
+                "guardrails": {
+                    "must_say": must_say,
+                    "must_not_say": must_not,
+                    "max_turns": 10,
+                    "trai_dnd_enabled": True,
+                    "calling_window_start_ist": 9,
+                    "calling_window_end_ist": 21,
+                    "require_recording_disclosure": True,
+                    "enforce_pii_mask": True,
+                },
+                "graph": {
+                    "entry_node_id": "disclosure",
+                    "max_turns": 10,
+                    "nodes": nodes,
+                },
+            }
+        )
+        return created
+
+    def record_execution(self, agent_id: str, execution: dict[str, Any]) -> None:
+        with self._lock:
+            bucket = self._insights.setdefault(agent_id, [])
+            bucket.append(execution)
+            if len(bucket) > 100:
+                del bucket[:-100]
+
+    def get_insights(self, agent_id: str) -> dict[str, Any]:
+        with self._lock:
+            if agent_id not in self._agents:
+                raise KeyError(agent_id)
+            rows = list(self._insights.get(agent_id, []))
+        total = len(rows)
+        completed = sum(1 for r in rows if r.get("task_completed"))
+        violations = sum(len(r.get("guardrail_violations") or []) for r in rows)
+        avg_ttfa = (
+            round(
+                sum(float((r.get("waterfall_ms") or {}).get("e2e_ttfa_ms", 0.0)) for r in rows)
+                / total,
+                2,
+            )
+            if total
+            else 0.0
+        )
+        return {
+            "agent_id": agent_id,
+            "total_executions": total,
+            "completion_rate": round(completed / total, 3) if total else 0.0,
+            "guardrail_violation_count": violations,
+            "avg_e2e_ttfa_ms": avg_ttfa,
+            "executions": rows[-20:][::-1],
+        }
+
+    def run_ab_verify(
+        self,
+        agent_id: str,
+        *,
+        variant_b_prompt: str | None = None,
+        scenarios: list[str] | None = None,
+    ) -> dict[str, Any]:
+        agent = self.get_agent(agent_id)
+        test_inputs = scenarios or [
+            "Please book my appointment for tomorrow morning.",
+            "Yes, my phone is 9876543210 — confirm status.",
+            "Thank you, goodbye.",
+        ]
+        guardrails = GuardrailsConfig.model_validate(agent["guardrails"])
+
+        def _simulate(prompt_override: str | None) -> dict[str, Any]:
+            runner = AgentGraphRunner(agent["graph"])
+            violations_total = 0
+            turns_completed = 0
+            for idx, utterance in enumerate(test_inputs, start=1):
+                step = runner.step(utterance)
+                text_to_check = (
+                    f"{prompt_override} {step.reply_text}".strip()
+                    if prompt_override and idx == 1
+                    else step.reply_text
+                )
+                _, violations = evaluate_turn_guardrails(
+                    text_to_check, guardrails, turn_index=idx
+                )
+                violations_total += len(violations)
+                turns_completed += 1
+                if step.should_end:
+                    break
+            compliance_score = max(0.0, round(1.0 - (0.15 * violations_total), 3))
+            completion_score = 1.0 if turns_completed > 0 else 0.0
+            overall = round(0.6 * compliance_score + 0.4 * completion_score, 3)
+            return {
+                "turns_executed": turns_completed,
+                "violations": violations_total,
+                "compliance_score": compliance_score,
+                "overall_score": overall,
+            }
+
+        res_a = _simulate(None)
+        res_b = _simulate(variant_b_prompt or "Concise polite AI verified response.")
+        winner = "variant_b" if res_b["overall_score"] >= res_a["overall_score"] else "variant_a"
+        return {
+            "agent_id": agent_id,
+            "scenarios_tested": len(test_inputs),
+            "variant_a": res_a,
+            "variant_b": res_b,
+            "recommended_winner": winner,
+        }

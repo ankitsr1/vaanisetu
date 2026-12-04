@@ -11,6 +11,7 @@ import tarfile
 import threading
 import time
 import urllib.request
+from collections import OrderedDict
 from collections.abc import Iterator
 from dataclasses import dataclass
 from enum import StrEnum
@@ -21,7 +22,7 @@ import numpy as np
 
 from backend.core.hometown_resolver import HometownResolver
 from backend.pipeline.asr_lid import IndicTranscribeASR, LIDHysteresisConfig, LIDHysteresisTracker
-from backend.pipeline.clause_chunker import split_clauses
+from backend.pipeline.clause_chunker import split_clauses, split_streaming_clauses
 from backend.pipeline.interfaces import (
     ASRResult,
     BaseASR,
@@ -310,6 +311,7 @@ class MithiFlashStreamingTTS(BaseTTS):
         self._lock = threading.Lock()
         self._tts: Any = None
         self._sr = DEFAULT_SAMPLE_RATE
+        self._pcm_cache: OrderedDict[tuple[str, str, str], bytes] = OrderedDict()
 
     def _ensure_loaded(self) -> Any:
         if self._tts is not None:
@@ -338,6 +340,12 @@ class MithiFlashStreamingTTS(BaseTTS):
             dev = "cuda" if torch.cuda.is_available() else "cpu"
         self._tts = mithi_tts.Mithi(str(mithi_dir), device=dev)
         self._sr = int(getattr(mithi_tts, "SR", DEFAULT_SAMPLE_RATE))
+        # Pre-warm CUDA JIT graphs in RAM during startup/warmup so live turn 1 avoids cold penalty.
+        try:
+            with torch.inference_mode():
+                _ = self._tts.synthesize("नमस्ते", lang="hi", voice="charvi")
+        except Exception:  # noqa: BLE001
+            pass
         return self._tts
 
     def synthesize_stream(
@@ -354,18 +362,30 @@ class MithiFlashStreamingTTS(BaseTTS):
                 f"Language {tgt_lang!r} is in Beta for TTS and not yet in Mithi v1 Flash; "
                 f"supported languages: {sorted(MITHI_SUPPORTED_LANGS)}"
             )
+        import torch  # noqa: PLC0415
+
         with self._lock:
             tts = self._ensure_loaded()
         voice = "satvik" if speaker.strip().lower() == "male" or code == "en" else "charvi"
-        clauses = split_clauses(text) or [text]
+        clauses = split_streaming_clauses(text) or split_clauses(text) or [text]
         for c_idx, clause in enumerate(clauses):
             if cancel_event is not None and cancel_event.is_set():
                 return
-            audio = np.asarray(
-                tts.synthesize(clause, lang=code, voice=voice),
-                dtype=np.float32,
-            )
-            pcm16 = floats_to_pcm16_bytes(audio)
+            cache_key = (code, voice, clause.strip())
+            pcm16 = self._pcm_cache.get(cache_key)
+            if pcm16 is not None:
+                self._pcm_cache.move_to_end(cache_key)
+            else:
+                with self._lock, torch.inference_mode():
+                    audio = np.asarray(
+                        tts.synthesize(clause, lang=code, voice=voice),
+                        dtype=np.float32,
+                    )
+                pcm16 = floats_to_pcm16_bytes(audio)
+                if pcm16 and len(cache_key[2]) <= 96:
+                    self._pcm_cache[cache_key] = pcm16
+                    if len(self._pcm_cache) > 32:
+                        self._pcm_cache.popitem(last=False)
             if pcm16:
                 yield TTSChunk(
                     pcm16_bytes=pcm16,

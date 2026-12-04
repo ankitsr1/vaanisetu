@@ -4,7 +4,7 @@ Zero-dependency Model Context Protocol (MCP) server & CLI (`Node.js >= 18`) for 
 
 ## Features
 - **Zero third-party npm dependencies** (`node:fs`, `node:path`, `node:readline`, native `fetch`, `FormData`, `Blob`).
-- Exposes 7 MCP tools via stdio JSON-RPC 2.0:
+- Exposes 10 MCP tools via stdio JSON-RPC 2.0:
   1. `vaanisetu_resolve_hometown` — map any city/district/hometown (`Varanasi`, `Coimbatore`, `Guwahati`) to language code, FLORES-200 script, and recommended speaker.
   2. `vaanisetu_translate_audio` — upload `.wav`/`.ogg`/`.mp3`/`.m4a`/`.webm` voice notes in RAM (`0` bytes on disk) to `POST /v1/s2s/translate-audio`.
   3. `vaanisetu_process_document` — extract Markdown, Page-First relevance index, DPDP-masked text/tables, normalized `[x0, y0, x1, y1]` bounding boxes, and Indian language translation via `POST /v1/documents/process`.
@@ -12,6 +12,9 @@ Zero-dependency Model Context Protocol (MCP) server & CLI (`Node.js >= 18`) for 
   5. `vaanisetu_pack_catalog` — inspect offline downloadable INT8/ONNX model packs via `GET /v1/edge/packs`.
   6. `vaanisetu_classify_document` — classify uploaded documents strictly in RAM into custom `{type, description}` categories with confidence score and reasoning via `POST /v1/documents/classify`.
   7. `vaanisetu_split_document` — split multi-page PDF or ZIP document bundles strictly in RAM into contiguous typed page segments via `POST /v1/documents/split`.
+  8. `vaanisetu_list_agents` — list all own-model VaaniSetu Voice Agents, node counts, and TRAI readiness via `GET /api/v1/agents`.
+  9. `vaanisetu_auto_build_agent` — generate and validate a multi-node Voice Agent graph + TRAI guardrails via `POST /api/v1/agents/auto-build`.
+  10. `vaanisetu_speech_preferences` — read or persist cross-platform user speech preferences via `/api/v1/user/speech-preferences`.
 
 ## Environment Variables
 - `VAANISETU_API_URL` (default: `http://127.0.0.1:8000`)

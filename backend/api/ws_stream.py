@@ -18,10 +18,14 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse
 
 from backend.api.audio_translate import create_audio_translate_router
+from backend.api.content_studio import create_content_studio_router
 from backend.api.document_ai import create_document_ai_router
 from backend.api.feedback import FeedbackStore, create_feedback_router
 from backend.api.pack_catalog import PackCatalog, create_edge_router
+from backend.api.preferences import PreferencesStore, create_preferences_router
+from backend.api.voice_agents import create_voice_agents_router
 from backend.core.hometown_resolver import HometownMatch, HometownResolver
+from backend.core.model_gateway import InferenceGateway, ModelRegistry
 from backend.pipeline.asr_lid import IndicTranscribeASR
 from backend.pipeline.interfaces import (
     BaseASR,
@@ -133,7 +137,9 @@ class S2SSessionHandler:
         initial_speaker: str,
         initial_tone: str = "neutral",
         initial_domain: str = "general",
+        initial_asr_mode: str = "transcribe",
         tone_adapter: RegisterToneAdapter | None = None,
+        gateway: InferenceGateway | None = None,
         max_binary_frame_bytes: int = 65_536,
         idle_timeout_sec: float | None = None,
         max_session_sec: float | None = None,
@@ -148,6 +154,8 @@ class S2SSessionHandler:
         self.tone_adapter = tone_adapter or RegisterToneAdapter()
         self.tone = self.tone_adapter.parse_tone(initial_tone).value
         self.domain = self.tone_adapter.parse_domain(initial_domain).value
+        self.asr_mode = self.tone_adapter.parse_asr_mode(initial_asr_mode).value
+        self.gateway = gateway
         self.max_binary_frame_bytes = max_binary_frame_bytes
         self.idle_timeout_sec = (
             DEFAULT_WS_IDLE_TIMEOUT_SEC if idle_timeout_sec is None else idle_timeout_sec
@@ -191,12 +199,16 @@ class S2SSessionHandler:
         self._active_cancel = cancel_event
 
         try:
+            asr_t0 = time.perf_counter()
+            vad_ms = round(max(0.0, (asr_t0 - turn_start) * 1000.0), 2)
             asr_res = await asyncio.to_thread(
                 self.runtime.asr.transcribe_pcm16,
                 segment.pcm16_bytes,
                 sample_rate=segment.sample_rate,
                 voiced_duration_sec=segment.voiced_duration_sec,
             )
+            if self.gateway is not None:
+                self.gateway.registry.record_call("asr_indicconformer", asr_res.asr_ms)
             await self._send_json(
                 {
                     "type": "lid",
@@ -209,20 +221,27 @@ class S2SSessionHandler:
             if cancel_event.is_set() or not asr_res.text.strip():
                 return
 
+            asr_display_text = self.tone_adapter.apply_asr_mode(
+                asr_res.text, mode=self.asr_mode, domain=self.domain
+            )
             await self._send_json(
                 {
                     "type": "asr",
-                    "text": asr_res.text,
+                    "text": asr_display_text,
                     "lang": asr_res.lang,
+                    "asr_mode": self.asr_mode,
                     "asr_ms": asr_res.asr_ms,
                 }
             )
             if cancel_event.is_set():
                 return
 
-            punctuated_text = await asyncio.to_thread(
-                self.runtime.punctuator.restore, asr_res.text, asr_res.lang
-            )
+            if self.asr_mode == "verbatim":
+                punctuated_text = asr_res.text.strip()
+            else:
+                punctuated_text = await asyncio.to_thread(
+                    self.runtime.punctuator.restore, asr_res.text, asr_res.lang
+                )
             mt_input = self.tone_adapter.prepare_for_mt(
                 punctuated_text, tone=self.tone, domain=self.domain
             )
@@ -240,6 +259,8 @@ class S2SSessionHandler:
                 raw_translated, tgt_lang=tgt_info.code, tone=self.tone
             )
             mt_ms = round((time.perf_counter() - mt_t0) * 1000.0, 2)
+            if self.gateway is not None:
+                self.gateway.registry.record_call("mt_indictrans2_ct2", mt_ms)
             await self._send_json(
                 {
                     "type": "mt",
@@ -273,6 +294,7 @@ class S2SSessionHandler:
 
             tts_t0 = time.perf_counter()
             ttfa_ms: float | None = None
+            tts_ttfa_ms: float | None = None
             total_audio_bytes = 0
             producer_task = asyncio.create_task(asyncio.to_thread(_tts_producer))
 
@@ -285,12 +307,16 @@ class S2SSessionHandler:
                 if cancel_event.is_set():
                     continue
                 if ttfa_ms is None:
-                    ttfa_ms = round((time.perf_counter() - turn_start) * 1000.0, 2)
+                    now = time.perf_counter()
+                    ttfa_ms = round((now - turn_start) * 1000.0, 2)
+                    tts_ttfa_ms = round((now - tts_t0) * 1000.0, 2)
                 total_audio_bytes += len(item.pcm16_bytes)
                 await self._send_bytes(item.pcm16_bytes)
 
             await producer_task
             tts_ms = round((time.perf_counter() - tts_t0) * 1000.0, 2)
+            if self.gateway is not None:
+                self.gateway.registry.record_call("tts_mithi_v1", tts_ms)
             out_sec = (total_audio_bytes / 2) / float(self.runtime.tts.sample_rate)
             rtf = round((tts_ms / 1000.0) / out_sec, 4) if out_sec > 0 else 0.0
 
@@ -312,6 +338,11 @@ class S2SSessionHandler:
                     {
                         "type": "metrics",
                         **metrics.__dict__,
+                        "vad_ms": vad_ms,
+                        "tts_ttfa_ms": tts_ttfa_ms if tts_ttfa_ms is not None else tts_ms,
+                        "tts_total_ms": tts_ms,
+                        "e2e_ttfa_ms": metrics.ttfa_ms,
+                        "asr_mode": self.asr_mode,
                         "domain": self.domain,
                         "profile": os.environ.get("VAANISETU_PROFILE", "cloud_l4"),
                         "license_mode": os.environ.get("VAANISETU_LICENSE_MODE", "open"),
@@ -341,6 +372,7 @@ class S2SSessionHandler:
                 "type": "ready",
                 "target": self.target_match.to_dict(),
                 "speaker": self.speaker,
+                "asr_mode": self.asr_mode,
             }
         )
         session_start = time.monotonic()
@@ -455,10 +487,14 @@ class S2SSessionHandler:
                         next_domain = self.tone_adapter.parse_domain(
                             cmd.get("domain") or self.domain
                         ).value
+                        next_asr_mode = self.tone_adapter.parse_asr_mode(
+                            cmd.get("asr_mode") or self.asr_mode
+                        ).value
                         self.target_match = match
                         self.speaker = spk
                         self.tone = next_tone
                         self.domain = next_domain
+                        self.asr_mode = next_asr_mode
                         await self._send_json(
                             {
                                 "type": "config_ack",
@@ -466,6 +502,7 @@ class S2SSessionHandler:
                                 "speaker": spk,
                                 "tone": next_tone,
                                 "domain": next_domain,
+                                "asr_mode": next_asr_mode,
                             }
                         )
                     except ValueError as exc:
@@ -537,8 +574,8 @@ def create_app(
             r"^https://([a-z0-9-]+\.)?(vaanisetu|bhashasetu-s2s)\.pages\.dev$"
             r"|^http://(localhost|127\.0\.0\.1)(:\d+)?$"
         ),
-        allow_methods=["GET", "POST", "OPTIONS"],
-        allow_headers=["Authorization", "Content-Type", "X-API-Key"],
+        allow_methods=["GET", "POST", "PUT", "OPTIONS"],
+        allow_headers=["Authorization", "Content-Type", "X-API-Key", "X-VaaniSetu-Client-Id"],
     )
 
     def _get_runtime() -> PipelineRuntime:
@@ -548,6 +585,10 @@ def create_app(
             else:
                 state_holder["runtime"] = build_default_runtime(resolver=shared_resolver)
         return state_holder["runtime"]
+
+    model_registry = ModelRegistry()
+    gateway = InferenceGateway(runtime_getter=_get_runtime, registry=model_registry)
+    preferences_store = PreferencesStore()
 
     @app.get("/health")
     async def health() -> dict[str, Any]:
@@ -642,6 +683,30 @@ def create_app(
     async def demo_client() -> HTMLResponse:
         return HTMLResponse(DEMO_HTML_PATH.read_text(encoding="utf-8"))
 
+    @app.get("/api/v1/models/registry")
+    async def get_model_registry() -> dict[str, Any]:
+        return model_registry.snapshot()
+
+    @app.get("/api/v1/models/telemetry")
+    async def get_model_telemetry() -> dict[str, Any]:
+        snap = model_registry.snapshot()
+        return {
+            "brand": snap["brand"],
+            "sovereign_own_models": True,
+            "third_party_ai_proxies": 0,
+            "profile": snap["profile"],
+            "license_mode": snap["license_mode"],
+            "stages": {
+                m["model_id"]: {
+                    "stage": m["stage"],
+                    "display_name": m["display_name"],
+                    "license_id": m["license_id"],
+                    **m["telemetry"],
+                }
+                for m in snap["models"]
+            },
+        }
+
     app.include_router(
         create_edge_router(
             catalog=PackCatalog(), resolver=shared_resolver, rate_limiter=http_rl
@@ -649,6 +714,33 @@ def create_app(
     )
     app.include_router(
         create_feedback_router(store=feedback_store, security_policy=shared_sec)
+    )
+    app.include_router(
+        create_preferences_router(
+            store=preferences_store,
+            resolver=shared_resolver,
+            security_policy=shared_sec,
+            rate_limiter=http_rl,
+        )
+    )
+    app.include_router(
+        create_content_studio_router(
+            gateway=gateway,
+            resolver=shared_resolver,
+            security_policy=shared_sec,
+            tone_adapter=shared_tone,
+            gpu_semaphore=shared_gpu_sem,
+            rate_limiter=http_rl,
+        )
+    )
+    app.include_router(
+        create_voice_agents_router(
+            gateway=gateway,
+            resolver=shared_resolver,
+            security_policy=shared_sec,
+            gpu_semaphore=shared_gpu_sem,
+            rate_limiter=http_rl,
+        )
     )
     app.include_router(
         create_document_ai_router(
@@ -678,6 +770,7 @@ def create_app(
         speaker: str = Query(default="auto"),
         tone: str = Query(default="neutral"),
         domain: str = Query(default="general"),
+        asr_mode: str = Query(default="transcribe"),
     ) -> None:
         ok, sec_err = shared_sec.validate_ws_handshake(websocket)
         if not ok:
@@ -705,6 +798,7 @@ def create_app(
                 )
                 resolved_tone = shared_tone.parse_tone(tone).value
                 resolved_domain = shared_tone.parse_domain(domain).value
+                resolved_asr_mode = shared_tone.parse_asr_mode(asr_mode).value
             except ValueError as exc:
                 await websocket.send_text(json.dumps({"type": "error", "detail": str(exc)}))
                 await websocket.close(code=1008)
@@ -719,7 +813,9 @@ def create_app(
                 initial_speaker=resolved_speaker,
                 initial_tone=resolved_tone,
                 initial_domain=resolved_domain,
+                initial_asr_mode=resolved_asr_mode,
                 tone_adapter=shared_tone,
+                gateway=gateway,
                 max_binary_frame_bytes=shared_sec.max_binary_frame_bytes,
                 idle_timeout_sec=effective_idle_timeout,
                 max_session_sec=effective_max_session,

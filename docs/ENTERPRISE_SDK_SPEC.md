@@ -1,4 +1,4 @@
-# VaaniSetu Enterprise & OEM Integration Specification (`v1.5.0`)
+# VaaniSetu Enterprise & OEM Integration Specification (`v1.6.0`)
 
 > **Owner:** Quantum Mind Network (`https://www.quantummindnetwork.com`) · `ankit.srivastava@quantummindnetwork.com`  
 > **Deployment Topologies:** Mobile Offline SDK (Android/iOS FFI) · On-Premises Docker/L4 Appliance · Private Cloud WebSocket Relay
@@ -65,7 +65,7 @@ wss://<host>/v1/s2s/stream?hometown=Madurai&target_lang=ta&speaker=auto&tone=pol
 
 ## 5. Agent & Developer MCP Integration (`packages/vaanisetu-mcp`)
 
-Run `npx vaanisetu-mcp` (`Node.js >= 18`, zero third-party npm dependencies) over stdio JSON-RPC 2.0 exposing 7 tools:
+Run `npx vaanisetu-mcp` (`Node.js >= 18`, zero third-party npm dependencies) over stdio JSON-RPC 2.0 exposing 10 tools:
 - `vaanisetu_resolve_hometown`
 - `vaanisetu_translate_audio`
 - `vaanisetu_process_document`
@@ -73,6 +73,9 @@ Run `npx vaanisetu-mcp` (`Node.js >= 18`, zero third-party npm dependencies) ove
 - `vaanisetu_pack_catalog`
 - `vaanisetu_classify_document`
 - `vaanisetu_split_document`
+- `vaanisetu_list_agents`
+- `vaanisetu_auto_build_agent`
+- `vaanisetu_speech_preferences`
 
 ---
 

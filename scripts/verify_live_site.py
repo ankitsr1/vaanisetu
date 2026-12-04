@@ -27,6 +27,11 @@ REQUIRED_STATIC_ASSETS: tuple[str, ...] = (
     "/assets/assets/demo_audio/demo_te_to_mr.wav",
     "/assets/assets/demo_audio/demo_ta_to_hi.wav",
     "/assets/assets/phase3_pack_manifest.json",
+    "/vaanisetu_3d_orb.js",
+    "/speech-to-speech.html",
+    "/document-ai.html",
+    "/voice-agents.html",
+    "/developers.html",
 )
 
 REQUIRED_SECURITY_HEADERS: tuple[str, ...] = (

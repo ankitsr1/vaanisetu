@@ -66,6 +66,7 @@ def create_audio_translate_router(
         speaker: Annotated[str, Form()] = "",
         tone: Annotated[str, Form()] = "natural",
         domain: Annotated[str, Form()] = "general",
+        asr_mode: Annotated[str, Form()] = "transcribe",
         response_format: Annotated[str, Form()] = "json",
     ) -> Response:
         _guard_http(request)
@@ -107,6 +108,7 @@ def create_audio_translate_router(
             )
             resolved_tone = shared_tone.parse_tone(norm_tone).value
             resolved_domain = shared_tone.parse_domain(domain).value
+            resolved_asr_mode = shared_tone.parse_asr_mode(asr_mode).value
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -127,7 +129,9 @@ def create_audio_translate_router(
                 voiced_duration_sec=clip.duration_sec,
             )
             src_info = explicit_src_info or resolver.get_language(asr_res.lang)
-            asr_text = asr_res.text.strip()
+            asr_text = shared_tone.apply_asr_mode(
+                asr_res.text.strip(), mode=resolved_asr_mode, domain=resolved_domain
+            )
 
             mt_ms = 0.0
             tts_ms = 0.0
@@ -207,6 +211,7 @@ def create_audio_translate_router(
             "speaker": selected_speaker,
             "tone": resolved_tone,
             "domain": resolved_domain,
+            "asr_mode": resolved_asr_mode,
             "asr_text": asr_text,
             "translated_text": translated_text,
             "mime": "audio/wav",

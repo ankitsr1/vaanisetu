@@ -173,6 +173,7 @@ class S2SWebSocketClient {
     String speaker = 'auto',
     String tone = 'natural',
     String domain = 'general',
+    String asrMode = 'transcribe',
     String? apiKey,
   }) {
     final parsed = Uri.parse(baseUrl.trim());
@@ -181,6 +182,7 @@ class S2SWebSocketClient {
       'speaker': speaker,
       'tone': tone,
       'domain': domain,
+      'asr_mode': asrMode,
     };
     if (hometown != null && hometown.trim().isNotEmpty) {
       query['hometown'] = hometown.trim();
@@ -441,12 +443,14 @@ class S2SWebSocketClient {
     String speaker = 'auto',
     String tone = 'natural',
     String domain = 'general',
+    String asrMode = 'transcribe',
   }) {
     final payload = <String, dynamic>{
       'type': 'config',
       'speaker': speaker,
       'tone': tone,
       'domain': domain,
+      'asr_mode': asrMode,
     };
     if (hometown != null && hometown.isNotEmpty) payload['hometown'] = hometown;
     if (targetLang != null && targetLang.isNotEmpty) payload['target_lang'] = targetLang;

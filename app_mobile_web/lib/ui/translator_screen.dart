@@ -19,6 +19,7 @@ import '../network/s2s_ws_client.dart';
 import '../network/ws_channel_transport.dart';
 import '../storage/app_settings.dart';
 import 'settings_sheet.dart';
+import 'widgets/acoustic_orb_3d.dart';
 import 'widgets/quick_phraseboard_sheet.dart';
 import 'widgets/vaanisetu_brand_logo.dart';
 
@@ -309,11 +310,13 @@ class _TranslatorScreenState extends State<TranslatorScreen>
     if (activeClient == null) return;
     final tone = widget.settingsStore?.value.tone ?? SpeechTone.natural;
     final domain = widget.settingsStore?.value.domain ?? SpeechDomain.general;
+    final asrMode = widget.settingsStore?.value.asrMode ?? AsrOutputMode.transcribe;
     activeClient.sendConfig(
       hometown: widget.targetMatch.hometown?.city,
       targetLang: widget.targetMatch.language.code,
       tone: tone.apiValue,
       domain: domain.apiValue,
+      asrMode: asrMode.apiValue,
     );
   }
 
@@ -644,6 +647,7 @@ class _TranslatorScreenState extends State<TranslatorScreen>
         targetLang: widget.targetMatch.language.code,
         tone: settings.tone.apiValue,
         domain: settings.domain.apiValue,
+        asrMode: settings.asrMode.apiValue,
         apiKey: settings.apiKey,
       );
       final transport =
@@ -907,6 +911,26 @@ class _TranslatorScreenState extends State<TranslatorScreen>
     const all = SpeechDomain.values;
     final next = all[(all.indexOf(current) + 1) % all.length];
     unawaited(store.update(store.value.copyWith(domain: next)));
+  }
+
+  void _cycleAsrMode() {
+    final store = widget.settingsStore;
+    if (store == null) return;
+    final current = store.value.asrMode;
+    const all = AsrOutputMode.values;
+    final next = all[(all.indexOf(current) + 1) % all.length];
+    unawaited(store.update(store.value.copyWith(asrMode: next)));
+    unawaited(store.syncSpeechPreferencesRemote());
+  }
+
+  void _toggleVisuals3dMode() {
+    final store = widget.settingsStore;
+    if (store == null) return;
+    final next = store.value.visuals3dMode == Visuals3dMode.on
+        ? Visuals3dMode.lite
+        : Visuals3dMode.on;
+    unawaited(store.update(store.value.copyWith(visuals3dMode: next)));
+    unawaited(store.syncSpeechPreferencesRemote());
   }
 
   Future<void> _openGpuSandbox() async {
@@ -2222,7 +2246,71 @@ class _TranslatorScreenState extends State<TranslatorScreen>
                                 flex: isCompactPhone ? 2 : 3,
                                 child: Align(
                                   alignment: Alignment.centerRight,
-                                  child: _buildWaveformMeter(scheme, compact: isCompactPhone),
+                                  child: Column(
+                                    mainAxisSize: MainAxisSize.min,
+                                    crossAxisAlignment: CrossAxisAlignment.end,
+                                    children: <Widget>[
+                                      _buildWaveformMeter(scheme, compact: isCompactPhone),
+                                      const SizedBox(height: 5),
+                                      Wrap(
+                                        spacing: 4,
+                                        runSpacing: 4,
+                                        alignment: WrapAlignment.end,
+                                        children: <Widget>[
+                                          InkWell(
+                                            key: const Key('asr_mode_chip'),
+                                            borderRadius: BorderRadius.circular(14),
+                                            onTap: widget.settingsStore != null
+                                                ? _cycleAsrMode
+                                                : null,
+                                            child: Container(
+                                              padding: const EdgeInsets.symmetric(
+                                                  horizontal: 6, vertical: 2),
+                                              decoration: BoxDecoration(
+                                                color: scheme.primary.withValues(alpha: 0.1),
+                                                borderRadius: BorderRadius.circular(14),
+                                              ),
+                                              child: Text(
+                                                isCompactPhone
+                                                    ? settings.asrMode.label
+                                                    : 'Mode: ${settings.asrMode.label}',
+                                                style: TextStyle(
+                                                  fontSize: 10,
+                                                  fontWeight: FontWeight.w700,
+                                                  color: scheme.primary,
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                          InkWell(
+                                            key: const Key('visuals_3d_chip'),
+                                            borderRadius: BorderRadius.circular(14),
+                                            onTap: widget.settingsStore != null
+                                                ? _toggleVisuals3dMode
+                                                : null,
+                                            child: Container(
+                                              padding: const EdgeInsets.symmetric(
+                                                  horizontal: 6, vertical: 2),
+                                              decoration: BoxDecoration(
+                                                color: scheme.surfaceContainer,
+                                                borderRadius: BorderRadius.circular(14),
+                                                border: Border.all(
+                                                  color: scheme.outline.withValues(alpha: 0.55),
+                                                ),
+                                              ),
+                                              child: Text(
+                                                settings.visuals3dMode.label,
+                                                style: const TextStyle(
+                                                  fontSize: 10,
+                                                  fontWeight: FontWeight.w700,
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ],
+                                  ),
                                 ),
                               ),
                               SizedBox(width: isCompactPhone ? 10 : 16),
@@ -2237,55 +2325,77 @@ class _TranslatorScreenState extends State<TranslatorScreen>
                                     child: child,
                                   );
                                 },
-                                child: GestureDetector(
-                                  key: const Key('hold_to_talk_orb'),
-                                  onTap: isTapMode ? _toggleTapMode : null,
-                                  onLongPressStart: isTapMode ? null : (_) => _startSpeaking(),
-                                  onLongPressEnd:
-                                      isTapMode ? null : (_) => _stopSpeakingAndTranslate(),
-                                  child: AnimatedContainer(
-                                    duration: const Duration(milliseconds: 160),
-                                    width: _isHoldingMic ? 86 : 76,
-                                    height: _isHoldingMic ? 86 : 76,
-                                    decoration: BoxDecoration(
-                                      shape: BoxShape.circle,
-                                      gradient: LinearGradient(
-                                        colors: _isHoldingMic
-                                            ? <Color>[scheme.tertiary, scheme.secondary]
-                                            : <Color>[scheme.secondary, const Color(0xFFD94F04)],
-                                        begin: Alignment.topLeft,
-                                        end: Alignment.bottomRight,
-                                      ),
-                                      boxShadow: <BoxShadow>[
-                                        BoxShadow(
-                                          color: (_isHoldingMic
-                                                  ? scheme.tertiary
-                                                  : scheme.secondary)
-                                              .withValues(alpha: 0.35),
-                                          blurRadius: _isHoldingMic ? 24 : 14,
-                                          spreadRadius: _isHoldingMic ? 4 : 1,
-                                        ),
-                                      ],
+                                child: Stack(
+                                  alignment: Alignment.center,
+                                  clipBehavior: Clip.none,
+                                  children: <Widget>[
+                                    AcousticOrb3D(
+                                      key: const Key('acoustic_orb_3d_widget'),
+                                      orbState: _isHoldingMic
+                                          ? 'listening'
+                                          : (_player.isPlaying ? 'speaking' : 'idle'),
+                                      amplitude: _micAmplitude,
+                                      liteMode: settings.visuals3dMode == Visuals3dMode.lite,
+                                      size: _isHoldingMic ? 86 : 76,
                                     ),
-                                    child: Column(
-                                      mainAxisAlignment: MainAxisAlignment.center,
-                                      children: <Widget>[
-                                        Icon(
-                                          _isHoldingMic ? Icons.stop_rounded : Icons.mic_rounded,
-                                          color: Colors.white,
-                                          size: 28,
-                                        ),
-                                        Text(
-                                          orbLabel,
-                                          style: const TextStyle(
-                                            color: Colors.white,
-                                            fontSize: 10.5,
-                                            fontWeight: FontWeight.w700,
+                                    GestureDetector(
+                                      key: const Key('hold_to_talk_orb'),
+                                      onTap: isTapMode ? _toggleTapMode : null,
+                                      onLongPressStart:
+                                          isTapMode ? null : (_) => _startSpeaking(),
+                                      onLongPressEnd: isTapMode
+                                          ? null
+                                          : (_) => _stopSpeakingAndTranslate(),
+                                      child: AnimatedContainer(
+                                        duration: const Duration(milliseconds: 160),
+                                        width: _isHoldingMic ? 86 : 76,
+                                        height: _isHoldingMic ? 86 : 76,
+                                        decoration: BoxDecoration(
+                                          shape: BoxShape.circle,
+                                          gradient: LinearGradient(
+                                            colors: _isHoldingMic
+                                                ? <Color>[scheme.tertiary, scheme.secondary]
+                                                : <Color>[
+                                                    scheme.secondary,
+                                                    const Color(0xFFD94F04)
+                                                  ],
+                                            begin: Alignment.topLeft,
+                                            end: Alignment.bottomRight,
                                           ),
+                                          boxShadow: <BoxShadow>[
+                                            BoxShadow(
+                                              color: (_isHoldingMic
+                                                      ? scheme.tertiary
+                                                      : scheme.secondary)
+                                                  .withValues(alpha: 0.35),
+                                              blurRadius: _isHoldingMic ? 24 : 14,
+                                              spreadRadius: _isHoldingMic ? 4 : 1,
+                                            ),
+                                          ],
                                         ),
-                                      ],
+                                        child: Column(
+                                          mainAxisAlignment: MainAxisAlignment.center,
+                                          children: <Widget>[
+                                            Icon(
+                                              _isHoldingMic
+                                                  ? Icons.stop_rounded
+                                                  : Icons.mic_rounded,
+                                              color: Colors.white,
+                                              size: 28,
+                                            ),
+                                            Text(
+                                              orbLabel,
+                                              style: const TextStyle(
+                                                color: Colors.white,
+                                                fontSize: 10.5,
+                                                fontWeight: FontWeight.w700,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
                                     ),
-                                  ),
+                                  ],
                                 ),
                               ),
                               SizedBox(width: isCompactPhone ? 10 : 16),

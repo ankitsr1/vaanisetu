@@ -36,8 +36,69 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Noto+Nastaliq+Urdu:wght@400;600&family=Noto+Sans+Bengali:wght@400;600&family=Noto+Sans+Devanagari:wght@400;600&family=Noto+Sans+Gujarati:wght@400;600&family=Noto+Sans+Gurmukhi:wght@400;600&family=Noto+Sans+Kannada:wght@400;600&family=Noto+Sans+Malayalam:wght@400;600&family=Noto+Sans+Ol+Chiki:wght@400;600&family=Noto+Sans+Oriya:wght@400;600&family=Noto+Sans+Tamil:wght@400;600&family=Noto+Sans+Telugu:wght@400;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "Organization",
+        "@id": "https://www.quantummindnetwork.com/#org",
+        "name": "Quantum Mind Network",
+        "url": "https://www.quantummindnetwork.com",
+        "founder": {"@type": "Person", "name": "Ankit Srivastava"}
+      },
+      {
+        "@type": "SoftwareApplication",
+        "name": "VaaniSetu (वाणीसेतु)",
+        "applicationCategory": "AIApplication",
+        "operatingSystem": "Web, Android, iOS",
+        "url": "https://vaanisetu.pages.dev/",
+        "publisher": {"@id": "https://www.quantummindnetwork.com/#org"},
+        "description": "100% Own-Model Sovereign Indian Speech-to-Speech Translation, Document AI & TRAI-Compliant Voice Agent Platform across 22 scheduled Indian languages + English."
+      },
+      {
+        "@type": "FAQPage",
+        "mainEntity": [
+          {
+            "@type": "Question",
+            "name": "Does VaaniSetu store user voice recordings or Aadhaar documents?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "No. VaaniSetu operates on a strict zero-byte server disk policy in RAM with automatic Indian DPDP PII redaction (Aadhaar, PAN, UPI, phone numbers)."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "Does VaaniSetu support all 22 scheduled Indian languages offline and online?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Yes. VaaniSetu supports 22x22 direct speech-to-speech, Document AI, and Voice Agents online and via downloadable INT8 offline language packs."
+            }
+          }
+        ]
+      }
+    ]
+  }
+  </script>
 </head>
 <body>
+  <main id="vaanisetu-seo-shell" style="position:absolute;left:-9999px;width:1px;height:1px;overflow:hidden;" aria-hidden="true">
+    <h1>VaaniSetu (वाणीसेतु) — Sovereign 22-Language Indian AI Platform</h1>
+    <p>Speak Any Indian Language. Hear Your Own. Real-time Speech-to-Speech, DPDP-Safe Document AI, Voice Agent Studio, Content Studio &amp; 100% Own Models.</p>
+    <nav>
+      <a href="/speech-to-speech.html">Real-Time Speech-to-Speech</a>
+      <a href="/document-ai.html">DPDP Document AI &amp; OCR</a>
+      <a href="/voice-agents.html">TRAI-Guarded Voice Agent Studio</a>
+      <a href="/developers.html">Own-Model Playground &amp; MCP</a>
+    </nav>
+  </main>
+  <script>
+    window.addEventListener("flutter-first-frame", function () {
+      var el = document.getElementById("vaanisetu-seo-shell");
+      if (el) el.style.display = "none";
+    }, { once: true });
+  </script>
+  <script src="vaanisetu_3d_orb.js" defer></script>
   <script src="pwa_install.js" defer></script>
   <script src="flutter_bootstrap.js" async></script>
 </body>

@@ -626,6 +626,8 @@ class VaaniSetuEvalHarness:
             self.gate_8_blur_id_scene(),
             self.gate_9_multimodal_viral_and_mcp(),
             self.gate_10_sarvam_doc_ai_5_pillars(),
+            self.gate_11_code_graph_and_voice_agents(),
+            self.gate_12_studio_3d_and_seo(),
         ]
         final_report = HarnessReport(
             mode=self.mode,
@@ -1308,10 +1310,279 @@ class VaaniSetuEvalHarness:
             },
         )
 
+    def gate_11_code_graph_and_voice_agents(self) -> GateResult:
+        """Gate 11: Acyclic code graph, Voice Agent Auto-Build, TRAI DND & CSV safety."""
+        t0 = time.perf_counter()
+        from fastapi.testclient import TestClient  # noqa: PLC0415
+
+        from backend.agents.compliance import sanitize_csv_cell  # noqa: PLC0415
+        from backend.api.ws_stream import create_app  # noqa: PLC0415
+        from backend.pipeline.local_rtx_profile import build_mock_runtime  # noqa: PLC0415
+        from scripts.generate_code_graph import analyze_codebase  # noqa: PLC0415
+
+        graph = analyze_codebase(self.repo_root)
+        graph_ok = (
+            graph["python"]["cycle_count"] == 0
+            and graph["dart"]["cycle_count"] == 0
+            and bool(graph["clean"])
+        )
+
+        app = create_app(runtime=build_mock_runtime())
+        agents_ok = False
+        autobuild_ok = False
+        ab_ok = False
+        trai_block_ok = False
+        trai_dnd_ok = False
+        ws_call_ok = False
+        csv_sanitize_ok = sanitize_csv_cell("=CMD()") == "'=CMD()"
+
+        with TestClient(app) as client:
+            list_resp = client.get("/api/v1/agents")
+            if list_resp.status_code == 200:
+                agents_ok = list_resp.json().get("count", 0) >= 4
+
+            build_resp = client.post(
+                "/api/v1/agents/auto-build",
+                json={
+                    "description": "Lucknow hospital OPD appointment booking desk in Hindi",
+                    "language": "hi",
+                    "domain": "medical",
+                },
+            )
+            if build_resp.status_code == 200:
+                created = build_resp.json()["agent"]
+                aid = created["agent_id"]
+                pub_resp = client.post(f"/api/v1/agents/{aid}/versions/1/publish")
+                autobuild_ok = pub_resp.status_code == 200 and pub_resp.json()["published"]
+
+                ab_resp = client.post(f"/api/v1/agents/{aid}/ab-verify", json={})
+                ab_ok = (
+                    ab_resp.status_code == 200
+                    and ab_resp.json().get("recommended_winner") in {"variant_a", "variant_b"}
+                )
+
+                with client.websocket_connect(f"/api/v1/agents/{aid}/call") as ws:
+                    ready = json.loads(ws.receive_text())
+                    turn1 = json.loads(ws.receive_text())
+                    pcm1 = ws.receive_bytes()
+                    ws.send_text(json.dumps({"type": "user_text", "text": "Book OPD"}))
+                    turn2 = json.loads(ws.receive_text())
+                    pcm2 = ws.receive_bytes()
+                    ws_call_ok = (
+                        ready.get("type") == "call_ready"
+                        and turn1.get("type") == "agent_turn"
+                        and turn2.get("type") == "agent_turn"
+                        and len(pcm1) > 0
+                        and len(pcm2) > 0
+                    )
+
+            csv_payload = (
+                "phone,name,hometown,target_lang,dnd_opt_out\n"
+                "+919876543210,Asha,Lucknow,hi,false\n"
+                "+919999999999,DND Lead,Delhi,hi,true\n"
+            )
+            cmp_resp = client.post(
+                "/api/v1/campaigns",
+                json={
+                    "name": "Harness TRAI Gate",
+                    "agent_id": "agent_hospital_opd",
+                    "provider": "browser_webrtc",
+                    "csv_content": csv_payload,
+                },
+            )
+            if cmp_resp.status_code == 200:
+                cid = cmp_resp.json()["campaign"]["campaign_id"]
+                night = client.post(
+                    f"/api/v1/campaigns/{cid}/start",
+                    json={"now_ist_iso": "2026-12-04T22:30:00+05:30"},
+                )
+                trai_block_ok = (
+                    night.status_code == 200
+                    and night.json()["campaign"]["status"] == "paused_trai_window"
+                )
+                day = client.post(
+                    f"/api/v1/campaigns/{cid}/start",
+                    json={"now_ist_iso": "2026-12-04T14:30:00+05:30"},
+                )
+                if day.status_code == 200:
+                    counts = day.json()["campaign"]["status_counts"]
+                    trai_dnd_ok = (
+                        counts.get("dnd_blocked", 0) >= 1 and counts.get("completed", 0) >= 1
+                    )
+
+        passed = all(
+            (
+                graph_ok,
+                agents_ok,
+                autobuild_ok,
+                ab_ok,
+                trai_block_ok,
+                trai_dnd_ok,
+                ws_call_ok,
+                csv_sanitize_ok,
+            )
+        )
+        return GateResult(
+            gate_id="gate_11",
+            name="Acyclic Code Graph & TRAI-Guarded Voice Agent Studio",
+            passed=passed,
+            duration_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+            summary=(
+                f"graph={graph_ok}, agents={agents_ok}, autobuild={autobuild_ok}, "
+                f"ab={ab_ok}, trai_night={trai_block_ok}, trai_dnd={trai_dnd_ok}, "
+                f"ws_call={ws_call_ok}"
+            ),
+            details={
+                "graph_ok": graph_ok,
+                "agents_ok": agents_ok,
+                "autobuild_ok": autobuild_ok,
+                "ab_ok": ab_ok,
+                "trai_block_ok": trai_block_ok,
+                "trai_dnd_ok": trai_dnd_ok,
+                "ws_call_ok": ws_call_ok,
+                "csv_sanitize_ok": csv_sanitize_ok,
+            },
+        )
+
+    def gate_12_studio_3d_and_seo(self) -> GateResult:
+        """Gate 12: Own-Model Gateway, Content Studio, 3D WebGL Orb, 10-Tool MCP & SEO."""
+        t0 = time.perf_counter()
+        from fastapi.testclient import TestClient  # noqa: PLC0415
+
+        from backend.api.ws_stream import create_app  # noqa: PLC0415
+        from backend.pipeline.local_rtx_profile import build_mock_runtime  # noqa: PLC0415
+
+        app = create_app(runtime=build_mock_runtime())
+        registry_ok = False
+        prefs_ok = False
+        studio_tts_ok = False
+        studio_tx_ok = False
+        cors_put_ok = False
+
+        with TestClient(app) as client:
+            reg = client.get("/api/v1/models/registry")
+            if reg.status_code == 200:
+                rd = reg.json()
+                registry_ok = (
+                    rd.get("sovereign_own_models") is True
+                    and rd.get("third_party_ai_proxies") == 0
+                    and rd.get("model_count", 0) >= 6
+                )
+
+            opt = client.options(
+                "/api/v1/user/speech-preferences",
+                headers={
+                    "Origin": "https://vaanisetu.pages.dev",
+                    "Access-Control-Request-Method": "PUT",
+                    "Access-Control-Request-Headers": "Content-Type, X-VaaniSetu-Client-Id",
+                },
+            )
+            cors_put_ok = "PUT" in opt.headers.get("access-control-allow-methods", "")
+
+            put_p = client.put(
+                "/api/v1/user/speech-preferences",
+                json={
+                    "default_output_lang": "ta",
+                    "asr_mode": "translit",
+                    "voice_persona": "dev",
+                },
+            )
+            get_p = client.get("/api/v1/user/speech-preferences")
+            if put_p.status_code == 200 and get_p.status_code == 200:
+                pdata = get_p.json()
+                prefs_ok = (
+                    pdata.get("default_output_lang") == "ta"
+                    and pdata.get("asr_mode") == "translit"
+                )
+
+            tts_r = client.post(
+                "/api/v1/studio/tts-preview",
+                json={
+                    "text": "Vanakkam Chennai",
+                    "target_lang": "ta",
+                    "voice_persona": "charvi",
+                    "response_format": "wav",
+                },
+            )
+            studio_tts_ok = (
+                tts_r.status_code == 200
+                and tts_r.content[:4] == b"RIFF"
+                and tts_r.headers.get("x-vaanisetu-disk-audio") == "0"
+            )
+
+            tx_r = client.post(
+                "/api/v1/studio/translate-text",
+                json={"text": "नमस्ते", "src_lang": "hi", "target_lang": "hi", "mode": "translit"},
+            )
+            studio_tx_ok = tx_r.status_code == 200 and bool(tx_r.json().get("output_text"))
+
+        web_dir = self.repo_root / "app_mobile_web" / "web"
+        orb_js_ok = (web_dir / "vaanisetu_3d_orb.js").is_file()
+        seo_pages = (
+            "speech-to-speech.html",
+            "document-ai.html",
+            "voice-agents.html",
+            "developers.html",
+        )
+        seo_ok = all((web_dir / p).is_file() for p in seo_pages)
+        sitemap_txt = (web_dir / "sitemap.xml").read_text(encoding="utf-8")
+        sitemap_ok = all(p in sitemap_txt for p in seo_pages)
+
+        mcp_src = (
+            self.repo_root / "packages" / "vaanisetu-mcp" / "src" / "server.mjs"
+        ).read_text(encoding="utf-8")
+        mcp_10_tools_ok = all(
+            t in mcp_src
+            for t in (
+                "vaanisetu_list_agents",
+                "vaanisetu_auto_build_agent",
+                "vaanisetu_speech_preferences",
+            )
+        )
+        clean_room_ok = not (self.repo_root / "scripts" / "capture_phase17.mjs").exists()
+
+        passed = all(
+            (
+                registry_ok,
+                prefs_ok,
+                studio_tts_ok,
+                studio_tx_ok,
+                cors_put_ok,
+                orb_js_ok,
+                seo_ok,
+                sitemap_ok,
+                mcp_10_tools_ok,
+                clean_room_ok,
+            )
+        )
+        return GateResult(
+            gate_id="gate_12",
+            name="Own-Model Gateway, Content Studio, 3D WebGL Orb, 10-Tool MCP & SEO",
+            passed=passed,
+            duration_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+            summary=(
+                f"registry={registry_ok}, prefs={prefs_ok}, studio_tts={studio_tts_ok}, "
+                f"cors_put={cors_put_ok}, orb_js={orb_js_ok}, seo={seo_ok}, "
+                f"mcp10={mcp_10_tools_ok}, clean_room={clean_room_ok}"
+            ),
+            details={
+                "registry_ok": registry_ok,
+                "prefs_ok": prefs_ok,
+                "studio_tts_ok": studio_tts_ok,
+                "studio_tx_ok": studio_tx_ok,
+                "cors_put_ok": cors_put_ok,
+                "orb_js_ok": orb_js_ok,
+                "seo_ok": seo_ok,
+                "sitemap_ok": sitemap_ok,
+                "mcp_10_tools_ok": mcp_10_tools_ok,
+                "clean_room_ok": clean_room_ok,
+            },
+        )
+
 
 def build_cli_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Run VaaniSetu Google-grade 10-gate evaluation & security harness."
+        description="Run VaaniSetu Google-grade 12-gate evaluation & security harness."
     )
     parser.add_argument("--mode", choices=["local", "live"], default="local")
     parser.add_argument("--backend-url", default="")

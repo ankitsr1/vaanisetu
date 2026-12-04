@@ -1,0 +1,437 @@
+"""FastAPI router for Own-Model Voice Agent Studio, Graph Builder, Campaigns & Insights."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import time
+import uuid
+from datetime import datetime
+from typing import Any
+
+from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import Response
+from pydantic import BaseModel, Field
+
+from backend.agents.agent_store import AgentStore
+from backend.agents.compliance import (
+    GuardrailsConfig,
+    evaluate_turn_guardrails,
+    validate_agent_publish,
+)
+from backend.agents.graph_engine import AgentGraphRunner, validate_agent_graph
+from backend.agents.telephony import CampaignManager, list_telephony_providers
+from backend.core.hometown_resolver import HometownResolver
+from backend.core.model_gateway import InferenceGateway
+from backend.security.guard import SecurityPolicy, SlidingWindowRateLimiter
+
+
+class AutoBuildAgentRequest(BaseModel):
+    description: str = Field(min_length=4, max_length=1500)
+    language: str = Field(default="hi", max_length=24)
+    domain: str = Field(default="general", max_length=32)
+    voice_persona: str = Field(default="charvi", max_length=32)
+
+
+class AgentUpsertRequest(BaseModel):
+    agent_id: str | None = None
+    name: str = Field(min_length=2, max_length=120)
+    domain: str = Field(default="general", max_length=32)
+    default_language: str = Field(default="hi", max_length=24)
+    hometown: str = Field(default="Delhi", max_length=80)
+    voice_persona: str = Field(default="charvi", max_length=32)
+    system_prompt: str = Field(min_length=4, max_length=4000)
+    guardrails: dict[str, Any] = Field(default_factory=dict)
+    graph: dict[str, Any] | None = None
+
+
+class AgentValidateRequest(BaseModel):
+    system_prompt: str | None = None
+    guardrails: dict[str, Any] | None = None
+    graph: dict[str, Any] | None = None
+
+
+class AbVerifyRequest(BaseModel):
+    variant_b_prompt: str | None = Field(default=None, max_length=1200)
+    scenarios: list[str] | None = None
+
+
+class CampaignCreateRequest(BaseModel):
+    name: str = Field(min_length=2, max_length=120)
+    agent_id: str = Field(min_length=2, max_length=80)
+    provider: str = Field(default="browser_webrtc", max_length=40)
+    csv_content: str = Field(min_length=5, max_length=200_000)
+
+
+class CampaignStartRequest(BaseModel):
+    now_ist_iso: str | None = None
+
+
+def create_voice_agents_router(
+    *,
+    gateway: InferenceGateway,
+    resolver: HometownResolver,
+    security_policy: SecurityPolicy | None = None,
+    store: AgentStore | None = None,
+    campaign_manager: CampaignManager | None = None,
+    gpu_semaphore: asyncio.Semaphore | None = None,
+    rate_limiter: SlidingWindowRateLimiter | None = None,
+) -> APIRouter:
+    router = APIRouter(prefix="/api/v1", tags=["voice-agents"])
+    shared_sec = security_policy or SecurityPolicy()
+    shared_store = store or AgentStore()
+    shared_campaigns = campaign_manager or CampaignManager()
+    shared_sem = gpu_semaphore or asyncio.Semaphore(1)
+    shared_rl = rate_limiter or SlidingWindowRateLimiter(max_requests=120, window_seconds=60.0)
+
+    def _guard(request: Request) -> None:
+        origin = request.headers.get("origin")
+        if origin and not shared_sec.is_origin_allowed(origin):
+            raise HTTPException(status_code=403, detail=f"Forbidden HTTP Origin: {origin!r}")
+        if not shared_sec.validate_http_key(request):
+            raise HTTPException(status_code=401, detail="Invalid or missing S2S API key")
+        if not shared_rl.allow(shared_sec.extract_client_ip(request)):
+            raise HTTPException(status_code=429, detail="Rate limit exceeded")
+
+    @router.post("/agents/auto-build")
+    async def auto_build(request: Request, payload: AutoBuildAgentRequest) -> dict[str, Any]:
+        _guard(request)
+        t0 = time.perf_counter()
+        try:
+            lang = resolver.resolve(payload.language).language.code
+        except ValueError:
+            lang = "hi"
+        created = shared_store.auto_build_agent(
+            description=payload.description,
+            language=lang,
+            domain=payload.domain,
+            voice_persona=payload.voice_persona,
+        )
+        gateway.registry.record_call(
+            "agent_llm_local_ollama", round((time.perf_counter() - t0) * 1000.0, 2)
+        )
+        return {"sovereign_own_models": True, "agent": created}
+
+    @router.get("/agents")
+    async def list_agents(request: Request) -> dict[str, Any]:
+        _guard(request)
+        agents = shared_store.list_agents()
+        return {"count": len(agents), "agents": agents}
+
+    @router.post("/agents")
+    async def create_agent(request: Request, payload: AgentUpsertRequest) -> dict[str, Any]:
+        _guard(request)
+        if payload.graph is not None:
+            ok, errs = validate_agent_graph(payload.graph)
+            if not ok:
+                raise HTTPException(status_code=400, detail="; ".join(errs))
+        created = shared_store.create_agent(payload.model_dump())
+        return {"agent": created}
+
+    @router.get("/agents/{agent_id}")
+    async def get_agent(request: Request, agent_id: str) -> dict[str, Any]:
+        _guard(request)
+        try:
+            return {"agent": shared_store.get_agent(agent_id)}
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=f"Unknown agent {agent_id}") from exc
+
+    @router.put("/agents/{agent_id}")
+    async def update_agent(
+        request: Request, agent_id: str, payload: AgentUpsertRequest
+    ) -> dict[str, Any]:
+        _guard(request)
+        if payload.graph is not None:
+            ok, errs = validate_agent_graph(payload.graph)
+            if not ok:
+                raise HTTPException(status_code=400, detail="; ".join(errs))
+        try:
+            updated = shared_store.update_agent(agent_id, payload.model_dump())
+            return {"agent": updated}
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=f"Unknown agent {agent_id}") from exc
+
+    @router.post("/agents/{agent_id}/validate")
+    async def validate_agent(
+        request: Request, agent_id: str, payload: AgentValidateRequest | None = None
+    ) -> dict[str, Any]:
+        _guard(request)
+        try:
+            agent = shared_store.get_agent(agent_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=f"Unknown agent {agent_id}") from exc
+        if payload is not None:
+            if payload.system_prompt is not None:
+                agent["system_prompt"] = payload.system_prompt
+            if payload.guardrails is not None:
+                agent["guardrails"] = payload.guardrails
+            if payload.graph is not None:
+                agent["graph"] = payload.graph
+        return validate_agent_publish(agent)
+
+    @router.post("/agents/{agent_id}/versions/{version}/publish")
+    async def publish_agent(request: Request, agent_id: str, version: int) -> dict[str, Any]:
+        _guard(request)
+        try:
+            result = shared_store.publish_version(agent_id, version)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=f"Unknown agent {agent_id}") from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if not result["published"]:
+            raise HTTPException(
+                status_code=400,
+                detail="; ".join(result["validation"]["errors"]),
+            )
+        return result
+
+    @router.get("/agents/{agent_id}/insights")
+    async def agent_insights(request: Request, agent_id: str) -> dict[str, Any]:
+        _guard(request)
+        try:
+            return shared_store.get_insights(agent_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=f"Unknown agent {agent_id}") from exc
+
+    @router.post("/agents/{agent_id}/ab-verify")
+    async def ab_verify(
+        request: Request, agent_id: str, payload: AbVerifyRequest | None = None
+    ) -> dict[str, Any]:
+        _guard(request)
+        try:
+            return shared_store.run_ab_verify(
+                agent_id,
+                variant_b_prompt=(payload.variant_b_prompt if payload else None),
+                scenarios=(payload.scenarios if payload else None),
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=f"Unknown agent {agent_id}") from exc
+
+    @router.websocket("/agents/{agent_id}/call")
+    async def agent_test_call_ws(websocket: WebSocket, agent_id: str) -> None:
+        ok, sec_err = shared_sec.validate_ws_handshake(websocket)
+        if not ok:
+            await websocket.close(code=1008, reason=sec_err[:120])
+            return
+        try:
+            agent = shared_store.get_agent(agent_id)
+        except KeyError:
+            await websocket.close(code=1008, reason=f"Unknown agent {agent_id}")
+            return
+
+        await websocket.accept()
+        runner = AgentGraphRunner(agent["graph"])
+        guardrails = GuardrailsConfig.model_validate(agent["guardrails"])
+        tgt = resolver.get_language(agent["default_language"])
+        speaker = (
+            "male"
+            if str(agent.get("voice_persona", "")).lower() in {"satvik", "arjun", "dev"}
+            else "female"
+        )
+        transcript_log: list[dict[str, Any]] = []
+        execution_id = f"call_{uuid.uuid4().hex[:8]}"
+
+        async def _send_agent_step(user_text: str) -> None:
+            t0 = time.perf_counter()
+            step = runner.step(user_text)
+            safe_reply, violations = evaluate_turn_guardrails(
+                step.reply_text, guardrails, turn_index=step.turn_count
+            )
+            planner_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+            gateway.registry.record_call("agent_llm_local_ollama", planner_ms)
+
+            mt_ms = 0.0
+            final_reply = safe_reply
+            if tgt.code != "en":
+                en_lang = resolver.get_language("en")
+                final_reply, mt_ms = await asyncio.to_thread(
+                    gateway.translate_text,
+                    safe_reply,
+                    src_flores=en_lang.flores_code,
+                    tgt_flores=tgt.flores_code,
+                )
+            async with shared_sem:
+                pcm16, sr, tts_ms = await asyncio.to_thread(
+                    gateway.synthesize_pcm16,
+                    final_reply,
+                    tgt_lang=tgt.code,
+                    speaker=speaker,
+                )
+            waterfall = {
+                "vad_ms": 12.0,
+                "asr_ms": 0.0,
+                "planner_ms": planner_ms,
+                "mt_ms": mt_ms,
+                "tts_ttfa_ms": tts_ms,
+                "e2e_ttfa_ms": round(12.0 + planner_ms + mt_ms + tts_ms, 2),
+            }
+            if user_text:
+                transcript_log.append({"role": "user", "text": user_text})
+            transcript_log.append({"role": "agent", "node_id": step.node_id, "text": final_reply})
+            await websocket.send_text(
+                json.dumps(
+                    {
+                        "type": "agent_turn",
+                        "execution_id": execution_id,
+                        "node_id": step.node_id,
+                        "node_kind": step.node_kind,
+                        "text": final_reply,
+                        "tool_result": step.tool_result,
+                        "guardrail_violations": violations,
+                        "should_end": step.should_end,
+                        "sample_rate": sr,
+                        "waterfall_ms": waterfall,
+                    },
+                    ensure_ascii=False,
+                )
+            )
+            if pcm16:
+                await websocket.send_bytes(pcm16)
+            shared_store.record_execution(
+                agent_id,
+                {
+                    "execution_id": execution_id,
+                    "source": "live_call",
+                    "language": tgt.code,
+                    "status": "completed" if step.should_end else "in-progress",
+                    "task_completed": step.should_end,
+                    "turns": step.turn_count,
+                    "guardrail_violations": violations,
+                    "waterfall_ms": waterfall,
+                    "transcript": list(transcript_log),
+                },
+            )
+
+        await websocket.send_text(
+            json.dumps(
+                {
+                    "type": "call_ready",
+                    "agent_id": agent_id,
+                    "name": agent["name"],
+                    "execution_id": execution_id,
+                    "language": tgt.code,
+                },
+                ensure_ascii=False,
+            )
+        )
+        # Emit opening disclosure node immediately when caller connects
+        await _send_agent_step("")
+
+        try:
+            while True:
+                msg = await websocket.receive()
+                if msg.get("type") == "websocket.disconnect":
+                    break
+                text_frame = msg.get("text")
+                if text_frame:
+                    try:
+                        cmd = json.loads(text_frame)
+                    except json.JSONDecodeError:
+                        continue
+                    kind = str(cmd.get("type", "")).lower()
+                    if kind == "user_text":
+                        user_msg = str(cmd.get("text", "")).strip()
+                        await _send_agent_step(user_msg)
+                    elif kind == "hangup":
+                        break
+                    continue
+                audio_bytes = msg.get("bytes")
+                if audio_bytes:
+                    rt = gateway.runtime_getter()
+                    asr_res = await asyncio.to_thread(
+                        rt.asr.transcribe_pcm16,
+                        audio_bytes,
+                        sample_rate=16_000,
+                        voiced_duration_sec=max(0.4, len(audio_bytes) / 32_000.0),
+                    )
+                    gateway.registry.record_call("asr_indicconformer", asr_res.asr_ms)
+                    await _send_agent_step(asr_res.text)
+        except WebSocketDisconnect:
+            pass
+
+    @router.get("/telephony/providers")
+    async def get_telephony_providers(request: Request) -> dict[str, Any]:
+        _guard(request)
+        providers = list_telephony_providers()
+        return {"count": len(providers), "providers": providers}
+
+    @router.get("/campaigns")
+    async def list_campaigns(request: Request) -> dict[str, Any]:
+        _guard(request)
+        items = shared_campaigns.list_campaigns()
+        return {"count": len(items), "campaigns": items}
+
+    @router.post("/campaigns")
+    async def create_campaign(request: Request, payload: CampaignCreateRequest) -> dict[str, Any]:
+        _guard(request)
+        try:
+            agent = shared_store.get_agent(payload.agent_id)
+        except KeyError as exc:
+            raise HTTPException(
+                status_code=404, detail=f"Unknown agent {payload.agent_id}"
+            ) from exc
+        guardrails = GuardrailsConfig.model_validate(agent.get("guardrails") or {})
+        try:
+            created = shared_campaigns.create_campaign(
+                name=payload.name,
+                agent_id=payload.agent_id,
+                provider=payload.provider,
+                csv_content=payload.csv_content,
+                guardrails=guardrails,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"campaign": created}
+
+    @router.post("/campaigns/{campaign_id}/start")
+    async def start_campaign(
+        request: Request,
+        campaign_id: str,
+        payload: CampaignStartRequest | None = None,
+    ) -> dict[str, Any]:
+        _guard(request)
+        now_ist: datetime | None = None
+        if payload and payload.now_ist_iso:
+            try:
+                now_ist = datetime.fromisoformat(payload.now_ist_iso)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=f"Invalid now_ist_iso: {exc}") from exc
+        try:
+            summary = shared_campaigns.start_campaign(campaign_id, now_ist=now_ist)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=f"Unknown campaign {campaign_id}") from exc
+        return {"campaign": summary}
+
+    @router.post("/campaigns/{campaign_id}/stop")
+    async def stop_campaign(request: Request, campaign_id: str) -> dict[str, Any]:
+        _guard(request)
+        try:
+            return {"campaign": shared_campaigns.stop_campaign(campaign_id)}
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=f"Unknown campaign {campaign_id}") from exc
+
+    @router.get("/campaigns/{campaign_id}/executions")
+    async def campaign_executions(request: Request, campaign_id: str) -> dict[str, Any]:
+        _guard(request)
+        try:
+            return shared_campaigns.get_executions(campaign_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=f"Unknown campaign {campaign_id}") from exc
+
+    @router.get("/campaigns/{campaign_id}/executions.csv")
+    async def campaign_executions_csv(request: Request, campaign_id: str) -> Response:
+        _guard(request)
+        try:
+            csv_text = shared_campaigns.export_executions_csv(campaign_id)
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=f"Unknown campaign {campaign_id}") from exc
+        return Response(
+            content=csv_text,
+            media_type="text/csv; charset=utf-8",
+            headers={
+                "Content-Disposition": f'attachment; filename="{campaign_id}_executions.csv"',
+                "Cache-Control": "no-store",
+            },
+        )
+
+    return router

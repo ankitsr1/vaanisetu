@@ -22,15 +22,19 @@ import 'package:vaanisetu/network/doc_file_bridge_native.dart';
 import 'package:vaanisetu/network/document_ai_client.dart';
 import 'package:vaanisetu/network/os_share_bridge.dart';
 import 'package:vaanisetu/network/os_share_bridge_native.dart';
+import 'package:vaanisetu/network/platform_studio_client.dart';
 import 'package:vaanisetu/network/s2s_ws_client.dart';
 import 'package:vaanisetu/storage/app_settings.dart';
 import 'package:vaanisetu/storage/pack_manager.dart';
 import 'package:vaanisetu/storage/pack_storage_io_native.dart';
 import 'package:vaanisetu/theme/app_theme.dart';
+import 'package:vaanisetu/ui/content_studio_screen.dart';
 import 'package:vaanisetu/ui/document_ai_screen.dart';
 import 'package:vaanisetu/ui/hometown_picker_screen.dart';
 import 'package:vaanisetu/ui/pack_manager_screen.dart';
 import 'package:vaanisetu/ui/translator_screen.dart';
+import 'package:vaanisetu/ui/voice_agent_studio_screen.dart';
+import 'package:vaanisetu/ui/widgets/acoustic_orb_3d.dart';
 import 'package:vaanisetu/ui/widgets/vaanisetu_brand_logo.dart';
 
 class _SpyWebAudioBridge implements WebAudioBridge {
@@ -912,7 +916,7 @@ void main() {
     );
   });
 
-  testWidgets('27. Zero RenderFlex overflow across 390x844, 768x1024, and 1440x900 on all 4 tabs',
+  testWidgets('27. Zero RenderFlex overflow across 390x844, 768x1024, and 1440x900 on all tabs',
       (tester) async {
     for (final size in const <Size>[Size(390, 844), Size(768, 1024), Size(1440, 900)]) {
       tester.view.physicalSize = size;
@@ -928,17 +932,45 @@ void main() {
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull, reason: 'Speak overflow at $size');
 
-      await tester.tap(find.text('Hometown'));
-      await tester.pumpAndSettle();
-      expect(tester.takeException(), isNull, reason: 'Hometown overflow at $size');
-
       await tester.tap(find.text('Docs'));
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull, reason: 'Docs overflow at $size');
 
-      await tester.tap(find.text('Packs'));
+      await tester.tap(find.text('Agents'));
       await tester.pumpAndSettle();
-      expect(tester.takeException(), isNull, reason: 'Packs overflow at $size');
+      expect(tester.takeException(), isNull, reason: 'Agents overflow at $size');
+
+      if (size.width >= 768) {
+        await tester.tap(find.text('Studio'));
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull, reason: 'Studio overflow at $size');
+
+        await tester.tap(find.text('Hometown'));
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull, reason: 'Hometown overflow at $size');
+
+        await tester.tap(find.text('Packs'));
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull, reason: 'Packs overflow at $size');
+      } else {
+        await tester.tap(find.text('More'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('more_sheet_studio')));
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull, reason: 'Studio overflow at $size');
+
+        await tester.tap(find.text('More'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('more_sheet_hometown')));
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull, reason: 'Hometown overflow at $size');
+
+        await tester.tap(find.text('More'));
+        await tester.pumpAndSettle();
+        await tester.tap(find.byKey(const Key('more_sheet_packs')));
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull, reason: 'Packs overflow at $size');
+      }
     }
     addTearDown(tester.view.reset);
   });
@@ -3232,6 +3264,342 @@ void main() {
       expect(tester.takeException(), isNull);
     }
     addTearDown(tester.view.reset);
+  });
+
+  test('75. AsrOutputMode 5 modes & Visuals3dMode parse cleanly', () {
+    expect(AsrOutputMode.values.length, 5);
+    expect(AsrOutputMode.fromApi('verbatim'), AsrOutputMode.verbatim);
+    expect(AsrOutputMode.fromApi('translit'), AsrOutputMode.translit);
+    expect(AsrOutputMode.fromApi('codemix'), AsrOutputMode.codemix);
+    expect(AsrOutputMode.fromApi('unknown'), AsrOutputMode.transcribe);
+    expect(Visuals3dMode.fromApi('lite'), Visuals3dMode.lite);
+    expect(Visuals3dMode.fromApi('on'), Visuals3dMode.on);
+  });
+
+  test('76. S2SWebSocketClient passes asr_mode in stream URI & config frames', () {
+    final uri = S2SWebSocketClient.buildStreamUri(
+      baseUrl: 'https://demo.vaanisetu.pages.dev',
+      targetLang: 'ta',
+      asrMode: 'translit',
+    );
+    expect(uri.queryParameters['asr_mode'], 'translit');
+
+    final transport = MockS2STransport();
+    final client = S2SWebSocketClient(transport: transport);
+    client.sendConfig(targetLang: 'ta', asrMode: 'codemix');
+    final sent = jsonDecode(transport.sentTextFrames.last) as Map<String, dynamic>;
+    expect(sent['asr_mode'], 'codemix');
+    client.dispose();
+  });
+
+  test('77. PlatformStudioClient calls own-model registry, auto-build & TRAI campaigns', () async {
+    final mockHttp = MockClient((req) async {
+      if (req.url.path == '/api/v1/models/registry') {
+        return http.Response(
+          jsonEncode(<String, dynamic>{
+            'sovereign_own_models': true,
+            'third_party_ai_proxies': 0,
+            'model_count': 8,
+            'models': const <dynamic>[],
+          }),
+          200,
+        );
+      }
+      if (req.url.path == '/api/v1/agents') {
+        return http.Response(
+          jsonEncode(<String, dynamic>{
+            'agents': <Map<String, dynamic>>[
+              <String, dynamic>{'agent_id': 'agent_hospital_opd', 'name': 'Hospital OPD'},
+            ],
+          }),
+          200,
+        );
+      }
+      if (req.url.path == '/api/v1/agents/auto-build') {
+        return http.Response(
+          jsonEncode(<String, dynamic>{
+            'agent': <String, dynamic>{'agent_id': 'agent_new', 'name': 'New Agent'},
+          }),
+          200,
+        );
+      }
+      if (req.url.path == '/api/v1/campaigns') {
+        return http.Response(
+          jsonEncode(<String, dynamic>{
+            'campaign': <String, dynamic>{'campaign_id': 'cmp_1', 'status': 'queued'},
+          }),
+          200,
+        );
+      }
+      if (req.url.path == '/api/v1/campaigns/cmp_1/start') {
+        return http.Response(
+          jsonEncode(<String, dynamic>{
+            'campaign': <String, dynamic>{'campaign_id': 'cmp_1', 'status': 'completed'},
+          }),
+          200,
+        );
+      }
+      if (req.url.path == '/api/v1/campaigns/cmp_1/executions') {
+        return http.Response(
+          jsonEncode(<String, dynamic>{
+            'campaign_id': 'cmp_1',
+            'status': 'completed',
+            'executions': const <dynamic>[],
+          }),
+          200,
+        );
+      }
+      return http.Response('{}', 200);
+    });
+
+    final reg = await PlatformStudioClient.fetchModelRegistry(
+      'https://backend.example.com',
+      client: mockHttp,
+    );
+    expect(reg['third_party_ai_proxies'], 0);
+
+    final agents = await PlatformStudioClient.listAgents(
+      'https://backend.example.com',
+      client: mockHttp,
+    );
+    expect(agents.first['agent_id'], 'agent_hospital_opd');
+
+    final built = await PlatformStudioClient.autoBuildAgent(
+      'https://backend.example.com',
+      description: 'Hospital OPD Lucknow',
+      client: mockHttp,
+    );
+    expect(built['agent_id'], 'agent_new');
+
+    final cmp = await PlatformStudioClient.createAndStartCampaign(
+      'https://backend.example.com',
+      name: 'Morning Run',
+      agentId: 'agent_hospital_opd',
+      provider: 'browser_webrtc',
+      csvContent: 'phone,name\n+919876543210,Asha\n',
+      client: mockHttp,
+    );
+    expect(cmp['status'], 'completed');
+  });
+
+  testWidgets('78. TranslatorScreen cycles ASR output mode & 3D Orb vs Lite 2D cleanly',
+      (tester) async {
+    final store = AppSettingsStore(useSharedPreferences: false);
+    final target = resolver.resolve('Madurai');
+    await tester.pumpWidget(
+      MaterialApp(
+        home: TranslatorScreen(
+          targetMatch: target,
+          routingDecision: const RoutingDecision(
+            tier: ExecutionTier.CLOUD_STREAMING,
+            reason: 'Cloud GPU',
+            asrBackend: 'IndicConformer',
+            mtBackend: 'IndicTrans2-CT2',
+            ttsBackend: 'Mithi-v1',
+            vadBackend: 'Silero-VAD',
+            edgeReady: false,
+            failoverActive: false,
+          ),
+          offlinePrivacyOnly: false,
+          onOfflinePrivacyChanged: (_) {},
+          onOpenHometownPicker: () {},
+          settingsStore: store,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('acoustic_orb_3d_widget')), findsOneWidget);
+    expect(find.textContaining('Mode: Transcribe'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('asr_mode_chip')));
+    await tester.pumpAndSettle();
+    expect(store.value.asrMode, AsrOutputMode.translate);
+
+    expect(find.text('3D Orb'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('visuals_3d_chip')));
+    await tester.pumpAndSettle();
+    expect(store.value.visuals3dMode, Visuals3dMode.lite);
+    expect(find.text('Lite 2D'), findsOneWidget);
+  });
+
+  testWidgets('79. VoiceAgentStudioScreen renders 4 Indian templates & all 4 tabs cleanly',
+      (tester) async {
+    final store = AppSettingsStore(useSharedPreferences: false);
+    final spyAudio = _SpyWebAudioBridge();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: VoiceAgentStudioScreen(
+          targetMatch: resolver.resolve('Lucknow'),
+          settingsStore: store,
+          audioBridge: spyAudio,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Hospital OPD & Follow-Up Desk'), findsOneWidget);
+    expect(find.text('BFSI EMI Reminder (TRAI Compliant)'), findsOneWidget);
+    await tester.tap(find.text('Visual Graph'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Test Call & Campaigns'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('launch_campaign_button')), findsOneWidget);
+    await tester.tap(find.text('Insights & A/B Verify'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('ab_verify_button')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('80. ContentStudioScreen renders Voice Personas, Translate & Own-Model Playground',
+      (tester) async {
+    final store = AppSettingsStore(useSharedPreferences: false);
+    final spyAudio = _SpyWebAudioBridge();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ContentStudioScreen(
+          targetMatch: resolver.resolve('Madurai'),
+          settingsStore: store,
+          audioBridge: spyAudio,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('studio_persona_charvi')), findsOneWidget);
+    expect(find.byKey(const Key('studio_tts_preview_button')), findsOneWidget);
+
+    await tester.tap(find.text('Translate & Translit'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('studio_run_translate_button')), findsOneWidget);
+
+    await tester.tap(find.text('Own-Model Playground'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Zero SaaS Proxies'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('81. AcousticOrb3D renders 22-node constellation CustomPaint cleanly in Lite mode',
+      (tester) async {
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Scaffold(
+          body: Center(
+            child: AcousticOrb3D(
+              orbState: 'speaking',
+              amplitude: 0.72,
+              liteMode: true,
+              size: 84,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byType(AcousticOrb3D), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('82. Desktop 6-destination NavigationRail switches Speak, Docs, Agents, Studio, Hometown, Packs',
+      (tester) async {
+    tester.view.physicalSize = const Size(1280, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(
+      VaaniSetuApp(
+        resolver: resolver,
+        initialPacks: bundledPacks,
+        settingsStore: AppSettingsStore(useSharedPreferences: false),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    for (final label in const <String>['Docs', 'Agents', 'Studio', 'Hometown', 'Packs', 'Speak']) {
+      await tester.tap(find.text(label));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull, reason: 'Failed tab $label');
+    }
+  });
+
+  testWidgets('83. Mobile NavigationBar shows Speak, Docs, Agents, More modal cleanly',
+      (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(
+      VaaniSetuApp(
+        resolver: resolver,
+        initialPacks: bundledPacks,
+        settingsStore: AppSettingsStore(useSharedPreferences: false),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Agents'));
+    await tester.pumpAndSettle();
+    expect(find.text('Auto-Build Own-Model Voice Agent'), findsOneWidget);
+
+    await tester.tap(find.text('More'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('more_sheet_studio')), findsOneWidget);
+    expect(find.byKey(const Key('more_sheet_hometown')), findsOneWidget);
+    expect(find.byKey(const Key('more_sheet_packs')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('more_sheet_studio')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Content Studio'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  test('84. AppSettingsStore syncSpeechPreferencesRemote sends PUT JSON cleanly', () async {
+    final store = AppSettingsStore(useSharedPreferences: false);
+    await store.update(
+      store.value.copyWith(
+        backendWsUrl: 'https://api.vaanisetu.example',
+        asrMode: AsrOutputMode.codemix,
+        voicePersona: 'satvik',
+        visuals3dMode: Visuals3dMode.lite,
+      ),
+    );
+    String? methodSeen;
+    Map<String, dynamic>? bodySeen;
+    final mockHttp = MockClient((req) async {
+      methodSeen = req.method;
+      bodySeen = jsonDecode(req.body) as Map<String, dynamic>;
+      return http.Response('{"ok":true}', 200);
+    });
+    await store.syncSpeechPreferencesRemote(client: mockHttp);
+    expect(methodSeen, 'PUT');
+    expect(bodySeen?['asr_mode'], 'codemix');
+    expect(bodySeen?['voice_persona'], 'satvik');
+    expect(bodySeen?['visuals_3d_mode'], 'lite');
+  });
+
+  test('85. PlatformStudioClient fetchStudioVoices & previewTtsAudio work via MockClient', () async {
+    final mockHttp = MockClient((req) async {
+      if (req.url.path == '/api/v1/studio/voices') {
+        return http.Response(
+          jsonEncode(<String, dynamic>{'bytes_stored_on_disk': 0, 'personas': const []}),
+          200,
+        );
+      }
+      if (req.url.path == '/api/v1/studio/tts-preview') {
+        return http.Response.bytes(Uint8List.fromList(<int>[82, 73, 70, 70, 0, 0]), 200);
+      }
+      return http.Response('{}', 200);
+    });
+    final voices = await PlatformStudioClient.fetchStudioVoices(
+      'https://api.vaanisetu.example',
+      client: mockHttp,
+    );
+    expect(voices['bytes_stored_on_disk'], 0);
+    final wav = await PlatformStudioClient.previewTtsAudio(
+      'https://api.vaanisetu.example',
+      text: 'Hello India',
+      targetLang: 'hi',
+      client: mockHttp,
+    );
+    expect(wav.take(4).toList(), <int>[82, 73, 70, 70]);
   });
 }
 

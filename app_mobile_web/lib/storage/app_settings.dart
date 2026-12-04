@@ -19,6 +19,11 @@ class AppSettings {
     this.selectedTargetQuery = 'ta',
     this.telemetryOptIn = true,
     this.showTelemetryHud = false,
+    this.asrMode = AsrOutputMode.transcribe,
+    this.voicePersona = 'charvi',
+    this.pitch = 1.0,
+    this.pace = 1.0,
+    this.visuals3dMode = Visuals3dMode.on,
   });
 
   final String backendWsUrl;
@@ -31,6 +36,11 @@ class AppSettings {
   final String selectedTargetQuery;
   final bool telemetryOptIn;
   final bool showTelemetryHud;
+  final AsrOutputMode asrMode;
+  final String voicePersona;
+  final double pitch;
+  final double pace;
+  final Visuals3dMode visuals3dMode;
 
   bool get hasConfiguredBackend => backendWsUrl.trim().isNotEmpty;
 
@@ -45,6 +55,11 @@ class AppSettings {
     String? selectedTargetQuery,
     bool? telemetryOptIn,
     bool? showTelemetryHud,
+    AsrOutputMode? asrMode,
+    String? voicePersona,
+    double? pitch,
+    double? pace,
+    Visuals3dMode? visuals3dMode,
   }) {
     return AppSettings(
       backendWsUrl: backendWsUrl ?? this.backendWsUrl,
@@ -57,6 +72,11 @@ class AppSettings {
       selectedTargetQuery: selectedTargetQuery ?? this.selectedTargetQuery,
       telemetryOptIn: telemetryOptIn ?? this.telemetryOptIn,
       showTelemetryHud: showTelemetryHud ?? this.showTelemetryHud,
+      asrMode: asrMode ?? this.asrMode,
+      voicePersona: voicePersona ?? this.voicePersona,
+      pitch: pitch ?? this.pitch,
+      pace: pace ?? this.pace,
+      visuals3dMode: visuals3dMode ?? this.visuals3dMode,
     );
   }
 }
@@ -81,6 +101,11 @@ class AppSettingsStore extends ChangeNotifier {
   static const String _keyDomain = 'vaanisetu.speech_domain';
   static const String _keyTelemetryHud = 'vaanisetu.show_telemetry_hud';
   static const String _keyBackendSource = 'vaanisetu.backend_source';
+  static const String _keyAsrMode = 'vaanisetu.asr_mode';
+  static const String _keyVoicePersona = 'vaanisetu.voice_persona';
+  static const String _keyPitch = 'vaanisetu.voice_pitch';
+  static const String _keyPace = 'vaanisetu.voice_pace';
+  static const String _keyVisuals3d = 'vaanisetu.visuals_3d';
 
   final bool useSharedPreferences;
   final bool autoResolveRuntimeConfig;
@@ -127,6 +152,11 @@ class AppSettingsStore extends ChangeNotifier {
     String? storedDomain;
     bool? storedHud;
     String? storedBackendSource;
+    String? storedAsrMode;
+    String? storedVoicePersona;
+    double? storedPitch;
+    double? storedPace;
+    String? storedVisuals3d;
 
     if (useSharedPreferences) {
       try {
@@ -144,6 +174,11 @@ class AppSettingsStore extends ChangeNotifier {
         storedDomain = prefs.getString(_keyDomain);
         storedHud = prefs.getBool(_keyTelemetryHud);
         storedBackendSource = prefs.getString(_keyBackendSource);
+        storedAsrMode = prefs.getString(_keyAsrMode);
+        storedVoicePersona = prefs.getString(_keyVoicePersona);
+        storedPitch = prefs.getDouble(_keyPitch);
+        storedPace = prefs.getDouble(_keyPace);
+        storedVisuals3d = prefs.getString(_keyVisuals3d);
       } catch (_) {
         // Safe fallback in headless/sandbox environments without SharedPreferences plugin
       }
@@ -180,6 +215,13 @@ class AppSettingsStore extends ChangeNotifier {
           (storedTarget != null && storedTarget.trim().isNotEmpty) ? storedTarget.trim() : 'ta',
       telemetryOptIn: storedTelemetry ?? true,
       showTelemetryHud: storedHud ?? false,
+      asrMode: AsrOutputMode.fromApi(storedAsrMode),
+      voicePersona: (storedVoicePersona != null && storedVoicePersona.trim().isNotEmpty)
+          ? storedVoicePersona.trim()
+          : 'charvi',
+      pitch: (storedPitch ?? 1.0).clamp(0.7, 1.3),
+      pace: (storedPace ?? 1.0).clamp(0.7, 1.4),
+      visuals3dMode: Visuals3dMode.fromApi(storedVisuals3d),
     );
     notifyListeners();
   }
@@ -337,8 +379,52 @@ class AppSettingsStore extends ChangeNotifier {
       await prefs.setBool(_keyTelemetry, _settings.telemetryOptIn);
       await prefs.setString(_keyDomain, _settings.domain.apiValue);
       await prefs.setBool(_keyTelemetryHud, _settings.showTelemetryHud);
+      await prefs.setString(_keyAsrMode, _settings.asrMode.apiValue);
+      await prefs.setString(_keyVoicePersona, _settings.voicePersona);
+      await prefs.setDouble(_keyPitch, _settings.pitch);
+      await prefs.setDouble(_keyPace, _settings.pace);
+      await prefs.setString(_keyVisuals3d, _settings.visuals3dMode.apiValue);
     } catch (_) {
       // Ignore storage persistence errors on restricted ephemeral contexts
+    }
+  }
+
+  /// Sync speech preferences to /api/v1/user/speech-preferences without blocking UI.
+  Future<void> syncSpeechPreferencesRemote({http.Client? client}) async {
+    if (!_settings.hasConfiguredBackend || _settings.offlinePrivacyOnly) return;
+    final parsed = Uri.tryParse(_settings.backendWsUrl.trim());
+    if (parsed == null || parsed.host.isEmpty) return;
+    final scheme = parsed.scheme == 'wss' || parsed.scheme == 'https' ? 'https' : 'http';
+    final uri = parsed.replace(
+      scheme: scheme,
+      path: '/api/v1/user/speech-preferences',
+      queryParameters: null,
+    );
+    final owned = client == null ? http.Client() : null;
+    final activeClient = client ?? owned!;
+    try {
+      final headers = <String, String>{
+        'Content-Type': 'application/json',
+        if (_settings.apiKey.trim().isNotEmpty) 'X-API-Key': _settings.apiKey.trim(),
+      };
+      await activeClient
+          .put(
+            uri,
+            headers: headers,
+            body: jsonEncode(<String, dynamic>{
+              'default_output_lang': _settings.selectedTargetQuery,
+              'asr_mode': _settings.asrMode.apiValue,
+              'voice_persona': _settings.voicePersona,
+              'pitch': (_settings.pitch - 1.0).clamp(-0.5, 0.5),
+              'pace': _settings.pace.clamp(0.75, 1.35),
+              'visuals_3d_mode': _settings.visuals3dMode.apiValue,
+            }),
+          )
+          .timeout(const Duration(seconds: 4));
+    } catch (_) {
+      // Best-effort remote profile persistence; local SharedPreferences stays source of truth.
+    } finally {
+      owned?.close();
     }
   }
 

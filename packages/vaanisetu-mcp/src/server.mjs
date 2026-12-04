@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 
 export const PACKAGE_NAME = "vaanisetu-mcp";
-export const PACKAGE_VERSION = "1.5.0";
+export const PACKAGE_VERSION = "1.6.0";
 export const PROTOCOL_VERSION = "2024-11-05";
 
 const MAX_AUDIO_BYTES = 10 * 1024 * 1024;
@@ -249,6 +249,81 @@ export const VAANISETU_TOOLS = [
       additionalProperties: false,
     },
   },
+  {
+    name: "vaanisetu_list_agents",
+    description:
+      "List all own-model VaaniSetu Voice Agents, their graph node counts, default language/hometown, and TRAI publish status.",
+    inputSchema: {
+      type: "object",
+      properties: {},
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "vaanisetu_auto_build_agent",
+    description:
+      "Generate and save a validated multi-node Voice Agent state-machine and TRAI guardrails from a plain-English or Indic description.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        description: {
+          type: "string",
+          description: "Goal of the voice agent (e.g. 'Hospital OPD desk in Lucknow Hindi').",
+        },
+        language: {
+          type: "string",
+          default: "hi",
+          description: "Target Indian language code ('hi', 'ta', 'te', 'bn', etc.).",
+        },
+        domain: {
+          type: "string",
+          default: "general",
+          description: "Domain hint ('general', 'medical', 'banking', 'travel').",
+        },
+        voice_persona: {
+          type: "string",
+          default: "charvi",
+          description: "Neural voice persona ('charvi', 'satvik', 'arjun', 'meera', 'dev').",
+        },
+      },
+      required: ["description"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "vaanisetu_speech_preferences",
+    description:
+      "Read or persist canonical VaaniSetu user speech preferences (output language, ASR mode, voice persona, pitch, pace, 3D visuals).",
+    inputSchema: {
+      type: "object",
+      properties: {
+        action: {
+          type: "string",
+          enum: ["get", "update"],
+          default: "get",
+          description: "Either 'get' current preferences or 'update' persisted fields.",
+        },
+        client_id: {
+          type: "string",
+          default: "default",
+          description: "Cross-platform profile identifier.",
+        },
+        default_output_language: {
+          type: "string",
+          description: "Preferred output language code (e.g. 'hi', 'ta').",
+        },
+        asr_mode: {
+          type: "string",
+          description: "One of 'transcribe', 'translate', 'verbatim', 'translit', 'codemix'.",
+        },
+        voice_persona: {
+          type: "string",
+          description: "Voice persona ('charvi', 'satvik', 'arjun', 'meera', 'dev').",
+        },
+      },
+      additionalProperties: false,
+    },
+  },
 ];
 
 export function resolveApiUrl(env = process.env) {
@@ -466,6 +541,60 @@ export async function callTool(name, args = {}, env = process.env) {
       return await fetchJson(
         `${apiUrl}/v1/documents/split`,
         { method: "POST", body: form },
+        env
+      );
+    }
+
+    case "vaanisetu_list_agents": {
+      return await fetchJson(`${apiUrl}/api/v1/agents`, { method: "GET" }, env);
+    }
+
+    case "vaanisetu_auto_build_agent": {
+      return await fetchJson(
+        `${apiUrl}/api/v1/agents/auto-build`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            description: String(safeArgs.description || ""),
+            language: String(safeArgs.language || "hi"),
+            domain: String(safeArgs.domain || "general"),
+            voice_persona: String(safeArgs.voice_persona || "charvi"),
+          }),
+        },
+        env
+      );
+    }
+
+    case "vaanisetu_speech_preferences": {
+      const action = String(safeArgs.action || "get").toLowerCase();
+      const clientHeaders = {
+        "X-VaaniSetu-Client-Id": String(safeArgs.client_id || "default"),
+      };
+      if (action === "update") {
+        const body = {};
+        if (safeArgs.default_output_language) {
+          body.default_output_lang = String(safeArgs.default_output_language);
+        }
+        if (safeArgs.asr_mode) {
+          body.asr_mode = String(safeArgs.asr_mode);
+        }
+        if (safeArgs.voice_persona) {
+          body.voice_persona = String(safeArgs.voice_persona);
+        }
+        return await fetchJson(
+          `${apiUrl}/api/v1/user/speech-preferences`,
+          {
+            method: "PUT",
+            headers: { ...clientHeaders, "Content-Type": "application/json" },
+            body: JSON.stringify(body),
+          },
+          env
+        );
+      }
+      return await fetchJson(
+        `${apiUrl}/api/v1/user/speech-preferences`,
+        { method: "GET", headers: clientHeaders },
         env
       );
     }

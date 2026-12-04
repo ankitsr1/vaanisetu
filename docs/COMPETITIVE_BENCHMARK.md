@@ -57,4 +57,12 @@
 ## Phase 17 Update — Full Sarvam Document AI 5-Pillar Parity + VaaniSetu Advantages (`v1.5.0`)
 
 - **5-Pillar Workflow Parity (`Parse` · `Extract` · `Classify` · `Split` · `Translate`):** Custom schema field extraction with honest `null` for absent values, zero-shot category classification with confidence + signals, multi-page PDF/ZIP bundle splitting (`zip-slip` + `<= 15 MiB` zip-bomb guarded), simultaneous `1–5` Indian language document translation, `12` ready-to-use Indian workflow templates, and multi-sheet `.xlsx` Excel RAM export.
-- **Zero-Disk & Developer Advantage Over Sarvam Document AI:** Built-in interactive `5`-task workbench with in-place editing, live `[x0, y0, x1, y1]` canvas grounding, `24 kHz` voice read-aloud, `View API Code` (`cURL` / `Python` / `JS` / `vaanisetu-mcp`), and 7-tool stdio MCP (`vaanisetu_classify_document`, `vaanisetu_split_document`).
+- **Zero-Disk & Developer Advantage Over Sarvam Document AI:** Built-in interactive `5`-task workbench with in-place editing, live `[x0, y0, x1, y1]` canvas grounding, `24 kHz` voice read-aloud, `View API Code` (`cURL` / `Python` / `JS` / `vaanisetu-mcp`), and 10-tool stdio MCP (`vaanisetu_classify_document`, `vaanisetu_split_document`, `vaanisetu_list_agents`, `vaanisetu_auto_build_agent`, `vaanisetu_speech_preferences`).
+
+---
+
+## Phase 18 Update — 100% Own-Model Unified Platform (Sarvam + Bolna Merge, 3D WebGL & 12-Gate Harness, `v1.6.0-web`)
+
+- **100% Own-Model `ModelRegistry` & `InferenceGateway` (`0` Third-Party SaaS Proxies):** Unifies Silero VAD, IndicConformer / Indic-Transcribe ASR, clause-streaming CT2 IndicTrans2 MT, Mithi v1 / Indic-Speak 24 kHz TTS, GLM-OCR Document VLM, and VaaniSetu's Own Graph Planner with 5 ASR modes (`transcribe`, `translate`, `verbatim`, `translit`, `codemix`) and cross-platform `/api/v1/user/speech-preferences`.
+- **Bolna-Parity+ Voice Agent Studio + TRAI Compliance:** Visual node-edge state-machine builder, natural-language Auto-Build, Turn-by-Turn Waterfall Insights + 1-Click A/B Prompt Verification, Turnkey Browser/Twilio/Plivo/Exotel/BYO-SIP CSV campaigns, and strict **India TRAI `09:00-21:00 IST` + DND** enforcement.
+- **Content Studio, Lazy 3D WebGL Acoustic Orb & Technical SEO:** Embedded voice persona preview, DPDP-consent clone workflow, Developer Playground, lazy Three.js 22-script ring orb with Lite 2D toggle, semantic pre-rendering, and **12/12 Evaluation & Security Harness Gates**.
