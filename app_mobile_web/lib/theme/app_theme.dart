@@ -31,6 +31,76 @@ class VaaniPalette {
   static const Color darkMutedInk = Color(0xFFA0AEC0);
 }
 
+/// Editorial & telemetry typography helpers paired with Google Fonts
+/// (Instrument Serif, Plus Jakarta Sans, JetBrains Mono) + 22-script Noto fallback.
+class VaaniTypography {
+  const VaaniTypography._();
+
+  static TextStyle displayStyle({
+    double fontSize = 32,
+    Color? color,
+    double height = 1.15,
+    FontWeight fontWeight = FontWeight.w500,
+  }) {
+    return TextStyle(
+      fontFamily: 'Instrument Serif',
+      fontFamilyFallback: const ['Plus Jakarta Sans', ...kIndicFontFallbacks],
+      fontSize: fontSize,
+      height: height,
+      fontWeight: fontWeight,
+      letterSpacing: -0.35,
+      color: color,
+    );
+  }
+
+  static TextStyle monoStyle({
+    double fontSize = 13,
+    Color? color,
+    FontWeight fontWeight = FontWeight.w600,
+    double? height,
+  }) {
+    return TextStyle(
+      fontFamily: 'JetBrains Mono',
+      fontFamilyFallback: kIndicFontFallbacks,
+      fontSize: fontSize,
+      height: height,
+      fontWeight: fontWeight,
+      fontFeatures: const [FontFeature.tabularFigures()],
+      color: color,
+    );
+  }
+
+  static TextTheme buildTextTheme(TextTheme base, Color inkColor, Color mutedColor) {
+    return base.copyWith(
+      displayLarge: displayStyle(fontSize: 44, color: inkColor, height: 1.1),
+      displayMedium: displayStyle(fontSize: 34, color: inkColor, height: 1.15),
+      headlineLarge: displayStyle(fontSize: 28, color: inkColor, height: 1.2),
+      headlineMedium: base.headlineMedium?.copyWith(
+        fontFamily: 'Plus Jakarta Sans',
+        fontFamilyFallback: kIndicFontFallbacks,
+        fontWeight: FontWeight.w700,
+        color: inkColor,
+      ),
+      titleLarge: base.titleLarge?.copyWith(
+        fontFamily: 'Plus Jakarta Sans',
+        fontFamilyFallback: kIndicFontFallbacks,
+        fontWeight: FontWeight.w700,
+        color: inkColor,
+      ),
+      bodyMedium: base.bodyMedium?.copyWith(
+        fontFamily: 'Plus Jakarta Sans',
+        fontFamilyFallback: kIndicFontFallbacks,
+        color: inkColor,
+      ),
+      bodySmall: base.bodySmall?.copyWith(
+        fontFamily: 'Plus Jakarta Sans',
+        fontFamilyFallback: kIndicFontFallbacks,
+        color: mutedColor,
+      ),
+    );
+  }
+}
+
 class AppTheme {
   const AppTheme._();
 
@@ -58,6 +128,11 @@ class AppTheme {
       scaffoldBackgroundColor: VaaniPalette.sandstoneCanvas,
       fontFamily: 'Plus Jakarta Sans',
       fontFamilyFallback: kIndicFontFallbacks,
+      textTheme: VaaniTypography.buildTextTheme(
+        ThemeData.light().textTheme,
+        VaaniPalette.slateInk,
+        VaaniPalette.mutedSlate,
+      ),
       appBarTheme: const AppBarTheme(
         backgroundColor: VaaniPalette.peacockIndigo,
         foregroundColor: Colors.white,
@@ -156,6 +231,11 @@ class AppTheme {
       scaffoldBackgroundColor: VaaniPalette.midnightNavy,
       fontFamily: 'Plus Jakarta Sans',
       fontFamilyFallback: kIndicFontFallbacks,
+      textTheme: VaaniTypography.buildTextTheme(
+        ThemeData.dark().textTheme,
+        VaaniPalette.darkInk,
+        VaaniPalette.darkMutedInk,
+      ),
       appBarTheme: const AppBarTheme(
         backgroundColor: VaaniPalette.darkSurface,
         foregroundColor: VaaniPalette.darkInk,

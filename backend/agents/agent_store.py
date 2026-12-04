@@ -14,6 +14,7 @@ from backend.agents.compliance import (
     validate_agent_publish,
 )
 from backend.agents.graph_engine import AgentGraphRunner
+from backend.storage.sqlite_store import VaaniStateStore
 
 
 def _make_template_opd() -> dict[str, Any]:
@@ -255,11 +256,29 @@ def _make_template_tourist() -> dict[str, Any]:
 class AgentStore:
     """Thread-safe versioned repository for Own-Model Voice Agents & Insights."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, state_store: VaaniStateStore | None = None) -> None:
         self._lock = threading.Lock()
+        self._state_store = state_store
         self._agents: dict[str, dict[str, Any]] = {}
         self._insights: dict[str, list[dict[str, Any]]] = {}
         self._seed_defaults()
+        self._hydrate_from_store()
+
+    def _hydrate_from_store(self) -> None:
+        if self._state_store is None:
+            return
+        for saved in self._state_store.list_agents():
+            aid = saved["agent_id"]
+            self._agents[aid] = saved
+            self._insights.setdefault(aid, [])
+        for aid in list(self._agents.keys()):
+            saved_rows = self._state_store.list_insights(aid, limit=100)
+            if saved_rows:
+                # Merge without duplicating seeded rows
+                existing_ids = {r.get("execution_id") for r in self._insights.get(aid, [])}
+                for row in saved_rows:
+                    if row.get("execution_id") not in existing_ids:
+                        self._insights[aid].append(row)
 
     def _seed_defaults(self) -> None:
         for tpl in (
@@ -377,9 +396,12 @@ class AgentStore:
         with self._lock:
             self._agents[aid] = record
             self._insights.setdefault(aid, [])
+        if self._state_store is not None:
+            self._state_store.save_agent(record)
         return self.get_agent(aid)
 
     def update_agent(self, agent_id: str, patch: dict[str, Any]) -> dict[str, Any]:
+        snapshot: dict[str, Any] | None = None
         with self._lock:
             a = self._agents.get(agent_id)
             if a is None:
@@ -396,9 +418,13 @@ class AgentStore:
             a["draft_version"] += 1
             a["versions"][a["draft_version"]] = copy.deepcopy(a["graph"])
             a["updated_at"] = time.time()
+            snapshot = copy.deepcopy(a)
+        if self._state_store is not None and snapshot is not None:
+            self._state_store.save_agent(snapshot)
         return self.get_agent(agent_id)
 
     def publish_version(self, agent_id: str, version: int) -> dict[str, Any]:
+        snapshot: dict[str, Any] | None = None
         with self._lock:
             a = self._agents.get(agent_id)
             if a is None:
@@ -413,7 +439,10 @@ class AgentStore:
             a["graph"] = copy.deepcopy(target_graph)
             a["published_version"] = version
             a["updated_at"] = time.time()
-            return {"published": True, "version": version, "validation": validation}
+            snapshot = copy.deepcopy(a)
+        if self._state_store is not None and snapshot is not None:
+            self._state_store.save_agent(snapshot)
+        return {"published": True, "version": version, "validation": validation}
 
     def auto_build_agent(
         self,
@@ -533,6 +562,8 @@ class AgentStore:
             bucket.append(execution)
             if len(bucket) > 100:
                 del bucket[:-100]
+        if self._state_store is not None:
+            self._state_store.append_insight(agent_id, execution)
 
     def get_insights(self, agent_id: str) -> dict[str, Any]:
         with self._lock:

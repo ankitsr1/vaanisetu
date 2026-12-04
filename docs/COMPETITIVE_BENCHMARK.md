@@ -66,3 +66,11 @@
 - **100% Own-Model `ModelRegistry` & `InferenceGateway` (`0` Third-Party SaaS Proxies):** Unifies Silero VAD, IndicConformer / Indic-Transcribe ASR, clause-streaming CT2 IndicTrans2 MT, Mithi v1 / Indic-Speak 24 kHz TTS, GLM-OCR Document VLM, and VaaniSetu's Own Graph Planner with 5 ASR modes (`transcribe`, `translate`, `verbatim`, `translit`, `codemix`) and cross-platform `/api/v1/user/speech-preferences`.
 - **Bolna-Parity+ Voice Agent Studio + TRAI Compliance:** Visual node-edge state-machine builder, natural-language Auto-Build, Turn-by-Turn Waterfall Insights + 1-Click A/B Prompt Verification, Turnkey Browser/Twilio/Plivo/Exotel/BYO-SIP CSV campaigns, and strict **India TRAI `09:00-21:00 IST` + DND** enforcement.
 - **Content Studio, Lazy 3D WebGL Acoustic Orb & Technical SEO:** Embedded voice persona preview, DPDP-consent clone workflow, Developer Playground, lazy Three.js 22-script ring orb with Lite 2D toggle, semantic pre-rendering, and **12/12 Evaluation & Security Harness Gates**.
+
+---
+
+## Phase 19 Update — Clean-Room `rea-agents` UX Audit, Flagship Stitch Showcase, Uncached Streaming Optimization & 14-Gate Harness (`v1.7.0-web`)
+
+- **Clean-Room `morluto/rea` (`rea-agents`) Competitive UX Grounding:** Audited `sarvam.ai`, `sarvam.ai/products/document-ai`, and `bolna.ai` DOM + HAR timing topologies strictly inside isolated `D:\rea_lab` (`D:\rea_lab\benchmarks\phase19_comparison.json`), pairing `Instrument Serif` editorial headlines with `JetBrains Mono` tabular telemetry and centered 1200px Bento grids while preserving zero-proxy sovereignty.
+- **Zero-Defect Visual Polish & 4-Tab Content/Dubbing Studio:** Replaced blank Insights screens with KPI summary cards + color-coded VAD/ASR/Planner/MT/TTS waterfall bars, eliminated AppBar pill clipping across narrow mobile/desktop viewports, moved WebGL Three.js locally to `vendor/three.min.js` under strict `script-src 'self'` CSP, and added per-block Dubbing regeneration (`/api/v1/studio/dub-line`) plus SQLite WAL metadata durability (`VaaniStateStore`, `0 B` audio on disk).
+- **14/14 Harness Gates & Sub-Second Streaming Pipeline:** Added multi-model CT2 LRU caching, `first_max_chars=16` Chunk-1 streaming, `cache_bypass=true` uncached RTX benchmarking, WebSocket call barge-in, and **Gates 13 & 14** (`14/14` passing).

@@ -30,6 +30,7 @@ import 'package:vaanisetu/storage/pack_storage_io_native.dart';
 import 'package:vaanisetu/theme/app_theme.dart';
 import 'package:vaanisetu/ui/content_studio_screen.dart';
 import 'package:vaanisetu/ui/document_ai_screen.dart';
+import 'package:vaanisetu/ui/home_showcase_screen.dart';
 import 'package:vaanisetu/ui/hometown_picker_screen.dart';
 import 'package:vaanisetu/ui/pack_manager_screen.dart';
 import 'package:vaanisetu/ui/translator_screen.dart';
@@ -342,6 +343,7 @@ void main() {
       (tester) async {
     await tester.pumpWidget(
       VaaniSetuApp(
+        initialTabIndex: 1,
         resolver: resolver,
         initialPacks: bundledPacks,
         settingsStore: AppSettingsStore(useSharedPreferences: false),
@@ -366,6 +368,7 @@ void main() {
 
     await tester.pumpWidget(
       VaaniSetuApp(
+        initialTabIndex: 1,
         resolver: resolver,
         initialPacks: bundledPacks,
         settingsStore: AppSettingsStore(useSharedPreferences: false),
@@ -395,6 +398,7 @@ void main() {
       (tester) async {
     await tester.pumpWidget(
       VaaniSetuApp(
+        initialTabIndex: 1,
         resolver: resolver,
         initialPacks: bundledPacks,
         settingsStore: AppSettingsStore(useSharedPreferences: false),
@@ -422,6 +426,7 @@ void main() {
       (tester) async {
     await tester.pumpWidget(
       VaaniSetuApp(
+        initialTabIndex: 1,
         resolver: resolver,
         initialPacks: bundledPacks,
         settingsStore: AppSettingsStore(useSharedPreferences: false),
@@ -442,6 +447,7 @@ void main() {
       (tester) async {
     await tester.pumpWidget(
       VaaniSetuApp(
+        initialTabIndex: 1,
         resolver: resolver,
         initialPacks: bundledPacks,
         settingsStore: AppSettingsStore(useSharedPreferences: false),
@@ -512,6 +518,7 @@ void main() {
       (tester) async {
     await tester.pumpWidget(
       VaaniSetuApp(
+        initialTabIndex: 1,
         resolver: resolver,
         initialPacks: bundledPacks,
         settingsStore: AppSettingsStore(useSharedPreferences: false),
@@ -584,6 +591,7 @@ void main() {
     final settingsStore = AppSettingsStore(useSharedPreferences: false);
     await tester.pumpWidget(
       VaaniSetuApp(
+        initialTabIndex: 1,
         resolver: resolver,
         initialPacks: bundledPacks,
         settingsStore: settingsStore,
@@ -626,6 +634,7 @@ void main() {
 
     await tester.pumpWidget(
       VaaniSetuApp(
+        initialTabIndex: 1,
         resolver: resolver,
         initialPacks: bundledPacks,
         settingsStore: AppSettingsStore(useSharedPreferences: false),
@@ -646,6 +655,7 @@ void main() {
 
       await tester.pumpWidget(
         VaaniSetuApp(
+          initialTabIndex: 1,
           resolver: resolver,
           initialPacks: bundledPacks,
           settingsStore: AppSettingsStore(useSharedPreferences: false),
@@ -664,6 +674,7 @@ void main() {
       (tester) async {
     await tester.pumpWidget(
       VaaniSetuApp(
+        initialTabIndex: 1,
         resolver: resolver,
         initialPacks: bundledPacks,
         settingsStore: AppSettingsStore(useSharedPreferences: false),
@@ -707,6 +718,7 @@ void main() {
 
     await tester.pumpWidget(
       VaaniSetuApp(
+        initialTabIndex: 1,
         resolver: resolver,
         packManager: packManager,
         edgeEngine: MockEdgeS2SEngine(),
@@ -833,6 +845,7 @@ void main() {
       (tester) async {
     await tester.pumpWidget(
       VaaniSetuApp(
+        initialTabIndex: 1,
         resolver: resolver,
         initialPacks: bundledPacks,
         settingsStore: AppSettingsStore(useSharedPreferences: false),
@@ -860,6 +873,7 @@ void main() {
 
     await tester.pumpWidget(
       VaaniSetuApp(
+        initialTabIndex: 1,
         resolver: resolver,
         initialPacks: bundledPacks,
         settingsStore: AppSettingsStore(useSharedPreferences: false),
@@ -883,6 +897,7 @@ void main() {
     );
     await tester.pumpWidget(
       VaaniSetuApp(
+        initialTabIndex: 1,
         resolver: resolver,
         initialPacks: bundledPacks,
         settingsStore: store,
@@ -924,6 +939,7 @@ void main() {
 
       await tester.pumpWidget(
         VaaniSetuApp(
+          initialTabIndex: 1,
           resolver: resolver,
           initialPacks: bundledPacks,
           settingsStore: AppSettingsStore(useSharedPreferences: false),
@@ -979,6 +995,7 @@ void main() {
       (tester) async {
     await tester.pumpWidget(
       VaaniSetuApp(
+        initialTabIndex: 1,
         resolver: resolver,
         initialPacks: bundledPacks,
         settingsStore: AppSettingsStore(useSharedPreferences: false),
@@ -1069,6 +1086,7 @@ void main() {
     final settingsStore = AppSettingsStore(useSharedPreferences: false);
     await tester.pumpWidget(
       VaaniSetuApp(
+        initialTabIndex: 1,
         resolver: resolver,
         initialPacks: bundledPacks,
         settingsStore: settingsStore,
@@ -1102,6 +1120,7 @@ void main() {
 
     await tester.pumpWidget(
       VaaniSetuApp(
+        initialTabIndex: 1,
         resolver: resolver,
         initialPacks: bundledPacks,
         settingsStore: AppSettingsStore(useSharedPreferences: false),
@@ -1163,6 +1182,7 @@ void main() {
     final settingsStore = AppSettingsStore(useSharedPreferences: false);
     await tester.pumpWidget(
       VaaniSetuApp(
+        initialTabIndex: 1,
         resolver: resolver,
         initialPacks: bundledPacks,
         settingsStore: settingsStore,
@@ -1754,6 +1774,7 @@ void main() {
 
       await tester.pumpWidget(
         VaaniSetuApp(
+          initialTabIndex: 1,
           resolver: resolver,
           initialPacks: bundledPacks,
           settingsStore: AppSettingsStore(useSharedPreferences: false),
@@ -2412,6 +2433,7 @@ void main() {
       await tester.pumpWidget(
         VaaniSetuApp(
           key: ValueKey<Size>(size),
+          initialTabIndex: 1,
           resolver: resolver,
           initialPacks: bundledPacks,
           settingsStore: store,
@@ -2999,6 +3021,7 @@ void main() {
     final store = AppSettingsStore(useSharedPreferences: false);
     await tester.pumpWidget(
       VaaniSetuApp(
+        initialTabIndex: 1,
         resolver: resolver,
         settingsStore: store,
         osShareBridge: nativeBridge,
@@ -3023,6 +3046,7 @@ void main() {
     );
     await tester.pumpWidget(
       VaaniSetuApp(
+        initialTabIndex: 1,
         resolver: resolver,
         initialPacks: bundledPacks,
         settingsStore: store,
@@ -3499,7 +3523,7 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('82. Desktop 6-destination NavigationRail switches Speak, Docs, Agents, Studio, Hometown, Packs',
+  testWidgets('82. Desktop 7-destination NavigationRail switches Home, Speak, Docs, Agents, Studio, Hometown, Packs',
       (tester) async {
     tester.view.physicalSize = const Size(1280, 800);
     tester.view.devicePixelRatio = 1.0;
@@ -3507,6 +3531,7 @@ void main() {
 
     await tester.pumpWidget(
       VaaniSetuApp(
+        initialTabIndex: 6,
         resolver: resolver,
         initialPacks: bundledPacks,
         settingsStore: AppSettingsStore(useSharedPreferences: false),
@@ -3514,14 +3539,23 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    for (final label in const <String>['Docs', 'Agents', 'Studio', 'Hometown', 'Packs', 'Speak']) {
-      await tester.tap(find.text(label));
+    expect(find.byType(HomeShowcaseScreen), findsOneWidget);
+    for (final label in const <String>[
+      'Speak',
+      'Docs',
+      'Agents',
+      'Studio',
+      'Hometown',
+      'Packs',
+      'Home',
+    ]) {
+      await tester.tap(find.text(label).first);
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull, reason: 'Failed tab $label');
     }
   });
 
-  testWidgets('83. Mobile NavigationBar shows Speak, Docs, Agents, More modal cleanly',
+  testWidgets('83. Mobile NavigationBar shows Home, Speak, Docs, Agents, More modal cleanly',
       (tester) async {
     tester.view.physicalSize = const Size(390, 844);
     tester.view.devicePixelRatio = 1.0;
@@ -3529,6 +3563,7 @@ void main() {
 
     await tester.pumpWidget(
       VaaniSetuApp(
+        initialTabIndex: 6,
         resolver: resolver,
         initialPacks: bundledPacks,
         settingsStore: AppSettingsStore(useSharedPreferences: false),
@@ -3536,11 +3571,11 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    await tester.tap(find.text('Agents'));
+    await tester.tap(find.text('Agents').first);
     await tester.pumpAndSettle();
     expect(find.text('Auto-Build Own-Model Voice Agent'), findsOneWidget);
 
-    await tester.tap(find.text('More'));
+    await tester.tap(find.text('More').first);
     await tester.pumpAndSettle();
     expect(find.byKey(const Key('more_sheet_studio')), findsOneWidget);
     expect(find.byKey(const Key('more_sheet_hometown')), findsOneWidget);
@@ -3600,6 +3635,259 @@ void main() {
       client: mockHttp,
     );
     expect(wav.take(4).toList(), <int>[82, 73, 70, 70]);
+  });
+
+  testWidgets('86. Default VaaniSetuApp launches onto HomeShowcaseScreen with Calculator, Industry & SDK tabs',
+      (tester) async {
+    tester.view.physicalSize = const Size(1440, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(
+      VaaniSetuApp(
+        key: const Key('default_home_app'),
+        resolver: resolver,
+        initialPacks: bundledPacks,
+        settingsStore: AppSettingsStore(useSharedPreferences: false),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byType(HomeShowcaseScreen), findsOneWidget);
+    expect(find.textContaining('Sovereign Voice & Document AI'), findsOneWidget);
+    expect(find.byKey(const Key('home_savings_slider')), findsOneWidget);
+
+    // Switch industry & SDK tabs cleanly (scroll down into Bento viewport first)
+    await tester.drag(find.byType(SingleChildScrollView).first, const Offset(0, -900));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('BFSI & Collections'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('TRAI-Guarded EMI Reminders'), findsOneWidget);
+
+    await tester.drag(find.byType(SingleChildScrollView).first, const Offset(0, -500));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('JavaScript'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('/v1/s2s/stream'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('87. VoiceAgentStudio AppBar status badge never clips at 360px or 1280px',
+      (tester) async {
+    for (final width in const <double>[360, 1280]) {
+      tester.view.physicalSize = Size(width, 820);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: VoiceAgentStudioScreen(
+            targetMatch: resolver.resolve('Lucknow'),
+            settingsStore: AppSettingsStore(useSharedPreferences: false),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final badgeRect = tester.getRect(find.byKey(const Key('agent_status_badge')));
+      expect(badgeRect.left, greaterThanOrEqualTo(0));
+      expect(badgeRect.right, lessThanOrEqualTo(width - 2),
+          reason: 'Badge clipped at width $width');
+      expect(tester.takeException(), isNull);
+    }
+  });
+
+  testWidgets('88. VoiceAgentStudio Insights tab renders rich KPIs & Stage Waterfall bars cleanly',
+      (tester) async {
+    tester.view.physicalSize = const Size(1280, 860);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: VoiceAgentStudioScreen(
+          targetMatch: resolver.resolve('Lucknow'),
+          settingsStore: AppSettingsStore(useSharedPreferences: false),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Insights & A/B Verify'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Tracked Calls'), findsOneWidget);
+    expect(find.text('Task Completion'), findsOneWidget);
+    expect(find.text('Silero VAD'), findsOneWidget);
+    expect(find.text('Own ASR'), findsOneWidget);
+    expect(find.text('CT2 MT'), findsOneWidget);
+    expect(find.text('Mithi TTFA'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('89. VoiceAgentStudio Visual Graph adds Prompt & Tool nodes and Test Call exposes Barge-In',
+      (tester) async {
+    tester.view.physicalSize = const Size(1280, 860);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: VoiceAgentStudioScreen(
+          targetMatch: resolver.resolve('Lucknow'),
+          settingsStore: AppSettingsStore(useSharedPreferences: false),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Visual Graph'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('graph_add_prompt_node')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Follow-Up Prompt'), findsOneWidget);
+
+    await tester.tap(find.text('Test Call & Campaigns'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('agent_barge_in_button')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('90. ContentStudio renders 4 sub-tabs including Dubbing Track Editor & DPDP Cloning',
+      (tester) async {
+    tester.view.physicalSize = const Size(1280, 860);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ContentStudioScreen(
+          targetMatch: resolver.resolve('Chennai'),
+          settingsStore: AppSettingsStore(useSharedPreferences: false),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('studio_tts_script_input')), findsOneWidget);
+    await tester.tap(find.text('Dubbing & Clone'));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('dub_regen_btn_0')), findsOneWidget);
+    expect(find.byKey(const Key('studio_clone_dpdp_switch')), findsOneWidget);
+    await tester.drag(find.byKey(const Key('studio_dubbing_tab')), const Offset(0, -450));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('studio_register_clone_btn')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Explicit DPDP speaker consent is required'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  test('91. VaaniTypography provides Instrument Serif display and JetBrains Mono tabular styles', () {
+    final display = VaaniTypography.displayStyle(fontSize: 36);
+    final mono = VaaniTypography.monoStyle(fontSize: 13);
+    expect(display.fontFamily, 'Instrument Serif');
+    expect(display.fontSize, 36);
+    expect(mono.fontFamily, 'JetBrains Mono');
+    expect(mono.fontFeatures, isNotEmpty);
+  });
+
+  test('92. PlatformStudioClient.dubLine posts block regeneration JSON cleanly', () async {
+    String? pathSeen;
+    final mockHttp = MockClient((req) async {
+      pathSeen = req.url.path;
+      return http.Response.bytes(
+        utf8.encode(
+          jsonEncode(<String, dynamic>{
+            'block_id': 'line_1',
+            'translated_text': 'வணக்கம்',
+            'total_ms': 412.5,
+            'bytes_stored_on_disk': 0,
+          }),
+        ),
+        200,
+        headers: const <String, String>{'content-type': 'application/json; charset=utf-8'},
+      );
+    });
+    final res = await PlatformStudioClient.dubLine(
+      'https://api.vaanisetu.example',
+      blockId: 'line_1',
+      text: 'Hello',
+      targetLang: 'ta',
+      client: mockHttp,
+    );
+    expect(pathSeen, '/api/v1/studio/dub-line');
+    expect(res['translated_text'], 'வணக்கம்');
+    expect(res['bytes_stored_on_disk'], 0);
+  });
+
+  testWidgets('93. Speak screen displays AcousticOrb3D unoccluded beside hold_to_talk_orb',
+      (tester) async {
+    tester.view.physicalSize = const Size(1280, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(
+      VaaniSetuApp(
+        initialTabIndex: 1,
+        resolver: resolver,
+        initialPacks: bundledPacks,
+        settingsStore: AppSettingsStore(useSharedPreferences: false),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final orbRect = tester.getRect(find.byKey(const Key('acoustic_orb_3d_widget')));
+    final micRect = tester.getRect(find.byKey(const Key('hold_to_talk_orb')));
+    expect(orbRect.width, greaterThanOrEqualTo(64));
+    expect(orbRect.overlaps(micRect), isFalse);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('94. Multi-viewport sweep (1440x900, 1280x720, 768x1024, 390x844) renders Home & Speak with zero overflow',
+      (tester) async {
+    for (final vp in const <Size>[
+      Size(1440, 900),
+      Size(1280, 720),
+      Size(768, 1024),
+      Size(390, 844),
+    ]) {
+      tester.view.physicalSize = vp;
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      await tester.pumpWidget(
+        VaaniSetuApp(
+          key: ValueKey<String>('vp_${vp.width}_${vp.height}'),
+          initialTabIndex: 6,
+          resolver: resolver,
+          initialPacks: bundledPacks,
+          settingsStore: AppSettingsStore(useSharedPreferences: false),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull, reason: 'Home overflow at $vp');
+
+      await tester.tap(find.text('Speak').first);
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull, reason: 'Speak overflow at $vp');
+    }
+  });
+
+  test('95. Web vendor/three.min.js is self-hosted locally and _headers keeps strict script-src self', () {
+    final threeJs = File('web/vendor/three.min.js');
+    expect(threeJs.existsSync(), isTrue);
+    expect(threeJs.lengthSync(), greaterThan(500000));
+
+    final headers = File('web/_headers').readAsStringSync();
+    expect(headers.contains('cdn.jsdelivr.net'), isFalse);
+    expect(headers.contains("script-src 'self'"), isTrue);
+  });
+
+  test('96. Web index.html loads Instrument Serif & JetBrains Mono fonts for Stitch editorial UX', () {
+    final indexHtml = File('web/index.html').readAsStringSync();
+    expect(indexHtml.contains('Instrument+Serif'), isTrue);
+    expect(indexHtml.contains('JetBrains+Mono'), isTrue);
   });
 }
 

@@ -15,6 +15,7 @@ import 'storage/pack_storage_io.dart';
 import 'theme/app_theme.dart';
 import 'ui/content_studio_screen.dart';
 import 'ui/document_ai_screen.dart';
+import 'ui/home_showcase_screen.dart';
 import 'ui/hometown_picker_screen.dart';
 import 'ui/pack_manager_screen.dart';
 import 'ui/translator_screen.dart';
@@ -62,6 +63,7 @@ class VaaniSetuApp extends StatefulWidget {
     this.settingsStore,
     this.wsClient,
     this.osShareBridge,
+    this.initialTabIndex = 6,
   });
 
   final HometownResolver resolver;
@@ -71,6 +73,7 @@ class VaaniSetuApp extends StatefulWidget {
   final AppSettingsStore? settingsStore;
   final S2SWebSocketClient? wsClient;
   final OsShareBridge? osShareBridge;
+  final int initialTabIndex;
 
   @override
   State<VaaniSetuApp> createState() => _VaaniSetuAppState();
@@ -94,12 +97,14 @@ class _VaaniSetuAppState extends State<VaaniSetuApp> {
 
   late HometownMatch _selectedTarget;
   late List<EdgePack> _packs;
-  int _tabIndex = 1; // Speak tab active immediately on launch
-  static const List<int> _desktopRailOrder = <int>[1, 2, 4, 5, 0, 3];
+  late int _tabIndex;
+  static const List<int> _desktopRailOrder = <int>[6, 1, 2, 4, 5, 0, 3];
 
   int _initialTabFromUrl() {
     final rawTab = Uri.base.queryParameters['tab']?.trim().toLowerCase() ?? '';
     switch (rawTab) {
+      case 'home':
+        return 6;
       case 'hometown':
         return 0;
       case 'speak':
@@ -113,7 +118,7 @@ class _VaaniSetuAppState extends State<VaaniSetuApp> {
       case 'studio':
         return 5;
       default:
-        return 1;
+        return widget.initialTabIndex;
     }
   }
 
@@ -309,6 +314,11 @@ class _VaaniSetuAppState extends State<VaaniSetuApp> {
         targetMatch: _selectedTarget,
         settingsStore: _settingsStore,
       ),
+      HomeShowcaseScreen(
+        targetMatch: _selectedTarget,
+        settingsStore: _settingsStore,
+        onNavigateTab: (idx) => setState(() => _tabIndex = idx),
+      ),
     ];
 
     return MaterialApp(
@@ -326,7 +336,7 @@ class _VaaniSetuAppState extends State<VaaniSetuApp> {
                 children: <Widget>[
                   NavigationRail(
                     key: const Key('desktop_navigation_rail'),
-                    selectedIndex: _desktopRailOrder.indexOf(_tabIndex).clamp(0, 5),
+                    selectedIndex: _desktopRailOrder.indexOf(_tabIndex).clamp(0, 6),
                     labelType: NavigationRailLabelType.all,
                     leading: const Padding(
                       padding: EdgeInsets.symmetric(vertical: 8),
@@ -347,6 +357,11 @@ class _VaaniSetuAppState extends State<VaaniSetuApp> {
                     ),
                     onDestinationSelected: (idx) => setState(() => _tabIndex = _desktopRailOrder[idx]),
                     destinations: const <NavigationRailDestination>[
+                      NavigationRailDestination(
+                        icon: Icon(Icons.auto_awesome_outlined),
+                        selectedIcon: Icon(Icons.auto_awesome_rounded),
+                        label: Text('Home'),
+                      ),
                       NavigationRailDestination(
                         icon: Icon(Icons.mic_none_rounded),
                         selectedIcon: Icon(Icons.mic_rounded),
@@ -419,21 +434,30 @@ class _VaaniSetuAppState extends State<VaaniSetuApp> {
             body: IndexedStack(index: _tabIndex, children: pages),
             bottomNavigationBar: NavigationBar(
               key: const Key('mobile_navigation_bar'),
-              selectedIndex: _tabIndex == 1
+              selectedIndex: _tabIndex == 6
                   ? 0
-                  : (_tabIndex == 2 ? 1 : (_tabIndex == 4 ? 2 : 3)),
+                  : (_tabIndex == 1
+                      ? 1
+                      : (_tabIndex == 2 ? 2 : (_tabIndex == 4 ? 3 : 4))),
               onDestinationSelected: (idx) {
                 if (idx == 0) {
-                  setState(() => _tabIndex = 1);
+                  setState(() => _tabIndex = 6);
                 } else if (idx == 1) {
-                  setState(() => _tabIndex = 2);
+                  setState(() => _tabIndex = 1);
                 } else if (idx == 2) {
+                  setState(() => _tabIndex = 2);
+                } else if (idx == 3) {
                   setState(() => _tabIndex = 4);
                 } else {
                   unawaited(_openMobileMoreSheet(context));
                 }
               },
               destinations: const <NavigationDestination>[
+                NavigationDestination(
+                  icon: Icon(Icons.auto_awesome_outlined),
+                  selectedIcon: Icon(Icons.auto_awesome_rounded),
+                  label: 'Home',
+                ),
                 NavigationDestination(
                   icon: Icon(Icons.mic_none_rounded),
                   selectedIcon: Icon(Icons.mic_rounded),

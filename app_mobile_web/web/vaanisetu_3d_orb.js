@@ -1,12 +1,12 @@
 /**
- * VaaniSetu Lazy 3D WebGL Acoustic Orb (Three.js + Graceful 2D Canvas Fallback)
- * Runs outside the Flutter frame pipeline & audio capture path; caps DPR <= 2,
- * pauses when document.hidden, and honors prefers-reduced-motion.
+ * VaaniSetu Self-Hosted 3D WebGL Acoustic Orb (Local vendor/three.min.js + 2D Fallback)
+ * Runs outside Flutter frames & AudioWorklets; caps DPR <= 2, auto-pauses on document.hidden,
+ * recovers on webglcontextlost/restored, and honors prefers-reduced-motion.
  */
 (function () {
   "use strict";
 
-  const THREE_CDN = "https://cdn.jsdelivr.net/npm/three@0.159.0/build/three.min.js";
+  const LOCAL_THREE_URL = "vendor/three.min.js";
   const containers = new Map();
   let threePromise = null;
 
@@ -15,14 +15,9 @@
     if (threePromise) return threePromise;
     threePromise = new Promise((resolve) => {
       try {
-        if (navigator && navigator.onLine === false) {
-          resolve(null);
-          return;
-        }
         const s = document.createElement("script");
-        s.src = THREE_CDN;
+        s.src = LOCAL_THREE_URL;
         s.async = true;
-        s.crossOrigin = "anonymous";
         s.onload = () => resolve(window.THREE || null);
         s.onerror = () => resolve(null);
         document.head.appendChild(s);
@@ -36,15 +31,15 @@
   function stateColors(state) {
     switch (state) {
       case "listening":
-        return { primary: "#FF6B1A", secondary: "#F59E0B", glow: "rgba(255,107,26,0.45)" };
+        return { primary: "#FF6B1A", secondary: "#F59E0B", glow: "rgba(255,107,26,0.48)" };
       case "translating":
-        return { primary: "#7C3AED", secondary: "#38BDF8", glow: "rgba(124,58,237,0.45)" };
+        return { primary: "#6366F1", secondary: "#38BDF8", glow: "rgba(99,102,241,0.46)" };
       case "speaking":
-        return { primary: "#10B981", secondary: "#14B8A6", glow: "rgba(16,185,129,0.48)" };
+        return { primary: "#10B981", secondary: "#14B8A6", glow: "rgba(16,185,129,0.50)" };
       case "offline":
-        return { primary: "#0EA5E9", secondary: "#64748B", glow: "rgba(14,165,233,0.35)" };
+        return { primary: "#0EA5E9", secondary: "#64748B", glow: "rgba(14,165,233,0.36)" };
       default:
-        return { primary: "#F97316", secondary: "#1E3A8A", glow: "rgba(249,115,22,0.32)" };
+        return { primary: "#F26419", secondary: "#1E3A8A", glow: "rgba(242,100,25,0.36)" };
     }
   }
 
@@ -62,8 +57,8 @@
       canvas,
       state: (options && options.state) || "idle",
       mode: (options && options.mode) || "on",
-      amplitude: 0.08,
-      targetAmplitude: 0.08,
+      amplitude: 0.12,
+      targetAmplitude: 0.12,
       destroyed: false,
       rafId: 0,
       renderer: null,
@@ -71,6 +66,7 @@
       camera: null,
       sphere: null,
       ring: null,
+      particles: null,
       phase: 0,
     };
 
@@ -85,8 +81,8 @@
       function draw2D() {
         if (ctrl.destroyed) return;
         const dpr = Math.min(window.devicePixelRatio || 1, 2);
-        const w = Math.max(host.clientWidth || 120, 64);
-        const h = Math.max(host.clientHeight || 120, 64);
+        const w = Math.max(host.clientWidth || 180, 72);
+        const h = Math.max(host.clientHeight || 180, 72);
         if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
           canvas.width = Math.round(w * dpr);
           canvas.height = Math.round(h * dpr);
@@ -95,40 +91,37 @@
         ctx.scale(dpr, dpr);
         ctx.clearRect(0, 0, w, h);
 
-        ctrl.amplitude += (ctrl.targetAmplitude - ctrl.amplitude) * 0.18;
+        ctrl.amplitude += (ctrl.targetAmplitude - ctrl.amplitude) * 0.2;
         if (!reducedMotion && !document.hidden) {
-          ctrl.phase += 0.03 + ctrl.amplitude * 0.08;
+          ctrl.phase += 0.028 + ctrl.amplitude * 0.08;
         }
         const cx = w / 2;
         const cy = h / 2;
-        const baseR = Math.min(w, h) * 0.34;
-        const pulseR = baseR * (1 + ctrl.amplitude * 0.24);
+        const baseR = Math.min(w, h) * 0.30;
+        const pulseR = baseR * (1 + ctrl.amplitude * 0.22);
         const palette = stateColors(ctrl.state);
 
-        // Outer subtle acoustic halo
-        const grad = ctx.createRadialGradient(cx, cy, pulseR * 0.25, cx, cy, pulseR * 1.45);
+        const grad = ctx.createRadialGradient(cx, cy, pulseR * 0.2, cx, cy, pulseR * 1.5);
         grad.addColorStop(0, palette.glow);
         grad.addColorStop(1, "rgba(0,0,0,0)");
         ctx.fillStyle = grad;
         ctx.beginPath();
-        ctx.arc(cx, cy, pulseR * 1.45, 0, Math.PI * 2);
+        ctx.arc(cx, cy, pulseR * 1.5, 0, Math.PI * 2);
         ctx.fill();
 
-        // 22-node Indic Constellation Ring
         for (let i = 0; i < 22; i++) {
           const angle = ctrl.phase + (i * Math.PI * 2) / 22;
-          const wobble = Math.sin(ctrl.phase * 2 + i) * (ctrl.amplitude * 6);
-          const rx = cx + Math.cos(angle) * (pulseR * 1.16 + wobble);
-          const ry = cy + Math.sin(angle) * (pulseR * 1.16 + wobble);
+          const wobble = Math.sin(ctrl.phase * 2.2 + i) * (3 + ctrl.amplitude * 8);
+          const rx = cx + Math.cos(angle) * (pulseR * 1.2 + wobble);
+          const ry = cy + Math.sin(angle) * (pulseR * 1.2 + wobble);
           ctx.fillStyle = i % 2 === 0 ? palette.primary : palette.secondary;
-          ctx.globalAlpha = 0.78;
+          ctx.globalAlpha = 0.85;
           ctx.beginPath();
-          ctx.arc(rx, ry, i % 3 === 0 ? 2.4 : 1.5, 0, Math.PI * 2);
+          ctx.arc(rx, ry, i % 3 === 0 ? 3.2 : 2.0, 0, Math.PI * 2);
           ctx.fill();
         }
         ctx.globalAlpha = 1;
 
-        // Inner core sphere gradient
         const coreGrad = ctx.createLinearGradient(
           cx - pulseR,
           cy - pulseR,
@@ -166,6 +159,15 @@
           return;
         }
         try {
+          canvas.addEventListener("webglcontextlost", (e) => {
+            e.preventDefault();
+            if (ctrl.rafId) cancelAnimationFrame(ctrl.rafId);
+            ctrl.rafId = 0;
+          });
+          canvas.addEventListener("webglcontextrestored", () => {
+            if (!ctrl.destroyed && typeof ctrl.redraw === "function") ctrl.redraw();
+          });
+
           const renderer = new THREE.WebGLRenderer({
             canvas,
             alpha: true,
@@ -173,39 +175,69 @@
             powerPreference: "high-performance",
           });
           renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-          const w = Math.max(host.clientWidth || 120, 64);
-          const h = Math.max(host.clientHeight || 120, 64);
+          const w = Math.max(host.clientWidth || 200, 80);
+          const h = Math.max(host.clientHeight || 200, 80);
           renderer.setSize(w, h, false);
 
           const scene = new THREE.Scene();
-          const camera = new THREE.PerspectiveCamera(42, w / h, 0.1, 50);
-          camera.position.z = 3.6;
+          const camera = new THREE.PerspectiveCamera(40, w / h, 0.1, 50);
+          camera.position.z = 3.85;
 
-          const geo = new THREE.IcosahedronGeometry(1.0, 2);
+          const geo = new THREE.IcosahedronGeometry(0.95, 3);
+          const basePositions = Float32Array.from(geo.attributes.position.array);
           const mat = new THREE.MeshStandardMaterial({
             color: stateColors(ctrl.state).primary,
             emissive: stateColors(ctrl.state).secondary,
-            emissiveIntensity: 0.35,
-            roughness: 0.25,
-            metalness: 0.45,
-            wireframe: false,
+            emissiveIntensity: 0.42,
+            roughness: 0.22,
+            metalness: 0.52,
           });
           const sphere = new THREE.Mesh(geo, mat);
           scene.add(sphere);
 
-          const ringGeo = new THREE.TorusGeometry(1.42, 0.035, 10, 44);
+          const wire = new THREE.Mesh(
+            new THREE.IcosahedronGeometry(1.06, 2),
+            new THREE.MeshBasicMaterial({
+              color: 0xffffff,
+              wireframe: true,
+              transparent: true,
+              opacity: 0.16,
+            })
+          );
+          sphere.add(wire);
+
+          const ringGeo = new THREE.TorusGeometry(1.42, 0.032, 12, 64);
           const ringMat = new THREE.MeshBasicMaterial({
             color: stateColors(ctrl.state).secondary,
             transparent: true,
-            opacity: 0.72,
+            opacity: 0.78,
           });
           const ring = new THREE.Mesh(ringGeo, ringMat);
-          ring.rotation.x = Math.PI * 0.32;
+          ring.rotation.x = Math.PI * 0.34;
           scene.add(ring);
 
-          const light1 = new THREE.DirectionalLight(0xffffff, 1.35);
-          light1.position.set(2, 3, 4);
+          // 22-Language Orbital Particle Ring
+          const particlePositions = new Float32Array(22 * 3);
+          for (let i = 0; i < 22; i++) {
+            const theta = (i * Math.PI * 2) / 22;
+            particlePositions[i * 3] = Math.cos(theta) * 1.62;
+            particlePositions[i * 3 + 1] = Math.sin(theta) * 1.62 * 0.52;
+            particlePositions[i * 3 + 2] = Math.sin(theta) * 0.85;
+          }
+          const pGeo = new THREE.BufferGeometry();
+          pGeo.setAttribute("position", new THREE.BufferAttribute(particlePositions, 3));
+          const particles = new THREE.Points(
+            pGeo,
+            new THREE.PointsMaterial({ color: 0xfbbf24, size: 0.09, transparent: true, opacity: 0.9 })
+          );
+          scene.add(particles);
+
+          const light1 = new THREE.DirectionalLight(0xffffff, 1.5);
+          light1.position.set(2.5, 3, 4);
           scene.add(light1);
+          const light2 = new THREE.PointLight(0xff7a33, 1.1, 10);
+          light2.position.set(-2, -1.5, 2.5);
+          scene.add(light2);
           scene.add(new THREE.AmbientLight(0xffffff, 0.55));
 
           ctrl.renderer = renderer;
@@ -213,6 +245,7 @@
           ctrl.camera = camera;
           ctrl.sphere = sphere;
           ctrl.ring = ring;
+          ctrl.particles = particles;
 
           function animate() {
             if (ctrl.destroyed) return;
@@ -221,16 +254,31 @@
               return;
             }
             ctrl.amplitude += (ctrl.targetAmplitude - ctrl.amplitude) * 0.18;
+            ctrl.phase += 0.03 + ctrl.amplitude * 0.06;
             const palette = stateColors(ctrl.state);
             sphere.material.color.set(palette.primary);
             sphere.material.emissive.set(palette.secondary);
             ring.material.color.set(palette.secondary);
 
-            const s = 1 + ctrl.amplitude * 0.28;
-            sphere.scale.set(s, s, s);
-            sphere.rotation.y += 0.012 + ctrl.amplitude * 0.035;
-            sphere.rotation.x += 0.006;
-            ring.rotation.z -= 0.016 + ctrl.amplitude * 0.025;
+            // Vertex acoustic displacement
+            const posAttr = geo.attributes.position;
+            const ampScale = 0.04 + ctrl.amplitude * 0.18;
+            for (let i = 0; i < posAttr.count; i++) {
+              const bx = basePositions[i * 3];
+              const by = basePositions[i * 3 + 1];
+              const bz = basePositions[i * 3 + 2];
+              const wave = Math.sin(bx * 3.1 + ctrl.phase) * Math.cos(by * 3.1 - ctrl.phase);
+              const s = 1 + wave * ampScale;
+              posAttr.setXYZ(i, bx * s, by * s, bz * s);
+            }
+            posAttr.needsUpdate = true;
+
+            const scaleOrb = 1 + ctrl.amplitude * 0.18;
+            sphere.scale.set(scaleOrb, scaleOrb, scaleOrb);
+            sphere.rotation.y += 0.011 + ctrl.amplitude * 0.03;
+            sphere.rotation.x += 0.005;
+            ring.rotation.z -= 0.015 + ctrl.amplitude * 0.025;
+            particles.rotation.y += 0.014 + ctrl.amplitude * 0.02;
             renderer.render(scene, camera);
             ctrl.rafId = requestAnimationFrame(animate);
           }
@@ -261,8 +309,7 @@
 
   window.VaaniSetu3DOrb = {
     mount(elOrId, options) {
-      const host =
-        typeof elOrId === "string" ? document.getElementById(elOrId) : elOrId;
+      const host = typeof elOrId === "string" ? document.getElementById(elOrId) : elOrId;
       if (!host) return false;
       const id = host.id || "orb-" + Date.now();
       this.unmount(id);
@@ -280,7 +327,7 @@
       const ctrl = containers.get(id);
       if (!ctrl) return;
       const val = Number(rms);
-      ctrl.targetAmplitude = Number.isFinite(val) ? Math.max(0.04, Math.min(1.0, val)) : 0.08;
+      ctrl.targetAmplitude = Number.isFinite(val) ? Math.max(0.06, Math.min(1.0, val)) : 0.12;
     },
     setMode(id, mode) {
       const ctrl = containers.get(id);

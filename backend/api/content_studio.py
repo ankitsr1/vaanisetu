@@ -28,6 +28,7 @@ from backend.pipeline.register_agent import (
     transliterate_indic_to_latin,
 )
 from backend.security.guard import SecurityPolicy, SlidingWindowRateLimiter
+from backend.storage.sqlite_store import VaaniStateStore
 
 MAX_STUDIO_TTS_CHARS = 1000
 MAX_CLONE_DURATION_SEC = 15.0
@@ -55,6 +56,23 @@ class StudioTextTranslateRequest(BaseModel):
     tone: str = Field(default="neutral", max_length=24)
 
 
+class DubLineRequest(BaseModel):
+    """Per-block dubbing line editor request for regenerating individual speaker tracks."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    block_id: str = Field(default="line_1", min_length=1, max_length=64)
+    text: str = Field(..., min_length=1, max_length=MAX_STUDIO_TTS_CHARS)
+    src_lang: str = Field(default="en", min_length=2, max_length=24)
+    target_lang: str = Field(default="ta", min_length=2, max_length=24)
+    voice_persona: str = Field(default="charvi", max_length=32)
+    pace: float = Field(default=1.0, ge=0.75, le=1.35)
+    pitch: float = Field(default=0.0, ge=-0.5, le=0.5)
+    tone: str = Field(default="neutral", max_length=24)
+    domain: str = Field(default="general", max_length=24)
+    cache_bypass: bool = Field(default=False)
+
+
 def _apply_pace_resample(pcm16_bytes: bytes, pace: float) -> bytes:
     """Lightweight deterministic speed adjustment cleanly in RAM (`0.75x..1.35x`)."""
     if not pcm16_bytes or abs(pace - 1.0) < 0.03:
@@ -77,6 +95,7 @@ def create_content_studio_router(
     tone_adapter: RegisterToneAdapter | None = None,
     gpu_semaphore: asyncio.Semaphore | None = None,
     rate_limiter: SlidingWindowRateLimiter | None = None,
+    state_store: VaaniStateStore | None = None,
 ) -> APIRouter:
     """Expose Content Studio voice preview, transliteration, clone profiles & dubbing."""
     shared_sec = security_policy or SecurityPolicy()
@@ -85,6 +104,9 @@ def create_content_studio_router(
     studio_rl = rate_limiter or SlidingWindowRateLimiter(max_requests=90, window_seconds=60.0)
     clone_lock = threading.Lock()
     clone_profiles: dict[str, dict[str, Any]] = {}
+    if state_store is not None:
+        for row in state_store.list_clone_profiles():
+            clone_profiles[row["profile_id"]] = row
 
     router = APIRouter(prefix="/api/v1/studio", tags=["content-studio"])
 
@@ -288,7 +310,63 @@ def create_content_studio_router(
         }
         with clone_lock:
             clone_profiles[profile_id] = entry
+        if state_store is not None:
+            state_store.save_clone_profile(entry)
         return entry
+
+    @router.post("/dub-line")
+    async def dub_single_line(request: Request, payload: DubLineRequest) -> dict[str, Any]:
+        """Translate & synthesize a single editable dubbing block cleanly in RAM."""
+        _guard(request)
+        try:
+            src = resolver.resolve(payload.src_lang).language
+            tgt = resolver.resolve(payload.target_lang).language
+            parsed_domain = shared_tone.parse_domain(payload.domain).value
+            parsed_tone = shared_tone.parse_tone(payload.tone).value
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        speaker = (
+            "male"
+            if payload.voice_persona.strip().lower() in {"satvik", "arjun", "dev"}
+            else "female"
+        )
+        t0 = time.perf_counter()
+        cleaned = shared_tone.prepare_for_mt(
+            payload.text.strip(), tone=parsed_tone, domain=parsed_domain
+        )
+        async with shared_sem:
+            raw_tx, mt_ms = await asyncio.to_thread(
+                gateway.translate_text,
+                cleaned,
+                src_flores=src.flores_code,
+                tgt_flores=tgt.flores_code,
+                cache_bypass=payload.cache_bypass,
+            )
+            tx_text = shared_tone.post_process_mt(raw_tx, tgt_lang=tgt.code, tone=parsed_tone)
+            pcm16, sr, tts_ms = await asyncio.to_thread(
+                gateway.synthesize_pcm16,
+                tx_text,
+                tgt_lang=tgt.code,
+                speaker=speaker,
+                cache_bypass=payload.cache_bypass,
+            )
+        paced = _apply_pace_resample(pcm16, payload.pace)
+        wav_bytes = encode_pcm16_to_wav_bytes(paced, sample_rate=sr)
+        return {
+            "block_id": payload.block_id,
+            "src_lang": src.code,
+            "target_lang": tgt.code,
+            "voice_persona": payload.voice_persona,
+            "source_text": payload.text.strip(),
+            "translated_text": tx_text,
+            "mt_ms": mt_ms,
+            "tts_ms": tts_ms,
+            "total_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            "sample_rate_hz": sr,
+            "bytes_stored_on_disk": 0,
+            "audio_wav_b64": base64.b64encode(wav_bytes).decode("ascii"),
+        }
 
     @router.post("/dub-audio")
     async def dub_audio_clip(

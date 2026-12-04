@@ -2313,7 +2313,19 @@ class _TranslatorScreenState extends State<TranslatorScreen>
                                   ),
                                 ),
                               ),
-                              SizedBox(width: isCompactPhone ? 10 : 16),
+                              SizedBox(width: isCompactPhone ? 8 : 14),
+                              AcousticOrb3D(
+                                key: const Key('acoustic_orb_3d_widget'),
+                                orbState: _isHoldingMic
+                                    ? 'listening'
+                                    : (_player.isPlaying ? 'speaking' : 'idle'),
+                                amplitude: _isHoldingMic
+                                    ? (_micAmplitude > 0.35 ? _micAmplitude : 0.35)
+                                    : (_player.isPlaying ? 0.54 : 0.14),
+                                liteMode: settings.visuals3dMode == Visuals3dMode.lite,
+                                size: isCompactPhone ? 64 : 84,
+                              ),
+                              SizedBox(width: isCompactPhone ? 8 : 12),
                               AnimatedBuilder(
                                 animation: _pulseCtrl,
                                 builder: (context, child) {
@@ -2325,77 +2337,62 @@ class _TranslatorScreenState extends State<TranslatorScreen>
                                     child: child,
                                   );
                                 },
-                                child: Stack(
-                                  alignment: Alignment.center,
-                                  clipBehavior: Clip.none,
-                                  children: <Widget>[
-                                    AcousticOrb3D(
-                                      key: const Key('acoustic_orb_3d_widget'),
-                                      orbState: _isHoldingMic
-                                          ? 'listening'
-                                          : (_player.isPlaying ? 'speaking' : 'idle'),
-                                      amplitude: _micAmplitude,
-                                      liteMode: settings.visuals3dMode == Visuals3dMode.lite,
-                                      size: _isHoldingMic ? 86 : 76,
-                                    ),
-                                    GestureDetector(
-                                      key: const Key('hold_to_talk_orb'),
-                                      onTap: isTapMode ? _toggleTapMode : null,
-                                      onLongPressStart:
-                                          isTapMode ? null : (_) => _startSpeaking(),
-                                      onLongPressEnd: isTapMode
-                                          ? null
-                                          : (_) => _stopSpeakingAndTranslate(),
-                                      child: AnimatedContainer(
-                                        duration: const Duration(milliseconds: 160),
-                                        width: _isHoldingMic ? 86 : 76,
-                                        height: _isHoldingMic ? 86 : 76,
-                                        decoration: BoxDecoration(
-                                          shape: BoxShape.circle,
-                                          gradient: LinearGradient(
-                                            colors: _isHoldingMic
-                                                ? <Color>[scheme.tertiary, scheme.secondary]
-                                                : <Color>[
-                                                    scheme.secondary,
-                                                    const Color(0xFFD94F04)
-                                                  ],
-                                            begin: Alignment.topLeft,
-                                            end: Alignment.bottomRight,
-                                          ),
-                                          boxShadow: <BoxShadow>[
-                                            BoxShadow(
-                                              color: (_isHoldingMic
-                                                      ? scheme.tertiary
-                                                      : scheme.secondary)
-                                                  .withValues(alpha: 0.35),
-                                              blurRadius: _isHoldingMic ? 24 : 14,
-                                              spreadRadius: _isHoldingMic ? 4 : 1,
-                                            ),
-                                          ],
-                                        ),
-                                        child: Column(
-                                          mainAxisAlignment: MainAxisAlignment.center,
-                                          children: <Widget>[
-                                            Icon(
-                                              _isHoldingMic
-                                                  ? Icons.stop_rounded
-                                                  : Icons.mic_rounded,
-                                              color: Colors.white,
-                                              size: 28,
-                                            ),
-                                            Text(
-                                              orbLabel,
-                                              style: const TextStyle(
-                                                color: Colors.white,
-                                                fontSize: 10.5,
-                                                fontWeight: FontWeight.w700,
-                                              ),
-                                            ),
-                                          ],
-                                        ),
+                                child: GestureDetector(
+                                  key: const Key('hold_to_talk_orb'),
+                                  onTap: isTapMode ? _toggleTapMode : null,
+                                  onLongPressStart:
+                                      isTapMode ? null : (_) => _startSpeaking(),
+                                  onLongPressEnd: isTapMode
+                                      ? null
+                                      : (_) => _stopSpeakingAndTranslate(),
+                                  child: AnimatedContainer(
+                                    duration: const Duration(milliseconds: 160),
+                                    width: _isHoldingMic ? 82 : 72,
+                                    height: _isHoldingMic ? 82 : 72,
+                                    decoration: BoxDecoration(
+                                      shape: BoxShape.circle,
+                                      gradient: LinearGradient(
+                                        colors: _isHoldingMic
+                                            ? <Color>[scheme.tertiary, scheme.secondary]
+                                            : <Color>[
+                                                scheme.secondary,
+                                                const Color(0xFFD94F04)
+                                              ],
+                                        begin: Alignment.topLeft,
+                                        end: Alignment.bottomRight,
                                       ),
+                                      boxShadow: <BoxShadow>[
+                                        BoxShadow(
+                                          color: (_isHoldingMic
+                                                  ? scheme.tertiary
+                                                  : scheme.secondary)
+                                              .withValues(alpha: 0.35),
+                                          blurRadius: _isHoldingMic ? 24 : 14,
+                                          spreadRadius: _isHoldingMic ? 4 : 1,
+                                        ),
+                                      ],
                                     ),
-                                  ],
+                                    child: Column(
+                                      mainAxisAlignment: MainAxisAlignment.center,
+                                      children: <Widget>[
+                                        Icon(
+                                          _isHoldingMic
+                                              ? Icons.stop_rounded
+                                              : Icons.mic_rounded,
+                                          color: Colors.white,
+                                          size: 26,
+                                        ),
+                                        Text(
+                                          orbLabel,
+                                          style: const TextStyle(
+                                            color: Colors.white,
+                                            fontSize: 10.5,
+                                            fontWeight: FontWeight.w700,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
                                 ),
                               ),
                               SizedBox(width: isCompactPhone ? 10 : 16),

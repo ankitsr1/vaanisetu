@@ -1,4 +1,4 @@
-name: VaaniSetu CI & 12-Gate Eval Harness
+name: VaaniSetu CI & 14-Gate Eval Harness
 
 on:
   push:
@@ -9,7 +9,7 @@ on:
 
 jobs:
   python-harness:
-    name: Python Lint, Zero-Warning Pytest & 12-Gate Harness
+    name: Python Lint, Zero-Warning Pytest & 14-Gate Harness
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -37,7 +37,7 @@ jobs:
       - name: Run Full Pytest Suite
         run: python -m pytest -q -W default
 
-      - name: Execute VaaniSetu 12-Gate Local Eval Harness
+      - name: Execute VaaniSetu 14-Gate Local Eval Harness
         run: python -m harness.vaanisetu_eval_harness --mode local
 
       - name: Upload Eval Harness Scorecard
@@ -50,7 +50,7 @@ jobs:
             benchmarks/HARNESS_SCORECARD.md
 
   flutter-ci:
-    name: Flutter Analyze & All 85+ Widget/Unit Tests
+    name: Flutter Analyze & All 96+ Widget/Unit Tests
     runs-on: ubuntu-latest
     defaults:
       run:

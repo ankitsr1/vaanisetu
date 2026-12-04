@@ -268,10 +268,14 @@ class CTranslate2MT(BaseMT):
         self.compute_type = compute_type
         self._lock = threading.Lock()
         self._active_model_id: str | None = None
+        self._models: OrderedDict[str, tuple[Any, Any, Any]] = OrderedDict()
+        self._max_cached_models = max(
+            2, min(4, int(os.environ.get("VAANISETU_MT_CACHE_MODELS", "3")))
+        )
         self._translator: Any = None
         self._tokenizer: Any = None
         self._processor: Any = None
-        self._beam_size = max(1, min(5, int(os.environ.get("VAANISETU_MT_BEAM_SIZE", "2"))))
+        self._beam_size = max(1, min(5, int(os.environ.get("VAANISETU_MT_BEAM_SIZE", "1"))))
         self._tx_cache: OrderedDict[tuple[str, str, str], str] = OrderedDict()
 
     def _resolve_hf_source(self, model_id: str) -> str:
@@ -284,6 +288,12 @@ class CTranslate2MT(BaseMT):
         return model_id
 
     def _ensure_loaded(self, model_id: str) -> None:
+        cached_bundle = self._models.get(model_id)
+        if cached_bundle is not None:
+            self._models.move_to_end(model_id)
+            self._translator, self._tokenizer, self._processor = cached_bundle
+            self._active_model_id = model_id
+            return
         if self._active_model_id == model_id and self._translator is not None:
             return
         import ctranslate2  # noqa: PLC0415
@@ -313,28 +323,54 @@ class CTranslate2MT(BaseMT):
             and (ct2_dir / "model.SRC").is_file()
             and (ct2_dir / "model.TGT").is_file()
         ):
-            self._tokenizer = _LocalIndicTransCT2Tokenizer(ct2_dir)
+            tokenizer = _LocalIndicTransCT2Tokenizer(ct2_dir)
         else:
             token = os.environ.get("HF_TOKEN") or None
-            self._tokenizer = AutoTokenizer.from_pretrained(
+            tokenizer = AutoTokenizer.from_pretrained(
                 hf_src, trust_remote_code=True, token=token
             )
-        self._translator = ctranslate2.Translator(str(ct2_dir), device=dev, compute_type=ctype)
-        self._processor = IndicProcessor(inference=True)
+        translator = ctranslate2.Translator(str(ct2_dir), device=dev, compute_type=ctype)
+        processor = IndicProcessor(inference=True)
+        self._models[model_id] = (translator, tokenizer, processor)
+        while len(self._models) > self._max_cached_models:
+            self._models.popitem(last=False)
+        self._translator, self._tokenizer, self._processor = translator, tokenizer, processor
         self._active_model_id = model_id
+
+    def warmup(self, pairs: tuple[tuple[str, str], ...] | None = None) -> None:
+        """Pre-load multiple direction models in VRAM to eliminate hot-swap reload spikes."""
+        target_pairs = pairs or (("hin_Deva", "tam_Taml"), ("eng_Latn", "hin_Deva"))
+        seen_ids: set[str] = set()
+        with self._lock:
+            for src_f, tgt_f in target_pairs:
+                mid = self.select_model_id(src_f, tgt_f)
+                if mid in seen_ids:
+                    continue
+                seen_ids.add(mid)
+                slug = mid.split("/", 1)[-1]
+                if (self.ct2_models_dir / slug / "model.bin").is_file():
+                    self._ensure_loaded(mid)
 
     def select_model_id(self, src_flores: str, tgt_flores: str) -> str:
         """Select checkpoint ID for the given FLORES language pair."""
         return select_mt_model_id(src_flores, tgt_flores)
 
-    def translate(self, text: str, src_flores: str, tgt_flores: str) -> str:
+    def translate(
+        self,
+        text: str,
+        src_flores: str,
+        tgt_flores: str,
+        *,
+        cache_bypass: bool = False,
+    ) -> str:
         if not text.strip() or src_flores == tgt_flores:
             return text.strip()
         cache_key = (src_flores, tgt_flores, text.strip())
-        cached = self._tx_cache.get(cache_key)
-        if cached is not None:
-            self._tx_cache.move_to_end(cache_key)
-            return cached
+        if not cache_bypass:
+            cached = self._tx_cache.get(cache_key)
+            if cached is not None:
+                self._tx_cache.move_to_end(cache_key)
+                return cached
         model_id = self.select_model_id(src_flores, tgt_flores)
         with self._lock:
             self._ensure_loaded(model_id)
@@ -365,7 +401,7 @@ class CTranslate2MT(BaseMT):
                     decoded, src_lang=src_flores, tgt_lang=tgt_flores
                 )
             out = str(post[0]).strip() if post else ""
-            if out and len(cache_key[2]) <= 320:
+            if out and not cache_bypass and len(cache_key[2]) <= 320:
                 self._tx_cache[cache_key] = out
                 if len(self._tx_cache) > 128:
                     self._tx_cache.popitem(last=False)

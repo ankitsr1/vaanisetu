@@ -628,6 +628,8 @@ class VaaniSetuEvalHarness:
             self.gate_10_sarvam_doc_ai_5_pillars(),
             self.gate_11_code_graph_and_voice_agents(),
             self.gate_12_studio_3d_and_seo(),
+            self.gate_13_uncached_s2s_latency_and_vram(),
+            self.gate_14_persistence_3d_and_stitch_design(),
         ]
         final_report = HarnessReport(
             mode=self.mode,
@@ -1579,10 +1581,223 @@ class VaaniSetuEvalHarness:
             },
         )
 
+    def gate_13_uncached_s2s_latency_and_vram(self) -> GateResult:
+        """Gate 13: Multi-model CT2 cache, cache_bypass, VRAM telemetry & agent barge-in."""
+        t0 = time.perf_counter()
+        import inspect  # noqa: PLC0415
+
+        from fastapi.testclient import TestClient  # noqa: PLC0415
+
+        from backend.api.ws_stream import create_app  # noqa: PLC0415
+        from backend.pipeline.clause_chunker import split_streaming_clauses  # noqa: PLC0415
+        from backend.pipeline.local_rtx_profile import (  # noqa: PLC0415
+            MithiFlashStreamingTTS,
+            build_mock_runtime,
+        )
+        from backend.pipeline.translator import CTranslate2MT  # noqa: PLC0415
+
+        chunk_sig = inspect.signature(split_streaming_clauses)
+        first_max = int(chunk_sig.parameters["first_max_chars"].default)
+        clauses = split_streaming_clauses(
+            "Namaste world hello India today", first_max_chars=16
+        )
+        chunk_tuned_ok = first_max <= 18 and len(clauses) >= 2
+
+        mt_dummy = CTranslate2MT(ct2_models_dir=self.repo_root / "models")
+        mt_cache_ok = (
+            hasattr(mt_dummy, "_models")
+            and getattr(mt_dummy, "_max_cached_models", 0) >= 2
+            and "cache_bypass" in inspect.signature(CTranslate2MT.translate).parameters
+        )
+        tts_bypass_ok = (
+            "cache_bypass" in inspect.signature(MithiFlashStreamingTTS.synthesize_stream).parameters
+        )
+
+        app = create_app(runtime=build_mock_runtime())
+        ws_bypass_ok = False
+        agent_barge_ok = False
+        vram_ok = False
+
+        with TestClient(app) as client:
+            tel = client.get("/api/v1/models/telemetry")
+            if tel.status_code == 200:
+                vram = tel.json().get("vram", {})
+                vram_ok = isinstance(vram, dict) and "budget_gb" in vram and "within_budget" in vram
+
+            with client.websocket_connect(
+                "/v1/s2s/stream?target_lang=ta&cache_bypass=true",
+                headers={"Origin": "https://vaanisetu.pages.dev"},
+            ) as ws:
+                ws.send_text(json.dumps({"type": "config", "cache_bypass": True}))
+                for _ in range(5):
+                    msg = ws.receive()
+                    if msg.get("text"):
+                        ev = json.loads(msg["text"])
+                        if ev.get("type") == "config_ack":
+                            ws_bypass_ok = ev.get("cache_bypass") is True
+                            break
+
+            with client.websocket_connect(
+                "/api/v1/agents/agent_hospital_opd/call",
+                headers={"Origin": "https://vaanisetu.pages.dev"},
+            ) as aws:
+                aws.send_text(json.dumps({"type": "barge_in"}))
+                for _ in range(6):
+                    msg = aws.receive()
+                    if msg.get("text"):
+                        ev = json.loads(msg["text"])
+                        if ev.get("type") == "barge_in_ack":
+                            agent_barge_ok = True
+                            break
+
+        passed = all(
+            (chunk_tuned_ok, mt_cache_ok, tts_bypass_ok, ws_bypass_ok, agent_barge_ok, vram_ok)
+        )
+        return GateResult(
+            gate_id="gate_13",
+            name="Uncached S2S Streaming Cache, Chunking, VRAM Governor & Barge-In",
+            passed=passed,
+            duration_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+            summary=(
+                f"chunk={chunk_tuned_ok}, mt_cache={mt_cache_ok}, tts_bypass={tts_bypass_ok}, "
+                f"ws_bypass={ws_bypass_ok}, agent_barge={agent_barge_ok}, vram={vram_ok}"
+            ),
+            details={
+                "chunk_tuned_ok": chunk_tuned_ok,
+                "mt_cache_ok": mt_cache_ok,
+                "tts_bypass_ok": tts_bypass_ok,
+                "ws_bypass_ok": ws_bypass_ok,
+                "agent_barge_ok": agent_barge_ok,
+                "vram_ok": vram_ok,
+            },
+        )
+
+    def gate_14_persistence_3d_and_stitch_design(self) -> GateResult:
+        """Gate 14: SQLite WAL persistence, dub-line, local Three.js, strict CSP & Stitch."""
+        t0 = time.perf_counter()
+        import tempfile  # noqa: PLC0415
+
+        from fastapi.testclient import TestClient  # noqa: PLC0415
+
+        from backend.agents.agent_store import AgentStore  # noqa: PLC0415
+        from backend.api.ws_stream import create_app  # noqa: PLC0415
+        from backend.pipeline.local_rtx_profile import build_mock_runtime  # noqa: PLC0415
+        from backend.storage.sqlite_store import VaaniStateStore  # noqa: PLC0415
+
+        sqlite_persist_ok = False
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "gate14_state.db"
+            s1 = VaaniStateStore(db_path)
+            st1 = AgentStore(state_store=s1)
+            created = st1.create_agent(
+                {
+                    "name": "Gate14 Agent",
+                    "default_language": "ta",
+                    "system_prompt": "Test AI assistant recorded",
+                }
+            )
+            aid = created["agent_id"]
+            st1.record_execution(
+                aid,
+                {
+                    "execution_id": "exec_g14",
+                    "source": "gate14",
+                    "task_completed": True,
+                    "waterfall_ms": {"e2e_ttfa_ms": 420.0},
+                },
+            )
+            s2 = VaaniStateStore(db_path)
+            st2 = AgentStore(state_store=s2)
+            reloaded = st2.get_agent(aid)
+            ins = st2.get_insights(aid)
+            sqlite_persist_ok = (
+                s1.wal_enabled
+                and reloaded["name"] == "Gate14 Agent"
+                and any(r["execution_id"] == "exec_g14" for r in ins["executions"])
+                and s2.status()["audio_bytes_persisted"] == 0
+            )
+
+        app = create_app(runtime=build_mock_runtime())
+        dub_line_ok = False
+        with TestClient(app) as client:
+            resp = client.post(
+                "/api/v1/studio/dub-line",
+                json={
+                    "block_id": "line_1",
+                    "text": "Welcome to VaaniSetu",
+                    "src_lang": "en",
+                    "target_lang": "hi",
+                    "voice_persona": "meera",
+                },
+            )
+            if resp.status_code == 200:
+                body = resp.json()
+                dub_line_ok = (
+                    body.get("block_id") == "line_1"
+                    and body.get("bytes_stored_on_disk") == 0
+                    and len(body.get("audio_wav_b64", "")) > 16
+                )
+
+        three_js = self.repo_root / "app_mobile_web" / "web" / "vendor" / "three.min.js"
+        three_self_hosted_ok = three_js.is_file() and three_js.stat().st_size > 500_000
+        headers_path = self.repo_root / "app_mobile_web" / "web" / "_headers"
+        headers_txt = headers_path.read_text(encoding="utf-8")
+        strict_csp_ok = "cdn.jsdelivr.net" not in headers_txt and "script-src 'self'" in headers_txt
+        index_html = (
+            self.repo_root / "app_mobile_web" / "web" / "index.html"
+        ).read_text(encoding="utf-8")
+        stitch_fonts_ok = (
+            "Instrument+Serif" in index_html
+            and "JetBrains+Mono" in index_html
+            and (self.repo_root / "docs" / "DESIGN.md").is_file()
+        )
+        pyproject_txt = (self.repo_root / "pyproject.toml").read_text(encoding="utf-8")
+        pubspec_txt = (
+            self.repo_root / "app_mobile_web" / "pubspec.yaml"
+        ).read_text(encoding="utf-8")
+        mcp_pkg_txt = (
+            self.repo_root / "packages" / "vaanisetu-mcp" / "package.json"
+        ).read_text(encoding="utf-8")
+        version_parity_ok = (
+            'version = "1.7.0"' in pyproject_txt
+            and "version: 1.7.0+1" in pubspec_txt
+            and '"1.7.0"' in mcp_pkg_txt
+        )
+
+        passed = all(
+            (
+                sqlite_persist_ok,
+                dub_line_ok,
+                three_self_hosted_ok,
+                strict_csp_ok,
+                stitch_fonts_ok,
+                version_parity_ok,
+            )
+        )
+        return GateResult(
+            gate_id="gate_14",
+            name="SQLite WAL, Dub-Line, Self-Hosted Three.js, Strict CSP & Stitch Design",
+            passed=passed,
+            duration_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+            summary=(
+                f"sqlite_wal={sqlite_persist_ok}, dub_line={dub_line_ok}, "
+                f"three_local={three_self_hosted_ok}, strict_csp={strict_csp_ok}, "
+                f"stitch={stitch_fonts_ok}, version_1_7_0={version_parity_ok}"
+            ),
+            details={
+                "sqlite_persist_ok": sqlite_persist_ok,
+                "dub_line_ok": dub_line_ok,
+                "three_self_hosted_ok": three_self_hosted_ok,
+                "strict_csp_ok": strict_csp_ok,
+                "stitch_fonts_ok": stitch_fonts_ok,
+                "version_parity_ok": version_parity_ok,
+            },
+        )
+
 
 def build_cli_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Run VaaniSetu Google-grade 12-gate evaluation & security harness."
+        description="Run VaaniSetu Google-grade 14-gate evaluation & security harness."
     )
     parser.add_argument("--mode", choices=["local", "live"], default="local")
     parser.add_argument("--backend-url", default="")

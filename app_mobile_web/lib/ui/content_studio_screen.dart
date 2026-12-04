@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -7,6 +8,7 @@ import '../audio/web_audio_bridge.dart';
 import '../models/s2s_models.dart';
 import '../network/platform_studio_client.dart';
 import '../storage/app_settings.dart';
+import '../theme/app_theme.dart';
 
 const List<Map<String, dynamic>> _kPersonas = <Map<String, dynamic>>[
   <String, dynamic>{'id': 'charvi', 'name': 'Charvi', 'style': 'Warm Neural Conversational'},
@@ -47,16 +49,47 @@ class _ContentStudioScreenState extends State<ContentStudioScreen>
   String _selectedMode = 'translate';
   String _translatedOut = '';
   double _pace = 1.0;
+  double _pitch = 1.0;
   bool _busy = false;
   String? _statusMsg;
   Map<String, dynamic>? _registrySnap;
 
+  // Dubbing Studio editable track blocks
+  final List<Map<String, dynamic>> _dubBlocks = <Map<String, dynamic>>[
+    <String, dynamic>{
+      'block_id': 'line_1',
+      'speaker': 'Speaker A · Doctor / Concierge',
+      'persona': 'meera',
+      'source': 'Namaste, your OPD consultation is confirmed for tomorrow at 10 AM.',
+      'dubbed': '',
+      'latency_ms': 0.0,
+    },
+    <String, dynamic>{
+      'block_id': 'line_2',
+      'speaker': 'Speaker B · Citizen / Caller',
+      'persona': 'satvik',
+      'source': 'Thank you. Please share the counter number on WhatsApp.',
+      'dubbed': '',
+      'latency_ms': 0.0,
+    },
+  ];
+  late final List<TextEditingController> _dubControllers = _dubBlocks
+      .map((b) => TextEditingController(text: b['source'].toString()))
+      .toList();
+
+  // Voice Cloning (DPDP Consented)
+  final TextEditingController _cloneNameCtrl = TextEditingController(text: 'Custom Brand Voice');
+  bool _cloneConsent = false;
+  double _cloneDurationSec = 10.0;
+  final List<Map<String, dynamic>> _cloneProfiles = <Map<String, dynamic>>[];
+
   @override
   void initState() {
     super.initState();
-    _tabCtrl = TabController(length: 3, vsync: this);
+    _tabCtrl = TabController(length: 4, vsync: this);
     _audioBridge = widget.audioBridge ?? createWebAudioBridge();
-    _pace = widget.settingsStore.value.pace;
+    _pace = widget.settingsStore.value.pace.clamp(0.75, 1.35);
+    _pitch = widget.settingsStore.value.pitch.clamp(0.7, 1.3);
     widget.settingsStore.addListener(_onSettingsChanged);
     unawaited(_loadRegistry());
   }
@@ -70,6 +103,10 @@ class _ContentStudioScreenState extends State<ContentStudioScreen>
     _tabCtrl.dispose();
     _ttsTextCtrl.dispose();
     _translateCtrl.dispose();
+    _cloneNameCtrl.dispose();
+    for (final c in _dubControllers) {
+      c.dispose();
+    }
     super.dispose();
   }
 
@@ -163,22 +200,107 @@ class _ContentStudioScreenState extends State<ContentStudioScreen>
     }
   }
 
+  Future<void> _regenerateDubBlock(int index) async {
+    final block = _dubBlocks[index];
+    final text = _dubControllers[index].text.trim();
+    if (text.isEmpty) return;
+    if (!_settings.hasConfiguredBackend) {
+      setState(() {
+        block['dubbed'] =
+            '[Preview ${widget.targetMatch.language.name}] $text';
+        _statusMsg =
+            'Preview updated offline. Connect live server to synthesize & play dubbed RAM audio.';
+      });
+      return;
+    }
+    _audioBridge.unlockPlayback();
+    setState(() {
+      _busy = true;
+      _statusMsg = null;
+    });
+    try {
+      final res = await PlatformStudioClient.dubLine(
+        _settings.backendWsUrl,
+        blockId: block['block_id'].toString(),
+        text: text,
+        targetLang: widget.targetMatch.language.code,
+        voicePersona: block['persona'].toString(),
+        pace: _pace,
+        pitch: (_pitch - 1.0).clamp(-0.5, 0.5),
+        apiKey: _settings.apiKey,
+      );
+      final wavB64 = (res['audio_wav_b64'] ?? '').toString();
+      if (wavB64.isNotEmpty) {
+        final wavBytes = base64Decode(wavB64);
+        final pcm = wavBytes.length > 44
+            ? Uint8List.sublistView(wavBytes, 44)
+            : wavBytes;
+        await _audioBridge.playPcm16(pcm, sampleRateHz: 24000);
+      }
+      if (!mounted) return;
+      setState(() {
+        block['dubbed'] = (res['translated_text'] ?? '').toString();
+        block['latency_ms'] = (res['total_ms'] as num?)?.toDouble() ?? 0.0;
+        _statusMsg =
+            'Regenerated ${block['block_id']} in ${res['total_ms']} ms (0 B stored on disk).';
+      });
+    } catch (e) {
+      if (mounted) setState(() => _statusMsg = 'Dubbing block error: $e');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  void _registerLocalCloneMetadata() {
+    if (!_cloneConsent) {
+      setState(
+        () => _statusMsg = 'Explicit DPDP speaker consent is required before voice cloning.',
+      );
+      return;
+    }
+    if (_cloneDurationSec > 15.0) {
+      setState(() => _statusMsg = 'Reference sample must be <= 15 seconds.');
+      return;
+    }
+    final name = _cloneNameCtrl.text.trim().isEmpty
+        ? 'Custom Speaker'
+        : _cloneNameCtrl.text.trim();
+    setState(() {
+      _cloneProfiles.add(<String, dynamic>{
+        'profile_name': name,
+        'target_lang': widget.targetMatch.language.code,
+        'duration_sec': _cloneDurationSec,
+        'bytes_stored_on_disk': 0,
+      });
+      _statusMsg =
+          'Registered DPDP voice profile "$name" for ${widget.targetMatch.language.name} (0 B raw audio saved).';
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     final models = (_registrySnap?['models'] as List<dynamic>?) ?? const <dynamic>[];
+    final vram = (_registrySnap?['vram'] as Map<String, dynamic>?);
+    final isDesktop = MediaQuery.of(context).size.width >= 900;
 
     return Scaffold(
       appBar: AppBar(
         automaticallyImplyLeading: false,
-        title: const Text('Content Studio & Own-Model Playground'),
+        title: const Text(
+          'Content Studio & Own-Model Playground',
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+        ),
         bottom: TabBar(
           controller: _tabCtrl,
+          isScrollable: true,
           labelColor: Colors.white,
           unselectedLabelColor: Colors.white70,
           indicatorColor: scheme.secondary,
           tabs: const <Widget>[
             Tab(text: 'Voices & TTS'),
+            Tab(text: 'Dubbing & Clone'),
             Tab(text: 'Translate & Translit'),
             Tab(text: 'Own-Model Playground'),
           ],
@@ -200,176 +322,459 @@ class _ContentStudioScreenState extends State<ContentStudioScreen>
             child: TabBarView(
               controller: _tabCtrl,
               children: <Widget>[
-                // Tab 1: Voice Persona Library & Synthesis Preview
-                ListView(
-                  key: const Key('studio_voices_tab'),
-                  padding: const EdgeInsets.all(16),
-                  children: <Widget>[
-                    const Text(
-                      'Select Neural Voice Persona & Preview Speed',
-                      style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
-                    ),
-                    const SizedBox(height: 10),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: _kPersonas.map((p) {
-                        final id = p['id'].toString();
-                        final selected = _settings.voicePersona == id;
-                        return ChoiceChip(
-                          key: Key('studio_persona_$id'),
-                          label: Text('${p['name']} · ${p['style']}'),
-                          selected: selected,
-                          onSelected: (_) async {
-                            await widget.settingsStore.update(
-                              _settings.copyWith(voicePersona: id),
-                            );
-                            unawaited(widget.settingsStore.syncSpeechPreferencesRemote());
-                          },
-                        );
-                      }).toList(),
-                    ),
-                    const SizedBox(height: 12),
-                    Row(
+                // Tab 1: Voice Persona Library & Synthesis Preview (2-Column Centered Bento)
+                Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 1180),
+                    child: ListView(
+                      key: const Key('studio_voices_tab'),
+                      padding: const EdgeInsets.all(20),
                       children: <Widget>[
-                        Text('Pace: ${_pace.toStringAsFixed(2)}x'),
-                        Expanded(
-                          child: Slider(
-                            value: _pace,
-                            min: 0.75,
-                            max: 1.35,
-                            divisions: 12,
-                            onChanged: (v) => setState(() => _pace = v),
-                            onChangeEnd: (v) async {
-                              await widget.settingsStore.update(_settings.copyWith(pace: v));
-                              unawaited(widget.settingsStore.syncSpeechPreferencesRemote());
-                            },
+                        Card(
+                          child: Padding(
+                            padding: const EdgeInsets.all(20),
+                            child: isDesktop
+                                ? Row(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: <Widget>[
+                                      Expanded(flex: 5, child: _buildVoiceControlsPane(scheme)),
+                                      const SizedBox(width: 24),
+                                      Expanded(flex: 6, child: _buildVoiceScriptPane(scheme)),
+                                    ],
+                                  )
+                                : Column(
+                                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                                    children: <Widget>[
+                                      _buildVoiceControlsPane(scheme),
+                                      const SizedBox(height: 18),
+                                      _buildVoiceScriptPane(scheme),
+                                    ],
+                                  ),
                           ),
                         ),
                       ],
                     ),
-                    TextField(
-                      controller: _ttsTextCtrl,
-                      maxLines: 3,
-                      decoration: InputDecoration(
-                        labelText: 'Text to Speak in ${widget.targetMatch.language.name}',
-                        border: const OutlineInputBorder(),
-                      ),
-                    ),
-                    const SizedBox(height: 10),
-                    FilledButton.icon(
-                      key: const Key('studio_tts_preview_button'),
-                      onPressed: _busy ? null : _previewVoice,
-                      icon: const Icon(Icons.volume_up_rounded),
-                      label: const Text('Synthesize 24 kHz Own-Model Preview'),
-                    ),
-                  ],
+                  ),
                 ),
 
-                // Tab 2: Text Translate / Translit / CodeMix
-                ListView(
-                  key: const Key('studio_translate_tab'),
-                  padding: const EdgeInsets.all(16),
-                  children: <Widget>[
-                    SegmentedButton<String>(
-                      segments: const <ButtonSegment<String>>[
-                        ButtonSegment<String>(value: 'translate', label: Text('Translate')),
-                        ButtonSegment<String>(value: 'translit', label: Text('Transliterate')),
-                        ButtonSegment<String>(value: 'codemix', label: Text('CodeMix')),
-                      ],
-                      selected: <String>{_selectedMode},
-                      onSelectionChanged: (sel) => setState(() => _selectedMode = sel.first),
-                    ),
-                    const SizedBox(height: 12),
-                    TextField(
-                      controller: _translateCtrl,
-                      maxLines: 3,
-                      decoration: const InputDecoration(
-                        labelText: 'Source Text',
-                        border: OutlineInputBorder(),
-                      ),
-                    ),
-                    const SizedBox(height: 10),
-                    FilledButton.icon(
-                      key: const Key('studio_run_translate_button'),
-                      onPressed: _busy ? null : _runTranslate,
-                      icon: const Icon(Icons.translate_rounded),
-                      label: Text('Run to ${widget.targetMatch.language.nativeName}'),
-                    ),
-                    if (_translatedOut.isNotEmpty) ...<Widget>[
-                      const SizedBox(height: 12),
-                      Card(
-                        child: Padding(
-                          padding: const EdgeInsets.all(14),
-                          child: SelectableText(
-                            _translatedOut,
-                            style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w600),
-                          ),
-                        ),
-                      ),
-                    ],
-                  ],
-                ),
-
-                // Tab 3: Own-Model Playground & Registry
-                ListView(
-                  key: const Key('studio_playground_tab'),
-                  padding: const EdgeInsets.all(16),
-                  children: <Widget>[
-                    Card(
-                      child: ListTile(
-                        leading: const Icon(Icons.security_rounded, color: Colors.green),
-                        title: const Text('100% Own VaaniSetu Models · Zero SaaS Proxies'),
-                        subtitle: Text(
-                          _registrySnap == null
-                              ? 'Models: Silero VAD, IndicConformer / Indic-Transcribe, IndicTrans2 CT2, Mithi v1 / Indic-Speak, GLM-OCR, Own Graph Planner.'
-                              : 'Active profile: ${_registrySnap!['profile']} · '
-                                  '${_registrySnap!['model_count']} verified engines · '
-                                  'third_party_ai_proxies: ${_registrySnap!['third_party_ai_proxies']}',
-                        ),
-                        trailing: IconButton(
-                          icon: const Icon(Icons.copy_rounded),
-                          tooltip: 'Copy curl example',
-                          onPressed: () {
-                            unawaited(
-                              Clipboard.setData(
-                                ClipboardData(
-                                  text: 'curl -X GET "${_settings.backendWsUrl}/api/v1/models/registry"',
+                // Tab 2: Multi-Speaker Dubbing Studio & DPDP Voice Cloning
+                Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 1180),
+                    child: ListView(
+                      key: const Key('studio_dubbing_tab'),
+                      padding: const EdgeInsets.all(20),
+                      children: <Widget>[
+                        Card(
+                          child: Padding(
+                            padding: const EdgeInsets.all(18),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: <Widget>[
+                                Text(
+                                  'Multi-Speaker Dubbing Track Editor -> ${widget.targetMatch.language.name} (${widget.targetMatch.language.nativeName})',
+                                  style: const TextStyle(fontSize: 16, fontWeight: FontWeight.w700),
                                 ),
-                              ),
-                            );
-                            setState(() => _statusMsg = 'Copied API registry curl command.');
-                          },
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    ...models.map((raw) {
-                      final m = raw as Map<String, dynamic>;
-                      final tel = (m['telemetry'] as Map<String, dynamic>?) ?? const {};
-                      return Card(
-                        child: ListTile(
-                          title: Text('${m['display_name']} (${m['stage']})'),
-                          subtitle: Text(
-                            '${m['repo_or_endpoint']} · ${m['license_id']} · '
-                            'calls=${tel['calls']} · avg=${tel['avg_latency_ms']}ms',
-                          ),
-                          trailing: Chip(
-                            label: Text(
-                              m['commercial_clean'] == true ? 'Commercial Clean' : 'Open',
-                              style: const TextStyle(fontSize: 10.5),
+                                const SizedBox(height: 4),
+                                Text(
+                                  'Edit individual speaker dialogue lines cleanly and regenerate segments in RAM with zero file persistence.',
+                                  style: Theme.of(context).textTheme.bodySmall,
+                                ),
+                                const SizedBox(height: 14),
+                                ...List<Widget>.generate(_dubBlocks.length, (idx) {
+                                  final block = _dubBlocks[idx];
+                                  return Container(
+                                    margin: const EdgeInsets.only(bottom: 12),
+                                    padding: const EdgeInsets.all(14),
+                                    decoration: BoxDecoration(
+                                      color: scheme.surfaceContainer,
+                                      borderRadius: BorderRadius.circular(14),
+                                      border: Border.all(color: scheme.outline),
+                                    ),
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: <Widget>[
+                                        Row(
+                                          children: <Widget>[
+                                            Chip(label: Text(block['speaker'].toString())),
+                                            const Spacer(),
+                                            FilledButton.tonalIcon(
+                                              key: Key('dub_regen_btn_$idx'),
+                                              onPressed:
+                                                  _busy ? null : () => _regenerateDubBlock(idx),
+                                              icon: const Icon(Icons.replay_rounded, size: 17),
+                                              label: const Text('Regenerate Block'),
+                                            ),
+                                          ],
+                                        ),
+                                        const SizedBox(height: 10),
+                                        TextField(
+                                          controller: _dubControllers[idx],
+                                          maxLines: 2,
+                                          decoration: const InputDecoration(
+                                            labelText: 'Source Dialogue Line',
+                                            floatingLabelBehavior: FloatingLabelBehavior.always,
+                                            contentPadding: EdgeInsets.all(14),
+                                            border: OutlineInputBorder(),
+                                          ),
+                                        ),
+                                        if ((block['dubbed'] ?? '').toString().isNotEmpty) ...<Widget>[
+                                          const SizedBox(height: 8),
+                                          Text(
+                                            'Dubbed Output: ${block['dubbed']}',
+                                            style: TextStyle(
+                                              fontWeight: FontWeight.w600,
+                                              color: scheme.primary,
+                                            ),
+                                          ),
+                                        ],
+                                      ],
+                                    ),
+                                  );
+                                }),
+                              ],
                             ),
                           ),
                         ),
-                      );
-                    }),
-                  ],
+                        const SizedBox(height: 14),
+                        Card(
+                          child: Padding(
+                            padding: const EdgeInsets.all(18),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: <Widget>[
+                                const Text(
+                                  'DPDP-Consented Voice Cloning Studio (<= 15s Zero-Retention)',
+                                  style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w700),
+                                ),
+                                const SizedBox(height: 12),
+                                TextField(
+                                  controller: _cloneNameCtrl,
+                                  decoration: const InputDecoration(
+                                    labelText: 'Clone Voice Profile Name',
+                                    floatingLabelBehavior: FloatingLabelBehavior.always,
+                                    contentPadding: EdgeInsets.all(14),
+                                    border: OutlineInputBorder(),
+                                  ),
+                                ),
+                                const SizedBox(height: 10),
+                                Row(
+                                  children: <Widget>[
+                                    Text(
+                                      'Reference Clip: ${_cloneDurationSec.toStringAsFixed(0)}s / 15s max',
+                                      style: VaaniTypography.monoStyle(
+                                        fontSize: 12.5,
+                                        color: scheme.primary,
+                                      ),
+                                    ),
+                                    Expanded(
+                                      child: Slider(
+                                        value: _cloneDurationSec,
+                                        min: 3,
+                                        max: 15,
+                                        divisions: 12,
+                                        onChanged: (v) => setState(() => _cloneDurationSec = v),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                SwitchListTile(
+                                  key: const Key('studio_clone_dpdp_switch'),
+                                  contentPadding: EdgeInsets.zero,
+                                  value: _cloneConsent,
+                                  onChanged: (v) => setState(() => _cloneConsent = v),
+                                  title: const Text('Explicit DPDP Speaker Consent Verified'),
+                                  subtitle: const Text(
+                                    'Only anonymized prosody embeddings persist in SQLite WAL (0 B audio).',
+                                  ),
+                                ),
+                                const SizedBox(height: 8),
+                                FilledButton.icon(
+                                  key: const Key('studio_register_clone_btn'),
+                                  onPressed: _registerLocalCloneMetadata,
+                                  icon: const Icon(Icons.fingerprint_rounded),
+                                  label: const Text('Register Zero-Retention Voice Profile'),
+                                ),
+                                if (_cloneProfiles.isNotEmpty) ...<Widget>[
+                                  const SizedBox(height: 10),
+                                  Wrap(
+                                    spacing: 8,
+                                    children: _cloneProfiles
+                                        .map(
+                                          (p) => Chip(
+                                            label: Text(
+                                              '${p['profile_name']} · ${p['target_lang']} · 0B Audio',
+                                            ),
+                                          ),
+                                        )
+                                        .toList(),
+                                  ),
+                                ],
+                              ],
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+
+                // Tab 3: Text Translate / Translit / CodeMix
+                Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 1180),
+                    child: ListView(
+                      key: const Key('studio_translate_tab'),
+                      padding: const EdgeInsets.all(20),
+                      children: <Widget>[
+                        Card(
+                          child: Padding(
+                            padding: const EdgeInsets.all(20),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: <Widget>[
+                                SegmentedButton<String>(
+                                  segments: const <ButtonSegment<String>>[
+                                    ButtonSegment<String>(value: 'translate', label: Text('Translate')),
+                                    ButtonSegment<String>(
+                                        value: 'translit', label: Text('Transliterate')),
+                                    ButtonSegment<String>(value: 'codemix', label: Text('CodeMix')),
+                                  ],
+                                  selected: <String>{_selectedMode},
+                                  onSelectionChanged: (sel) =>
+                                      setState(() => _selectedMode = sel.first),
+                                ),
+                                const SizedBox(height: 16),
+                                TextField(
+                                  controller: _translateCtrl,
+                                  maxLines: 3,
+                                  decoration: const InputDecoration(
+                                    labelText: 'Source Text',
+                                    floatingLabelBehavior: FloatingLabelBehavior.always,
+                                    contentPadding: EdgeInsets.all(16),
+                                    border: OutlineInputBorder(),
+                                  ),
+                                ),
+                                const SizedBox(height: 14),
+                                FilledButton.icon(
+                                  key: const Key('studio_run_translate_button'),
+                                  onPressed: _busy ? null : _runTranslate,
+                                  icon: const Icon(Icons.translate_rounded),
+                                  label: Text('Run to ${widget.targetMatch.language.nativeName}'),
+                                ),
+                                if (_translatedOut.isNotEmpty) ...<Widget>[
+                                  const SizedBox(height: 14),
+                                  Container(
+                                    width: double.infinity,
+                                    padding: const EdgeInsets.all(14),
+                                    decoration: BoxDecoration(
+                                      color: scheme.surfaceContainer,
+                                      borderRadius: BorderRadius.circular(12),
+                                    ),
+                                    child: SelectableText(
+                                      _translatedOut,
+                                      style: const TextStyle(
+                                          fontSize: 16, fontWeight: FontWeight.w600),
+                                    ),
+                                  ),
+                                ],
+                              ],
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+
+                // Tab 4: Own-Model Playground & Registry + Live VRAM Telemetry
+                Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 1180),
+                    child: ListView(
+                      key: const Key('studio_playground_tab'),
+                      padding: const EdgeInsets.all(20),
+                      children: <Widget>[
+                        Card(
+                          child: ListTile(
+                            leading: const Icon(Icons.security_rounded, color: Colors.green),
+                            title: const Text('100% Own VaaniSetu Models · Zero SaaS Proxies'),
+                            subtitle: Text(
+                              _registrySnap == null
+                                  ? 'Models: Silero VAD, IndicConformer / Indic-Transcribe, IndicTrans2 CT2, Mithi v1 / Indic-Speak, GLM-OCR, Own Graph Planner.'
+                                  : 'Active profile: ${_registrySnap!['profile']} · '
+                                      '${_registrySnap!['model_count']} verified engines · '
+                                      'third_party_ai_proxies: ${_registrySnap!['third_party_ai_proxies']}'
+                                      '${vram != null && vram['cuda_available'] == true ? ' · VRAM ${vram['used_gb']}/${vram['total_gb']} GB' : ''}',
+                            ),
+                            trailing: IconButton(
+                              icon: const Icon(Icons.copy_rounded),
+                              tooltip: 'Copy curl example',
+                              onPressed: () {
+                                unawaited(
+                                  Clipboard.setData(
+                                    ClipboardData(
+                                      text: 'curl -X GET "${_settings.backendWsUrl}/api/v1/models/registry"',
+                                    ),
+                                  ),
+                                );
+                                setState(() => _statusMsg = 'Copied API registry curl command.');
+                              },
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                        ...models.map((raw) {
+                          final m = raw as Map<String, dynamic>;
+                          final tel = (m['telemetry'] as Map<String, dynamic>?) ?? const {};
+                          return Card(
+                            child: ListTile(
+                              title: Text('${m['display_name']} (${m['stage']})'),
+                              subtitle: Text(
+                                '${m['repo_or_endpoint']} · ${m['license_id']} · '
+                                'calls=${tel['calls']} · avg=${tel['avg_latency_ms']}ms',
+                              ),
+                              trailing: Chip(
+                                label: Text(
+                                  m['commercial_clean'] == true ? 'Commercial Clean' : 'Open',
+                                  style: const TextStyle(fontSize: 10.5),
+                                ),
+                              ),
+                            ),
+                          );
+                        }),
+                      ],
+                    ),
+                  ),
                 ),
               ],
             ),
           ),
         ],
       ),
+    );
+  }
+
+  Widget _buildVoiceControlsPane(ColorScheme scheme) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: <Widget>[
+        Row(
+          children: <Widget>[
+            Chip(
+              avatar: const Icon(Icons.translate_rounded, size: 16),
+              label: Text(
+                '${widget.targetMatch.language.name} (${widget.targetMatch.language.nativeName})',
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 10),
+        const Text(
+          'Select Neural Voice Persona & Prosody',
+          style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w700),
+        ),
+        const SizedBox(height: 10),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: _kPersonas.map((p) {
+            final id = p['id'].toString();
+            final selected = _settings.voicePersona == id;
+            return ChoiceChip(
+              key: Key('studio_persona_$id'),
+              label: Text('${p['name']} · ${p['style']}'),
+              selected: selected,
+              onSelected: (_) async {
+                await widget.settingsStore.update(
+                  _settings.copyWith(voicePersona: id),
+                );
+                unawaited(widget.settingsStore.syncSpeechPreferencesRemote());
+              },
+            );
+          }).toList(),
+        ),
+        const SizedBox(height: 14),
+        Row(
+          children: <Widget>[
+            SizedBox(
+              width: 96,
+              child: Text(
+                'Pace ${_pace.toStringAsFixed(2)}x',
+                style: VaaniTypography.monoStyle(fontSize: 12.5, color: scheme.primary),
+              ),
+            ),
+            Expanded(
+              child: Slider(
+                value: _pace,
+                min: 0.75,
+                max: 1.35,
+                divisions: 12,
+                onChanged: (v) => setState(() => _pace = v),
+                onChangeEnd: (v) async {
+                  await widget.settingsStore.update(_settings.copyWith(pace: v));
+                  unawaited(widget.settingsStore.syncSpeechPreferencesRemote());
+                },
+              ),
+            ),
+          ],
+        ),
+        Row(
+          children: <Widget>[
+            SizedBox(
+              width: 96,
+              child: Text(
+                'Pitch ${_pitch.toStringAsFixed(2)}x',
+                style: VaaniTypography.monoStyle(fontSize: 12.5, color: scheme.tertiary),
+              ),
+            ),
+            Expanded(
+              child: Slider(
+                value: _pitch.clamp(0.7, 1.3),
+                min: 0.7,
+                max: 1.3,
+                divisions: 12,
+                onChanged: (v) => setState(() => _pitch = v),
+                onChangeEnd: (v) async {
+                  await widget.settingsStore.update(_settings.copyWith(pitch: v));
+                  unawaited(widget.settingsStore.syncSpeechPreferencesRemote());
+                },
+              ),
+            ),
+          ],
+        ),
+      ],
+    );
+  }
+
+  Widget _buildVoiceScriptPane(ColorScheme scheme) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: <Widget>[
+        const Text(
+          'Synthesis Script Preview (24 kHz RAM Stream)',
+          style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w700),
+        ),
+        const SizedBox(height: 14),
+        TextField(
+          key: const Key('studio_tts_script_input'),
+          controller: _ttsTextCtrl,
+          maxLines: 4,
+          decoration: InputDecoration(
+            labelText: 'Text to Speak in ${widget.targetMatch.language.name}',
+            floatingLabelBehavior: FloatingLabelBehavior.always,
+            contentPadding: const EdgeInsets.fromLTRB(16, 18, 16, 16),
+            border: const OutlineInputBorder(),
+          ),
+        ),
+        const SizedBox(height: 14),
+        FilledButton.icon(
+          key: const Key('studio_tts_preview_button'),
+          onPressed: _busy ? null : _previewVoice,
+          icon: const Icon(Icons.volume_up_rounded),
+          label: const Text('Synthesize 24 kHz Own-Model Preview'),
+        ),
+      ],
     );
   }
 }

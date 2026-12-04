@@ -382,4 +382,42 @@ class PlatformStudioClient {
       if (client == null) httpClient.close();
     }
   }
+
+  static Future<Map<String, dynamic>> dubLine(
+    String backendUrl, {
+    required String blockId,
+    required String text,
+    String srcLang = 'en',
+    required String targetLang,
+    String voicePersona = 'charvi',
+    double pace = 1.0,
+    double pitch = 0.0,
+    String apiKey = '',
+    http.Client? client,
+  }) async {
+    final httpClient = client ?? http.Client();
+    try {
+      final resp = await httpClient
+          .post(
+            buildEndpoint(backendUrl, '/api/v1/studio/dub-line'),
+            headers: _headers(apiKey, jsonBody: true),
+            body: jsonEncode(<String, dynamic>{
+              'block_id': blockId,
+              'text': text,
+              'src_lang': srcLang,
+              'target_lang': targetLang,
+              'voice_persona': voicePersona,
+              'pace': pace,
+              'pitch': pitch,
+            }),
+          )
+          .timeout(const Duration(seconds: 25));
+      if (resp.statusCode != 200) {
+        throw FormatException('HTTP ${resp.statusCode}: ${resp.body}');
+      }
+      return jsonDecode(resp.body) as Map<String, dynamic>;
+    } finally {
+      if (client == null) httpClient.close();
+    }
+  }
 }

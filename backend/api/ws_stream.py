@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import os
 import sys
@@ -17,6 +18,8 @@ from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse
 
+from backend.agents.agent_store import AgentStore
+from backend.agents.telephony import CampaignManager
 from backend.api.audio_translate import create_audio_translate_router
 from backend.api.content_studio import create_content_studio_router
 from backend.api.document_ai import create_document_ai_router
@@ -50,6 +53,7 @@ from backend.security.guard import (
     SessionAdmissionGuard,
     SlidingWindowRateLimiter,
 )
+from backend.storage.sqlite_store import VaaniStateStore
 
 DEMO_HTML_PATH = Path(__file__).with_name("demo.html")
 DEFAULT_WS_IDLE_TIMEOUT_SEC = float(os.environ.get("WS_IDLE_TIMEOUT_SEC", "90.0"))
@@ -138,6 +142,7 @@ class S2SSessionHandler:
         initial_tone: str = "neutral",
         initial_domain: str = "general",
         initial_asr_mode: str = "transcribe",
+        initial_cache_bypass: bool = False,
         tone_adapter: RegisterToneAdapter | None = None,
         gateway: InferenceGateway | None = None,
         max_binary_frame_bytes: int = 65_536,
@@ -155,6 +160,7 @@ class S2SSessionHandler:
         self.tone = self.tone_adapter.parse_tone(initial_tone).value
         self.domain = self.tone_adapter.parse_domain(initial_domain).value
         self.asr_mode = self.tone_adapter.parse_asr_mode(initial_asr_mode).value
+        self.cache_bypass = bool(initial_cache_bypass)
         self.gateway = gateway
         self.max_binary_frame_bytes = max_binary_frame_bytes
         self.idle_timeout_sec = (
@@ -249,12 +255,22 @@ class S2SSessionHandler:
             tgt_info = self.target_match.language
 
             mt_t0 = time.perf_counter()
-            raw_translated = await asyncio.to_thread(
-                self.runtime.mt.translate,
-                mt_input,
-                src_info.flores_code,
-                tgt_info.flores_code,
-            )
+            mt_sig = inspect.signature(self.runtime.mt.translate)
+            if "cache_bypass" in mt_sig.parameters:
+                raw_translated = await asyncio.to_thread(
+                    self.runtime.mt.translate,
+                    mt_input,
+                    src_info.flores_code,
+                    tgt_info.flores_code,
+                    cache_bypass=self.cache_bypass,
+                )
+            else:
+                raw_translated = await asyncio.to_thread(
+                    self.runtime.mt.translate,
+                    mt_input,
+                    src_info.flores_code,
+                    tgt_info.flores_code,
+                )
             translated = self.tone_adapter.post_process_mt(
                 raw_translated, tgt_lang=tgt_info.code, tone=self.tone
             )
@@ -275,14 +291,20 @@ class S2SSessionHandler:
 
             loop = asyncio.get_running_loop()
             chunk_queue: asyncio.Queue[TTSChunk | BaseException | None] = asyncio.Queue()
+            tts_sig = inspect.signature(self.runtime.tts.synthesize_stream)
+            tts_kwargs: dict[str, Any] = {
+                "tgt_lang": tgt_info.code,
+                "speaker": self.speaker,
+                "cancel_event": cancel_event,
+            }
+            if "cache_bypass" in tts_sig.parameters:
+                tts_kwargs["cache_bypass"] = self.cache_bypass
 
             def _tts_producer() -> None:
                 try:
                     for chunk in self.runtime.tts.synthesize_stream(
                         translated,
-                        tgt_lang=tgt_info.code,
-                        speaker=self.speaker,
-                        cancel_event=cancel_event,
+                        **tts_kwargs,
                     ):
                         loop.call_soon_threadsafe(chunk_queue.put_nowait, chunk)
                         if cancel_event.is_set():
@@ -495,6 +517,8 @@ class S2SSessionHandler:
                         self.tone = next_tone
                         self.domain = next_domain
                         self.asr_mode = next_asr_mode
+                        if "cache_bypass" in cmd:
+                            self.cache_bypass = bool(cmd["cache_bypass"])
                         await self._send_json(
                             {
                                 "type": "config_ack",
@@ -503,6 +527,7 @@ class S2SSessionHandler:
                                 "tone": next_tone,
                                 "domain": next_domain,
                                 "asr_mode": next_asr_mode,
+                                "cache_bypass": self.cache_bypass,
                             }
                         )
                     except ValueError as exc:
@@ -586,15 +611,19 @@ def create_app(
                 state_holder["runtime"] = build_default_runtime(resolver=shared_resolver)
         return state_holder["runtime"]
 
+    state_store = VaaniStateStore()
     model_registry = ModelRegistry()
     gateway = InferenceGateway(runtime_getter=_get_runtime, registry=model_registry)
-    preferences_store = PreferencesStore()
+    preferences_store = PreferencesStore(resolver=shared_resolver, state_store=state_store)
+    agent_store = AgentStore(state_store=state_store)
+    campaign_manager = CampaignManager(state_store=state_store)
 
     @app.get("/health")
     async def health() -> dict[str, Any]:
         return {
             "status": "ok",
             "version": "1.0.0",
+            "platform_version": "1.7.0",
             "brand": "VaaniSetu (वाणीसेतु · वाणीसेतुः)",
             "canonical_url": "https://vaanisetu.pages.dev",
             "organization": "Quantum Mind Network",
@@ -607,11 +636,18 @@ def create_app(
             "cc_by_nc_blocked": True,
             "profile": os.environ.get("VAANISETU_PROFILE", "cloud_l4"),
             "license_mode": os.environ.get("VAANISETU_LICENSE_MODE", "open"),
+            "persistence": state_store.status(),
         }
 
     def _warm_stages_blocking(rt: PipelineRuntime) -> None:
         if hasattr(rt.asr, "_ensure_loaded") and getattr(rt.asr, "_model", None) is None:
             rt.asr._ensure_loaded()
+        if hasattr(rt.asr, "_ensure_recognizer"):
+            for seed_lang in ("hi", "en"):
+                try:
+                    rt.asr._ensure_recognizer(seed_lang)
+                except Exception:  # noqa: BLE001
+                    pass
         if hasattr(rt.mt, "warmup"):
             rt.mt.warmup()
         if hasattr(rt.tts, "_ensure_loaded") and getattr(rt.tts, "_tts", None) is None:
@@ -660,8 +696,10 @@ def create_app(
             "models_loaded": True,
             "runtime_ready": rt is not None,
             "version": "1.0.0",
+            "platform_version": "1.7.0",
             "brand": "VaaniSetu (वाणीसेतु · वाणीसेतुः)",
             "warm_ms": warm_ms,
+            "vram": model_registry.snapshot()["vram"],
         }
 
     @app.get("/v1/languages")
@@ -696,6 +734,8 @@ def create_app(
             "third_party_ai_proxies": 0,
             "profile": snap["profile"],
             "license_mode": snap["license_mode"],
+            "vram": snap["vram"],
+            "persistence": state_store.status(),
             "stages": {
                 m["model_id"]: {
                     "stage": m["stage"],
@@ -731,6 +771,7 @@ def create_app(
             tone_adapter=shared_tone,
             gpu_semaphore=shared_gpu_sem,
             rate_limiter=http_rl,
+            state_store=state_store,
         )
     )
     app.include_router(
@@ -738,6 +779,8 @@ def create_app(
             gateway=gateway,
             resolver=shared_resolver,
             security_policy=shared_sec,
+            store=agent_store,
+            campaign_manager=campaign_manager,
             gpu_semaphore=shared_gpu_sem,
             rate_limiter=http_rl,
         )
@@ -771,6 +814,7 @@ def create_app(
         tone: str = Query(default="neutral"),
         domain: str = Query(default="general"),
         asr_mode: str = Query(default="transcribe"),
+        cache_bypass: bool = Query(default=False),
     ) -> None:
         ok, sec_err = shared_sec.validate_ws_handshake(websocket)
         if not ok:
@@ -814,6 +858,7 @@ def create_app(
                 initial_tone=resolved_tone,
                 initial_domain=resolved_domain,
                 initial_asr_mode=resolved_asr_mode,
+                initial_cache_bypass=cache_bypass,
                 tone_adapter=shared_tone,
                 gateway=gateway,
                 max_binary_frame_bytes=shared_sec.max_binary_frame_bytes,

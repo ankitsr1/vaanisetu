@@ -192,17 +192,30 @@ class AutoDownloadCTranslate2MT(CTranslate2MT):
         return CT2_MODEL_ID_ALIASES.get(raw_id, raw_id)
 
     def warmup(self, src_flores: str = "hin_Deva", tgt_flores: str = "tam_Taml") -> None:
-        model_id = self.select_model_id(src_flores, tgt_flores)
-        ensure_ct2_pack(model_id, self.cache_dir)
-        with self._lock:
-            self._ensure_loaded(model_id)
+        pairs = ((src_flores, tgt_flores), ("eng_Latn", "hin_Deva"), ("hin_Deva", "eng_Latn"))
+        seen_ids: set[str] = set()
+        for src_f, tgt_f in pairs:
+            model_id = self.select_model_id(src_f, tgt_f)
+            if model_id in seen_ids:
+                continue
+            seen_ids.add(model_id)
+            ensure_ct2_pack(model_id, self.cache_dir)
+            with self._lock:
+                self._ensure_loaded(model_id)
 
-    def translate(self, text: str, src_flores: str, tgt_flores: str) -> str:
+    def translate(
+        self,
+        text: str,
+        src_flores: str,
+        tgt_flores: str,
+        *,
+        cache_bypass: bool = False,
+    ) -> str:
         if not text.strip() or src_flores == tgt_flores:
             return text.strip()
         model_id = self.select_model_id(src_flores, tgt_flores)
         ensure_ct2_pack(model_id, self.cache_dir)
-        return super().translate(text, src_flores, tgt_flores)
+        return super().translate(text, src_flores, tgt_flores, cache_bypass=cache_bypass)
 
 
 class IndicConformerSherpaASR(BaseASR):
@@ -340,12 +353,13 @@ class MithiFlashStreamingTTS(BaseTTS):
             dev = "cuda" if torch.cuda.is_available() else "cpu"
         self._tts = mithi_tts.Mithi(str(mithi_dir), device=dev)
         self._sr = int(getattr(mithi_tts, "SR", DEFAULT_SAMPLE_RATE))
-        # Pre-warm CUDA JIT graphs in RAM during startup/warmup so live turn 1 avoids cold penalty.
-        try:
-            with torch.inference_mode():
-                _ = self._tts.synthesize("नमस्ते", lang="hi", voice="charvi")
-        except Exception:  # noqa: BLE001
-            pass
+        # Pre-warm CUDA JIT graphs across hi/ta/te in RAM so live unseen turn 1 avoids cold compile.
+        for warm_lang, warm_text in (("hi", "नमस्ते"), ("ta", "வணக்கம்"), ("te", "నమస్తే")):
+            try:
+                with torch.inference_mode():
+                    _ = self._tts.synthesize(warm_text, lang=warm_lang, voice="charvi")
+            except Exception:  # noqa: BLE001
+                pass
         return self._tts
 
     def synthesize_stream(
@@ -355,6 +369,7 @@ class MithiFlashStreamingTTS(BaseTTS):
         tgt_lang: str,
         speaker: str = "auto",
         cancel_event: threading.Event | None = None,
+        cache_bypass: bool = False,
     ) -> Iterator[TTSChunk]:
         code = tgt_lang.strip().lower()
         if code not in MITHI_SUPPORTED_LANGS:
@@ -372,7 +387,7 @@ class MithiFlashStreamingTTS(BaseTTS):
             if cancel_event is not None and cancel_event.is_set():
                 return
             cache_key = (code, voice, clause.strip())
-            pcm16 = self._pcm_cache.get(cache_key)
+            pcm16 = None if cache_bypass else self._pcm_cache.get(cache_key)
             if pcm16 is not None:
                 self._pcm_cache.move_to_end(cache_key)
             else:
@@ -382,7 +397,7 @@ class MithiFlashStreamingTTS(BaseTTS):
                         dtype=np.float32,
                     )
                 pcm16 = floats_to_pcm16_bytes(audio)
-                if pcm16 and len(cache_key[2]) <= 96:
+                if pcm16 and not cache_bypass and len(cache_key[2]) <= 96:
                     self._pcm_cache[cache_key] = pcm16
                     if len(self._pcm_cache) > 32:
                         self._pcm_cache.popitem(last=False)

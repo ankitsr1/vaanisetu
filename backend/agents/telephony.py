@@ -19,6 +19,7 @@ from backend.agents.compliance import (
     parse_campaign_csv,
     sanitize_csv_cell,
 )
+from backend.storage.sqlite_store import VaaniStateStore
 
 
 class TelephonyProvider(ABC):
@@ -147,11 +148,18 @@ def list_telephony_providers() -> list[dict[str, Any]]:
 
 
 class CampaignManager:
-    """In-memory batch campaign orchestrator enforcing TRAI DND & calling-hour windows."""
+    """Thread-safe batch campaign orchestrator enforcing TRAI DND & calling-hour windows."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, state_store: VaaniStateStore | None = None) -> None:
         self._lock = threading.Lock()
+        self._state_store = state_store
         self._campaigns: dict[str, dict[str, Any]] = {}
+        if self._state_store is not None:
+            for item in self._state_store.list_campaigns():
+                # Ensure hydrated rows remain safe even if inspected directly.
+                for row in item.get("executions", []):
+                    row.setdefault("phone_raw", row.get("phone_masked", "***"))
+                self._campaigns[item["campaign_id"]] = item
 
     def list_campaigns(self) -> list[dict[str, Any]]:
         with self._lock:
@@ -219,7 +227,10 @@ class CampaignManager:
         }
         with self._lock:
             self._campaigns[cid] = campaign
-            return self._summary(campaign)
+            summary = self._summary(campaign)
+        if self._state_store is not None:
+            self._state_store.save_campaign(campaign)
+        return summary
 
     def start_campaign(
         self,
@@ -274,7 +285,10 @@ class CampaignManager:
                 row["reason"] = res["mode"]
 
             campaign["status"] = "completed"
-            return self._summary(campaign)
+            summary = self._summary(campaign)
+        if self._state_store is not None:
+            self._state_store.save_campaign(campaign)
+        return summary
 
     def stop_campaign(self, campaign_id: str) -> dict[str, Any]:
         with self._lock:
@@ -285,7 +299,10 @@ class CampaignManager:
             for row in campaign["executions"]:
                 if row["status"] in {"queued", "initiated", "in-progress"}:
                     row["status"] = "stopped"
-            return self._summary(campaign)
+            summary = self._summary(campaign)
+        if self._state_store is not None:
+            self._state_store.save_campaign(campaign)
+        return summary
 
     def get_executions(self, campaign_id: str) -> dict[str, Any]:
         with self._lock:

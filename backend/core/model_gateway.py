@@ -6,6 +6,7 @@ through VaaniSetu's own self-hosted / local / L4 checkpoints (`0` external SaaS 
 
 from __future__ import annotations
 
+import inspect
 import os
 import threading
 import time
@@ -15,6 +16,42 @@ from typing import Any
 
 from backend.pipeline.interfaces import validate_model_license
 from backend.pipeline.visual_retriever import EnterpriseVisualRetriever
+
+
+def get_vram_telemetry() -> dict[str, Any]:
+    """Read live CUDA VRAM allocation bounds safely (falls back cleanly on CPU hosts)."""
+    budget_gb = float(os.environ.get("VAANISETU_VRAM_BUDGET_GB", "7.5"))
+    try:
+        import torch  # noqa: PLC0415
+
+        if torch.cuda.is_available():
+            free_b, total_b = torch.cuda.mem_get_info()
+            used_b = max(0, total_b - free_b)
+            used_gb = round(used_b / (1024**3), 3)
+            free_gb = round(free_b / (1024**3), 3)
+            total_gb = round(total_b / (1024**3), 3)
+            return {
+                "cuda_available": True,
+                "device_name": torch.cuda.get_device_name(0),
+                "used_gb": used_gb,
+                "free_gb": free_gb,
+                "total_gb": total_gb,
+                "budget_gb": budget_gb,
+                "pressure_pct": round((used_gb / max(0.1, total_gb)) * 100.0, 1),
+                "within_budget": used_gb <= budget_gb or free_gb >= 0.4,
+            }
+    except Exception:  # noqa: BLE001
+        pass
+    return {
+        "cuda_available": False,
+        "device_name": os.environ.get("VAANISETU_DEVICE", "cpu"),
+        "used_gb": 0.0,
+        "free_gb": 0.0,
+        "total_gb": 0.0,
+        "budget_gb": budget_gb,
+        "pressure_pct": 0.0,
+        "within_budget": True,
+    }
 
 
 @dataclass(frozen=True)
@@ -217,6 +254,7 @@ class ModelRegistry:
             "profile": profile,
             "license_mode": license_mode,
             "visual_index_enabled": self.visual_retriever.enabled,
+            "vram": get_vram_telemetry(),
             "model_count": len(models),
             "models": models,
         }
@@ -229,12 +267,23 @@ class InferenceGateway:
         self.runtime_getter = runtime_getter
         self.registry = registry or ModelRegistry()
 
-    def translate_text(self, text: str, *, src_flores: str, tgt_flores: str) -> tuple[str, float]:
+    def translate_text(
+        self,
+        text: str,
+        *,
+        src_flores: str,
+        tgt_flores: str,
+        cache_bypass: bool = False,
+    ) -> tuple[str, float]:
         t0 = time.perf_counter()
         rt = self.runtime_getter()
         ok = True
         try:
-            out = rt.mt.translate(text, src_flores, tgt_flores)
+            sig = inspect.signature(rt.mt.translate)
+            if "cache_bypass" in sig.parameters:
+                out = rt.mt.translate(text, src_flores, tgt_flores, cache_bypass=cache_bypass)
+            else:
+                out = rt.mt.translate(text, src_flores, tgt_flores)
             return out, round((time.perf_counter() - t0) * 1000.0, 2)
         except Exception:
             ok = False
@@ -245,14 +294,23 @@ class InferenceGateway:
             )
 
     def synthesize_pcm16(
-        self, text: str, *, tgt_lang: str, speaker: str = "auto"
+        self,
+        text: str,
+        *,
+        tgt_lang: str,
+        speaker: str = "auto",
+        cache_bypass: bool = False,
     ) -> tuple[bytes, int, float]:
         t0 = time.perf_counter()
         rt = self.runtime_getter()
         ok = True
         try:
             buf = bytearray()
-            for chunk in rt.tts.synthesize_stream(text, tgt_lang=tgt_lang, speaker=speaker):
+            sig = inspect.signature(rt.tts.synthesize_stream)
+            kwargs: dict[str, Any] = {"tgt_lang": tgt_lang, "speaker": speaker}
+            if "cache_bypass" in sig.parameters:
+                kwargs["cache_bypass"] = cache_bypass
+            for chunk in rt.tts.synthesize_stream(text, **kwargs):
                 buf.extend(chunk.pcm16_bytes)
             sr = int(getattr(rt.tts, "sample_rate", 24_000))
             return bytes(buf), sr, round((time.perf_counter() - t0) * 1000.0, 2)

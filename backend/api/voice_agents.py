@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import threading
 import time
 import uuid
 from datetime import datetime
@@ -230,8 +231,21 @@ def create_voice_agents_router(
         )
         transcript_log: list[dict[str, Any]] = []
         execution_id = f"call_{uuid.uuid4().hex[:8]}"
+        cancel_lock = threading.Lock()
+        active_cancel: threading.Event | None = None
+
+        def _trigger_call_barge_in() -> None:
+            with cancel_lock:
+                if active_cancel is not None:
+                    active_cancel.set()
 
         async def _send_agent_step(user_text: str) -> None:
+            nonlocal active_cancel
+            cancel_ev = threading.Event()
+            with cancel_lock:
+                if active_cancel is not None:
+                    active_cancel.set()
+                active_cancel = cancel_ev
             t0 = time.perf_counter()
             step = runner.step(user_text)
             safe_reply, violations = evaluate_turn_guardrails(
@@ -332,7 +346,13 @@ def create_voice_agents_router(
                     if kind == "user_text":
                         user_msg = str(cmd.get("text", "")).strip()
                         await _send_agent_step(user_msg)
+                    elif kind == "barge_in":
+                        _trigger_call_barge_in()
+                        await websocket.send_text(
+                            json.dumps({"type": "barge_in_ack", "execution_id": execution_id})
+                        )
                     elif kind == "hangup":
+                        _trigger_call_barge_in()
                         break
                     continue
                 audio_bytes = msg.get("bytes")

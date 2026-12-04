@@ -54,8 +54,8 @@ def split_clauses(text: str, *, min_clause_chars: int = 8) -> list[str]:
 def split_streaming_clauses(
     text: str,
     *,
-    first_max_chars: int = 26,
-    next_max_chars: int = 60,
+    first_max_chars: int = 16,
+    next_max_chars: int = 52,
 ) -> list[str]:
     """Chunk text aggressively on the first clause so streaming TTS TTFA fires < 500 ms.
 

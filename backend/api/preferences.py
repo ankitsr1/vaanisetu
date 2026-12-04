@@ -13,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from backend.core.hometown_resolver import HometownResolver
 from backend.pipeline.register_agent import ASRMode, RegisterToneAdapter
 from backend.security.guard import SecurityPolicy, SlidingWindowRateLimiter
+from backend.storage.sqlite_store import VaaniStateStore
 
 _CLIENT_ID_RE = re.compile(r"^[A-Za-z0-9._:-]{1,64}$")
 ALLOWED_PERSONAS = frozenset({"auto", "charvi", "satvik", "arjun", "meera", "dev"})
@@ -37,10 +38,16 @@ class SpeechPreferencesPayload(BaseModel):
 class PreferencesStore:
     """Thread-safe ephemeral + client-scoped preference store (0 audio stored)."""
 
-    def __init__(self, *, resolver: HometownResolver | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        resolver: HometownResolver | None = None,
+        state_store: VaaniStateStore | None = None,
+    ) -> None:
         self._resolver = resolver or HometownResolver()
         self._tone = RegisterToneAdapter()
         self._lock = threading.Lock()
+        self._state_store = state_store
         self._items: dict[str, dict[str, Any]] = {}
 
     @staticmethod
@@ -62,7 +69,15 @@ class PreferencesStore:
     def get(self, client_id: str) -> dict[str, Any]:
         with self._lock:
             existing = self._items.get(client_id)
-            return dict(existing) if existing is not None else self.default_prefs()
+            if existing is not None:
+                return dict(existing)
+        if self._state_store is not None:
+            persisted = self._state_store.get_preference(client_id)
+            if persisted is not None:
+                with self._lock:
+                    self._items[client_id] = persisted
+                return dict(persisted)
+        return self.default_prefs()
 
     def update(self, client_id: str, payload: SpeechPreferencesPayload) -> dict[str, Any]:
         match = self._resolver.resolve(payload.default_output_lang)
@@ -96,6 +111,8 @@ class PreferencesStore:
         }
         with self._lock:
             self._items[client_id] = clean
+        if self._state_store is not None:
+            self._state_store.put_preference(client_id, clean)
         return dict(clean)
 
 
