@@ -41,3 +41,12 @@
 - **Open-Weight Layout & Strict JSON Routing:** Pairs zero-GPU **Stage 0** (`PyMuPDF` / `python-docx` / `openpyxl` / `python-pptx` / HTML) with pluggable **`PaddleOCR-VL-1.8` (`97.44` OmniDocBench v1.6 vs. Sarvam Vision 2.1 `94.97`)** and **`Ollama glm-ocr:q8_0` (`1.8 GB` VRAM)** + deterministic **`RapidOCR` CPU fallback**.
 - **Deterministic Indian Verification BEFORE DPDP Masking:** Runs Verhoeff 12-digit ID checksum, PAN structure, GSTIN mod-36 check digit, and Subtotal + CGST/SGST/IGST arithmetic verification in RAM before scrubbing every PII identifier cleanly.
 - **Native Mobile Camera & Cross-Platform Doc Upload:** Live camera scan (`image_picker`) + PDF/Image/Office picker (`file_selector`) across Android APK, iOS IPA, and Web PWA paired with **`GENERAL_PICTURE`** visual scene extraction and 24 kHz Voice Read-Aloud.
+
+
+---
+
+## Phase 16 Update — Interactive BBox Grounding, OS Share Sheet & Zero-Dep MCP (`v1.4.0`)
+
+- **Beats Sarvam Document AI Layout Transparency:** Stage 0.2 **Page-First Relevance Indexer** (`page_index_summary`), normalized `[x0, y0, x1, y1]` `bounding_boxes` with confidence tiers (`high` / `medium` / `review`), RAM-only JPEG `page_previews`, and interactive clickable `_BBoxOverlayPainter` canvas across PDFs, scans, and samples.
+- **Beats Google Translate Viral OS Capture (`Android + Web`):** Native Android `MethodChannel` wiring `ACTION_SEND` (`audio/*`, `image/*`, `application/pdf`) + `ACTION_PROCESS_TEXT` (`text/plain`), RAM-only `POST /v1/s2s/translate-audio` (`.wav`, `.ogg`/`.opus`, `.mp3`, `.m4a`, `.webm`), Web **`Translate Voice Note`** button, and Hometown **`Hear Welcome Guide`**.
+- **Beats Bolna Developer DX:** Zero-dependency Node.js 18+ ESM MCP server & CLI (`packages/vaanisetu-mcp`, `npx vaanisetu-mcp`) exposing all 5 VaaniSetu S2S, Voice-Note, Document AI, Q&A, and Pack Catalog tools over stdio JSON-RPC 2.0.

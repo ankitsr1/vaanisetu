@@ -1,4 +1,4 @@
-"""VaaniSetu 8-Gate Autonomous Evaluation, Security & Release Readiness Harness.
+"""VaaniSetu 9-Gate Autonomous Evaluation, Security & Release Readiness Harness.
 
 Gates:
   1. Static analysis (`ruff`), zero-warning `pytest`, and repo footprint (< 20 MB tracked source).
@@ -9,6 +9,7 @@ Gates:
   6. Scorecard artifact emission (`benchmarks/harness_scorecard.json` + `HARNESS_SCORECARD.md`).
   7. Document AI E2E audit (PDF/table/KV, DPDP PII masking, XSS escape, 415 block, 24 kHz TTS).
   8. Blur restoration, Indian checksums (Verhoeff/PAN/GSTIN/tax math), Office & Scene router.
+  9. BBox & Page-First Indexer, Voice-Note S2S (/v1/s2s/translate-audio), Intents & vaanisetu-mcp.
 """
 
 from __future__ import annotations
@@ -622,6 +623,7 @@ class VaaniSetuEvalHarness:
             gate_6,
             self.gate_7_document_ai(),
             self.gate_8_blur_id_scene(),
+            self.gate_9_multimodal_viral_and_mcp(),
         ]
         final_report = HarnessReport(
             mode=self.mode,
@@ -900,10 +902,231 @@ class VaaniSetuEvalHarness:
             },
         )
 
+    def gate_9_multimodal_viral_and_mcp(self) -> GateResult:
+        """Gate 9: BBoxes, voice-note S2S (/v1/s2s/translate-audio), Android share & MCP."""
+        t0 = time.perf_counter()
+        import base64  # noqa: PLC0415
+        import shutil  # noqa: PLC0415
+        import struct  # noqa: PLC0415
+        import wave  # noqa: PLC0415
+
+        import fitz  # noqa: PLC0415
+        from fastapi.testclient import TestClient  # noqa: PLC0415
+
+        from backend.api.ws_stream import create_app  # noqa: PLC0415
+        from backend.pipeline.document_ai import DocumentAIProcessor  # noqa: PLC0415
+        from backend.pipeline.local_rtx_profile import build_mock_runtime  # noqa: PLC0415
+
+        # 1) Multi-page PDF -> Page-First Relevance Indexer + BBoxes + RAM Previews + PII Redaction
+        pdf = fitz.open()
+        p1 = pdf.new_page()
+        p1.insert_text((40, 60), "Gate 9 Page 1 short header")
+        p2 = pdf.new_page()
+        p2.insert_text(
+            (40, 60),
+            "\n".join(
+                [
+                    "Hospital Discharge Summary",
+                    "Patient Phone: +91-9810012345",
+                    "| Test | Value |",
+                    "| BP | 120/80 mmHg |",
+                ]
+            ),
+        )
+        pdf_bytes = pdf.tobytes()
+        pdf.close()
+
+        mock_rt = build_mock_runtime()
+        proc = DocumentAIProcessor()
+        doc_res = proc.process_document(
+            data=pdf_bytes,
+            filename="gate9_multipage.pdf",
+            target_lang="hi",
+            redact_pii=True,
+            translate=True,
+            mt_stage=mock_rt.mt,
+        )
+        page_index_ok = (
+            len(doc_res.page_index_summary) == 2
+            and doc_res.page_index_summary[0]["relevance_score"]
+            >= doc_res.page_index_summary[1]["relevance_score"]
+        )
+        bboxes_ok = (
+            len(doc_res.bounding_boxes) >= 2
+            and all(
+                0.0 <= b["bbox"][0] < b["bbox"][2] <= 1.0
+                and 0.0 <= b["bbox"][1] < b["bbox"][3] <= 1.0
+                and b["confidence_tier"] in {"high", "medium", "review"}
+                for b in doc_res.bounding_boxes
+            )
+            and all("9810012345" not in b["text"] for b in doc_res.bounding_boxes)
+        )
+        previews_ok = len(doc_res.page_previews) == 2 and all(
+            base64.b64decode(p["data_b64"])[:3] == b"\xff\xd8\xff"
+            for p in doc_res.page_previews
+        )
+
+        # 2) POST /v1/s2s/translate-audio (RAM-only WAV + 415 spoof rejection)
+        wav_buf = io.BytesIO()
+        with wave.open(wav_buf, "wb") as wf:
+            wf.setnchannels(1)
+            wf.setsampwidth(2)
+            wf.setframerate(16000)
+            wf.writeframes(struct.pack("<" + "h" * 8000, *([1500, -1500] * 4000)))
+        wav_bytes = wav_buf.getvalue()
+
+        app = create_app(runtime=mock_rt)
+        audio_ok = False
+        spoof_415_ok = False
+        with TestClient(app) as client:
+            audio_resp = client.post(
+                "/v1/s2s/translate-audio",
+                files={"file": ("voice_note.wav", wav_bytes, "audio/wav")},
+                data={"target_lang": "ta", "tone": "polite", "response_format": "json"},
+                headers={"Origin": "https://vaanisetu.pages.dev"},
+            )
+            if audio_resp.status_code == 200:
+                payload = audio_resp.json()
+                out_wav = base64.b64decode(payload.get("audio_b64", ""))
+                audio_ok = (
+                    audio_resp.headers.get("x-storage-bytes-on-disk") == "0"
+                    and payload.get("storage_bytes_on_disk") == 0
+                    and bool(payload.get("translated_text"))
+                    and out_wav[:4] == b"RIFF"
+                )
+            spoof_resp = client.post(
+                "/v1/s2s/translate-audio",
+                files={"file": ("fake.wav", b"%PDF-1.4 spoofed", "audio/wav")},
+                data={"target_lang": "hi"},
+            )
+            spoof_415_ok = spoof_resp.status_code == 415
+
+        # 3) vaanisetu-mcp stdio JSON-RPC initialize + tools/list
+        node_bin = shutil.which("node")
+        mcp_bin = self.repo_root / "packages" / "vaanisetu-mcp" / "bin" / "vaanisetu-mcp.mjs"
+        mcp_ok = False
+        mcp_tools_found: list[str] = []
+        if node_bin and mcp_bin.is_file():
+            rpc_input = (
+                json.dumps(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "method": "initialize",
+                        "params": {
+                            "protocolVersion": "2024-11-05",
+                            "capabilities": {},
+                            "clientInfo": {"name": "harness", "version": "1.0.0"},
+                        },
+                    }
+                )
+                + "\n"
+                + json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"})
+                + "\n"
+                + json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
+                + "\n"
+            )
+            run_kwargs: dict[str, Any] = {
+                "input": rpc_input,
+                "text": True,
+                "capture_output": True,
+                "encoding": "utf-8",
+                "timeout": 15,
+            }
+            if os.name == "nt":
+                run_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+            proc_mcp = subprocess.run([node_bin, str(mcp_bin)], **run_kwargs)  # noqa: S603
+            if proc_mcp.returncode == 0:
+                lines = [ln.strip() for ln in proc_mcp.stdout.splitlines() if ln.strip()]
+                parsed_msgs = [json.loads(ln) for ln in lines]
+                init_msg = next((m for m in parsed_msgs if m.get("id") == 1), {})
+                tools_msg = next((m for m in parsed_msgs if m.get("id") == 2), {})
+                mcp_tools_found = [
+                    t.get("name", "")
+                    for t in tools_msg.get("result", {}).get("tools", [])
+                ]
+                expected_tools = {
+                    "vaanisetu_resolve_hometown",
+                    "vaanisetu_translate_audio",
+                    "vaanisetu_process_document",
+                    "vaanisetu_ask_document",
+                    "vaanisetu_pack_catalog",
+                }
+                mcp_ok = (
+                    init_msg.get("result", {}).get("serverInfo", {}).get("name")
+                    == "vaanisetu-mcp"
+                    and expected_tools.issubset(set(mcp_tools_found))
+                )
+
+        # 4) Android Manifest OS Share Sheet & Cleartext=false + MainActivity channel
+        manifest_src = (
+            self.repo_root
+            / "app_mobile_web"
+            / "android"
+            / "app"
+            / "src"
+            / "main"
+            / "AndroidManifest.xml"
+        ).read_text(encoding="utf-8")
+        activity_src = (
+            self.repo_root
+            / "app_mobile_web"
+            / "android"
+            / "app"
+            / "src"
+            / "main"
+            / "kotlin"
+            / "com"
+            / "quantummindnetwork"
+            / "vaanisetu"
+            / "MainActivity.kt"
+        ).read_text(encoding="utf-8")
+        android_share_ok = all(
+            token in manifest_src
+            for token in (
+                'android:usesCleartextTraffic="false"',
+                "android.intent.action.SEND",
+                "android.intent.action.PROCESS_TEXT",
+                'android:mimeType="audio/*"',
+                'android:mimeType="application/pdf"',
+            )
+        ) and "com.quantummindnetwork.vaanisetu/os_intents" in activity_src
+
+        passed = (
+            page_index_ok
+            and bboxes_ok
+            and previews_ok
+            and audio_ok
+            and spoof_415_ok
+            and mcp_ok
+            and android_share_ok
+        )
+        return GateResult(
+            gate_id="gate_9",
+            name="Interactive BBoxes, Voice-Note S2S, Android OS Intents & vaanisetu-mcp",
+            passed=passed,
+            duration_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+            summary=(
+                f"index={page_index_ok}, bboxes={bboxes_ok}, previews={previews_ok}, "
+                f"audio={audio_ok}, spoof415={spoof_415_ok}, mcp={mcp_ok}, "
+                f"android={android_share_ok}"
+            ),
+            details={
+                "page_index_ok": page_index_ok,
+                "bboxes_ok": bboxes_ok,
+                "previews_ok": previews_ok,
+                "audio_ok": audio_ok,
+                "spoof_415_ok": spoof_415_ok,
+                "mcp_ok": mcp_ok,
+                "mcp_tools": mcp_tools_found,
+                "android_share_ok": android_share_ok,
+            },
+        )
+
 
 def build_cli_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Run VaaniSetu Google-grade 8-gate evaluation & security harness."
+        description="Run VaaniSetu Google-grade 9-gate evaluation & security harness."
     )
     parser.add_argument("--mode", choices=["local", "live"], default="local")
     parser.add_argument("--backend-url", default="")

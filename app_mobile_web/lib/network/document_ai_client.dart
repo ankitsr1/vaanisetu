@@ -219,6 +219,132 @@ class DocumentValidationSummary {
       };
 }
 
+class DocumentBoundingBox {
+  const DocumentBoundingBox({
+    required this.page,
+    required this.bbox,
+    required this.text,
+    required this.confidence,
+    required this.confidenceTier,
+    this.kind = 'line',
+    this.fieldKey = '',
+  });
+
+  final int page;
+  final List<double> bbox; // Normalized [x0, y0, x1, y1] in 0.0..1.0
+  final String text;
+  final double confidence;
+  final String confidenceTier; // high | medium | review
+  final String kind; // field | table | line | heading
+  final String fieldKey;
+
+  double get x0 => bbox.isNotEmpty ? bbox[0] : 0.05;
+  double get y0 => bbox.length > 1 ? bbox[1] : 0.05;
+  double get x1 => bbox.length > 2 ? bbox[2] : 0.95;
+  double get y1 => bbox.length > 3 ? bbox[3] : 0.12;
+
+  factory DocumentBoundingBox.fromJson(Map<String, dynamic> json) {
+    final raw = ((json['bbox'] as List<dynamic>?) ?? const <dynamic>[0.05, 0.05, 0.95, 0.12])
+        .map((e) => (e as num).toDouble())
+        .toList(growable: false);
+    final nx0 = (raw.isNotEmpty ? raw[0] : 0.05).clamp(0.0, 0.99);
+    final ny0 = (raw.length > 1 ? raw[1] : 0.05).clamp(0.0, 0.99);
+    final nx1 = (raw.length > 2 ? raw[2] : nx0 + 0.1).clamp(nx0 + 0.01, 1.0);
+    final ny1 = (raw.length > 3 ? raw[3] : ny0 + 0.04).clamp(ny0 + 0.01, 1.0);
+    final conf = ((json['confidence'] as num?)?.toDouble() ?? 0.9).clamp(0.0, 1.0);
+    final tier = (json['confidence_tier'] as String?) ??
+        (conf >= 0.85 ? 'high' : (conf >= 0.65 ? 'medium' : 'review'));
+    return DocumentBoundingBox(
+      page: ((json['page'] as num?)?.toInt() ?? 1).clamp(1, 100),
+      bbox: <double>[nx0, ny0, nx1, ny1],
+      text: (json['text'] as String?) ?? '',
+      confidence: conf,
+      confidenceTier: tier,
+      kind: (json['kind'] as String?) ?? 'line',
+      fieldKey: (json['field_key'] as String?) ?? '',
+    );
+  }
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'page': page,
+        'bbox': bbox,
+        'text': text,
+        'confidence': confidence,
+        'confidence_tier': confidenceTier,
+        'kind': kind,
+        'field_key': fieldKey,
+      };
+}
+
+class DocumentPagePreview {
+  const DocumentPagePreview({
+    required this.page,
+    required this.width,
+    required this.height,
+    required this.mime,
+    required this.imageBytes,
+  });
+
+  final int page;
+  final int width;
+  final int height;
+  final String mime;
+  final Uint8List imageBytes;
+
+  factory DocumentPagePreview.fromJson(Map<String, dynamic> json) {
+    final b64 = (json['data_b64'] as String?) ?? '';
+    return DocumentPagePreview(
+      page: ((json['page'] as num?)?.toInt() ?? 1).clamp(1, 100),
+      width: ((json['width'] as num?)?.toInt() ?? 400).clamp(64, 2400),
+      height: ((json['height'] as num?)?.toInt() ?? 300).clamp(64, 2400),
+      mime: (json['mime'] as String?) ?? 'image/jpeg',
+      imageBytes: b64.isNotEmpty ? base64Decode(b64) : Uint8List(0),
+    );
+  }
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'page': page,
+        'width': width,
+        'height': height,
+        'mime': mime,
+        'data_b64': base64Encode(imageBytes),
+      };
+}
+
+class PageIndexEntry {
+  const PageIndexEntry({
+    required this.page,
+    required this.detectedCategory,
+    required this.relevanceScore,
+    required this.hasTables,
+    required this.charCount,
+  });
+
+  final int page;
+  final String detectedCategory;
+  final double relevanceScore;
+  final bool hasTables;
+  final int charCount;
+
+  factory PageIndexEntry.fromJson(Map<String, dynamic> json) {
+    return PageIndexEntry(
+      page: ((json['page'] as num?)?.toInt() ?? 1).clamp(1, 100),
+      detectedCategory: (json['detected_category'] as String?) ?? 'DIGITAL_DOC',
+      relevanceScore: ((json['relevance_score'] as num?)?.toDouble() ?? 0.5).clamp(0.0, 1.0),
+      hasTables: json['has_tables'] == true,
+      charCount: (json['char_count'] as num?)?.toInt() ?? 0,
+    );
+  }
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'page': page,
+        'detected_category': detectedCategory,
+        'relevance_score': relevanceScore,
+        'has_tables': hasTables,
+        'char_count': charCount,
+      };
+}
+
 class DocumentAiResult {
   const DocumentAiResult({
     required this.filename,
@@ -253,6 +379,9 @@ class DocumentAiResult {
     this.imageQuality,
     this.validationReport,
     this.sceneDetails = const <String, dynamic>{},
+    this.pageIndexSummary = const <PageIndexEntry>[],
+    this.boundingBoxes = const <DocumentBoundingBox>[],
+    this.pagePreviews = const <DocumentPagePreview>[],
     this.audioWavBytes,
     this.sampleRateHz = 24000,
     this.isOfflineFallback = false,
@@ -290,6 +419,9 @@ class DocumentAiResult {
   final ImageQualitySummary? imageQuality;
   final DocumentValidationSummary? validationReport;
   final Map<String, dynamic> sceneDetails;
+  final List<PageIndexEntry> pageIndexSummary;
+  final List<DocumentBoundingBox> boundingBoxes;
+  final List<DocumentPagePreview> pagePreviews;
   final Uint8List? audioWavBytes;
   final int sampleRateHz;
   final bool isOfflineFallback;
@@ -344,6 +476,16 @@ class DocumentAiResult {
           : null,
       sceneDetails:
           ((json['scene_details'] as Map<String, dynamic>?) ?? const <String, dynamic>{}),
+      pageIndexSummary: ((json['page_index_summary'] as List<dynamic>?) ?? const <dynamic>[])
+          .map((e) => PageIndexEntry.fromJson(e as Map<String, dynamic>))
+          .toList(growable: false),
+      boundingBoxes: ((json['bounding_boxes'] as List<dynamic>?) ?? const <dynamic>[])
+          .map((e) => DocumentBoundingBox.fromJson(e as Map<String, dynamic>))
+          .toList(growable: false),
+      pagePreviews: ((json['page_previews'] as List<dynamic>?) ?? const <dynamic>[])
+          .map((e) => DocumentPagePreview.fromJson(e as Map<String, dynamic>))
+          .where((p) => p.imageBytes.isNotEmpty)
+          .toList(growable: false),
       audioWavBytes:
           (audioB64 != null && audioB64.isNotEmpty) ? base64Decode(audioB64) : null,
       sampleRateHz: (json['sample_rate_hz'] as num?)?.toInt() ?? 24000,
@@ -371,6 +513,10 @@ class DocumentAiResult {
         if (imageQuality != null) 'image_quality': imageQuality!.toJson(),
         if (validationReport != null) 'validation_report': validationReport!.toJson(),
         if (sceneDetails.isNotEmpty) 'scene_details': sceneDetails,
+        if (pageIndexSummary.isNotEmpty)
+          'page_index_summary': pageIndexSummary.map((p) => p.toJson()).toList(growable: false),
+        if (boundingBoxes.isNotEmpty)
+          'bounding_boxes': boundingBoxes.map((b) => b.toJson()).toList(growable: false),
         'raw_text': rawText,
         'markdown': markdown,
         'html': html,
@@ -1061,6 +1207,31 @@ class DocumentAiClient {
           }
         : const <String, dynamic>{};
 
+    final sampleBoxes = _buildSyntheticBoxesFromLines(
+      lines,
+      redactPii: redactPii,
+      sampleId: sampleId,
+    );
+    final previewBytes = buildSyntheticDocumentPreviewBmp(sampleBoxes, width: 320, height: 240);
+    final previewList = <DocumentPagePreview>[
+      DocumentPagePreview(
+        page: 1,
+        width: 320,
+        height: 240,
+        mime: 'image/bmp',
+        imageBytes: previewBytes,
+      ),
+    ];
+    final pageIndex = <PageIndexEntry>[
+      PageIndexEntry(
+        page: 1,
+        detectedCategory: category,
+        relevanceScore: 0.94,
+        hasTables: tables.isNotEmpty,
+        charCount: workingText.length,
+      ),
+    ];
+
     sw.stop();
     return DocumentAiResult(
       filename: filename,
@@ -1093,8 +1264,99 @@ class DocumentAiClient {
       imageQuality: sampleQuality,
       validationReport: localValidation,
       sceneDetails: sampleScene,
+      pageIndexSummary: pageIndex,
+      boundingBoxes: sampleBoxes,
+      pagePreviews: previewList,
       isOfflineFallback: true,
     );
+  }
+
+  static List<DocumentBoundingBox> _buildSyntheticBoxesFromLines(
+    List<String> lines, {
+    required bool redactPii,
+    String? sampleId,
+  }) {
+    final cleanLines = lines.map((l) => l.trim()).where((l) => l.isNotEmpty).take(16).toList();
+    if (cleanLines.isEmpty) return const <DocumentBoundingBox>[];
+    final boxes = <DocumentBoundingBox>[];
+    final step = 0.84 / cleanLines.length;
+    for (var i = 0; i < cleanLines.length; i++) {
+      final raw = cleanLines[i];
+      final y0 = (0.06 + i * step).clamp(0.02, 0.94);
+      final y1 = (y0 + step * 0.78).clamp(y0 + 0.02, 0.98);
+      final kv = RegExp(r'^([^:\n|]{2,48})\s*:\s+(.+?)$').firstMatch(raw);
+      final cleanText = redactPii ? redactIndianPii(raw).cleanText : raw;
+      final conf = i == 0 ? 0.98 : (sampleId == 'medicine_strip_photo' ? 0.82 : 0.93);
+      boxes.add(
+        DocumentBoundingBox(
+          page: 1,
+          bbox: <double>[0.06, y0, raw.startsWith('|') ? 0.94 : 0.88, y1],
+          text: cleanText,
+          confidence: conf,
+          confidenceTier: conf >= 0.85 ? 'high' : 'medium',
+          kind: raw.startsWith('#')
+              ? 'heading'
+              : (raw.startsWith('|') ? 'table' : (kv != null ? 'field' : 'line')),
+          fieldKey: kv?.group(1)?.trim() ?? '',
+        ),
+      );
+    }
+    return boxes;
+  }
+
+  /// Generate a clean uncompressed 24-bit RGB BMP sheet showing box stripes in RAM (0 B disk).
+  static Uint8List buildSyntheticDocumentPreviewBmp(
+    List<DocumentBoundingBox> boxes, {
+    int width = 320,
+    int height = 240,
+  }) {
+    final rowStride = (width * 3 + 3) & ~3;
+    final pixelBytes = rowStride * height;
+    final fileSize = 54 + pixelBytes;
+    final out = Uint8List(fileSize);
+    final bd = ByteData.sublistView(out);
+    out[0] = 0x42; // 'B'
+    out[1] = 0x4D; // 'M'
+    bd.setUint32(2, fileSize, Endian.little);
+    bd.setUint32(10, 54, Endian.little);
+    bd.setUint32(14, 40, Endian.little);
+    bd.setInt32(18, width, Endian.little);
+    bd.setInt32(22, height, Endian.little);
+    bd.setUint16(26, 1, Endian.little);
+    bd.setUint16(28, 24, Endian.little);
+    bd.setUint32(34, pixelBytes, Endian.little);
+
+    // Fill warm ivory paper background (R=248, G=249, B=252) -> BMP stores BGR
+    for (var y = 0; y < height; y++) {
+      final rowOff = 54 + y * rowStride;
+      for (var x = 0; x < width; x++) {
+        final px = rowOff + x * 3;
+        final isBorder = x < 4 || x >= width - 4 || y < 4 || y >= height - 4;
+        out[px] = isBorder ? 215 : 252;
+        out[px + 1] = isBorder ? 222 : 249;
+        out[px + 2] = isBorder ? 232 : 247;
+      }
+    }
+
+    // Paint subtle slate ink bars inside each box band (flipped vertically for BMP bottom-up)
+    for (final box in boxes.where((b) => b.page == 1)) {
+      final px0 = (box.x0 * width).round().clamp(8, width - 10);
+      final px1 = (box.x1 * width).round().clamp(px0 + 4, width - 8);
+      final topPx = (box.y0 * height).round().clamp(8, height - 10);
+      final botPx = ((topPx + 4).clamp(topPx + 2, (box.y1 * height).round())).clamp(topPx + 2, height - 8);
+      for (var yTop = topPx; yTop <= botPx; yTop++) {
+        final bmpY = height - 1 - yTop;
+        final rowOff = 54 + bmpY * rowStride;
+        for (var x = px0; x < px1; x++) {
+          final px = rowOff + x * 3;
+          final isHeader = box.kind == 'heading';
+          out[px] = isHeader ? 98 : 145; // B
+          out[px + 1] = isHeader ? 42 : 118; // G
+          out[px + 2] = isHeader ? 16 : 95; // R
+        }
+      }
+    }
+    return out;
   }
 
   static DocumentValidationSummary? _buildLocalValidation(String rawText) {

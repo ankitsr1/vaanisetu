@@ -62,6 +62,45 @@ class HealthProbeResult {
   final String? error;
 }
 
+class VoiceNoteTranslationResult {
+  const VoiceNoteTranslationResult({
+    required this.filename,
+    required this.srcLang,
+    required this.tgtLang,
+    required this.asrText,
+    required this.translatedText,
+    required this.audioBytes,
+    required this.sampleRate,
+    required this.durationSec,
+    required this.totalMs,
+  });
+
+  final String filename;
+  final String srcLang;
+  final String tgtLang;
+  final String asrText;
+  final String translatedText;
+  final Uint8List audioBytes;
+  final int sampleRate;
+  final double durationSec;
+  final double totalMs;
+
+  factory VoiceNoteTranslationResult.fromJson(Map<String, dynamic> json) {
+    final b64 = (json['audio_b64'] as String?) ?? '';
+    return VoiceNoteTranslationResult(
+      filename: (json['filename'] as String?) ?? 'voice_note.wav',
+      srcLang: (json['src_lang'] as String?) ?? 'auto',
+      tgtLang: (json['tgt_lang'] as String?) ?? 'hi',
+      asrText: (json['asr_text'] as String?) ?? '',
+      translatedText: (json['translated_text'] as String?) ?? '',
+      audioBytes: b64.isNotEmpty ? base64Decode(b64) : Uint8List(0),
+      sampleRate: (json['sample_rate'] as num?)?.toInt() ?? 24000,
+      durationSec: (json['duration_sec'] as num?)?.toDouble() ?? 0.0,
+      totalMs: (json['total_ms'] as num?)?.toDouble() ?? 0.0,
+    );
+  }
+}
+
 class TurnMetricsSummary {
   const TurnMetricsSummary({
     required this.asrMs,
@@ -314,6 +353,62 @@ class S2SWebSocketClient {
       return resp.statusCode == 200;
     } catch (_) {
       return false;
+    } finally {
+      if (ownsClient) {
+        httpClient.close();
+      }
+    }
+  }
+
+  static Future<VoiceNoteTranslationResult> translateAudioFile({
+    required String baseUrl,
+    required Uint8List bytes,
+    required String filename,
+    String targetLang = 'hi',
+    String hometown = '',
+    String srcLang = 'auto',
+    String tone = 'natural',
+    String domain = 'general',
+    String? apiKey,
+    http.Client? client,
+    Duration timeout = const Duration(seconds: 45),
+  }) async {
+    final baseUri = normalizeHttpBaseUri(baseUrl);
+    if (baseUri == null) {
+      throw const FormatException('Configure a valid VaaniSetu backend URL first.');
+    }
+    final uri = baseUri.replace(path: '/v1/s2s/translate-audio');
+    final httpClient = client ?? http.Client();
+    final ownsClient = client == null;
+    try {
+      final request = http.MultipartRequest('POST', uri);
+      if (apiKey != null && apiKey.trim().isNotEmpty) {
+        request.headers['X-API-Key'] = apiKey.trim();
+      }
+      request.fields['target_lang'] = targetLang;
+      request.fields['hometown'] = hometown;
+      request.fields['src_lang'] = srcLang;
+      request.fields['tone'] = tone;
+      request.fields['domain'] = domain;
+      request.fields['response_format'] = 'json';
+      request.files.add(
+        http.MultipartFile.fromBytes('file', bytes, filename: filename),
+      );
+      final streamed = await httpClient.send(request).timeout(timeout);
+      final resp = await http.Response.fromStream(streamed).timeout(timeout);
+      final bodyText = utf8.decode(resp.bodyBytes, allowMalformed: true);
+      if (resp.statusCode != 200) {
+        String detail = 'Server returned HTTP ${resp.statusCode}';
+        try {
+          final errJson = jsonDecode(bodyText);
+          if (errJson is Map<String, dynamic> && errJson['detail'] != null) {
+            detail = errJson['detail'].toString();
+          }
+        } catch (_) {}
+        throw FormatException(detail);
+      }
+      final payload = jsonDecode(bodyText) as Map<String, dynamic>;
+      return VoiceNoteTranslationResult.fromJson(payload);
     } finally {
       if (ownsClient) {
         httpClient.close();

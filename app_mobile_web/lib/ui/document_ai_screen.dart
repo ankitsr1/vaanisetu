@@ -9,6 +9,7 @@ import '../audio/web_audio_bridge.dart';
 import '../models/s2s_models.dart';
 import '../network/doc_file_bridge.dart';
 import '../network/document_ai_client.dart';
+import '../network/os_share_bridge.dart';
 import '../storage/app_settings.dart';
 
 enum _DocResultView {
@@ -30,6 +31,7 @@ class DocumentAiScreen extends StatefulWidget {
     this.docClient,
     this.fileBridge,
     this.audioBridge,
+    this.incomingDocumentTrigger,
   });
 
   final HometownMatch targetMatch;
@@ -39,6 +41,7 @@ class DocumentAiScreen extends StatefulWidget {
   final DocumentAiClient? docClient;
   final DocFileBridge? fileBridge;
   final WebAudioBridge? audioBridge;
+  final ValueNotifier<OsSharedIntent?>? incomingDocumentTrigger;
 
   @override
   State<DocumentAiScreen> createState() => _DocumentAiScreenState();
@@ -68,9 +71,13 @@ class _DocumentAiScreenState extends State<DocumentAiScreen> {
   DocumentAiResult? _result;
   DocumentQaResult? _qaResult;
   _DocResultView _viewMode = _DocResultView.translated;
+  final Map<String, int?> _selectedBoxByDoc = <String, int?>{};
+  final Map<String, int> _selectedPageByDoc = <String, int>{};
+  bool _showSourcePreview = true;
 
   @override
   void dispose() {
+    widget.incomingDocumentTrigger?.removeListener(_onIncomingSharedDocument);
     _pasteCtrl.dispose();
     _qaCtrl.dispose();
     _player.stopAndFlush();
@@ -81,6 +88,42 @@ class _DocumentAiScreenState extends State<DocumentAiScreen> {
       _docClient.dispose();
     }
     super.dispose();
+  }
+
+  OsSharedIntent? _lastHandledDocIntent;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.incomingDocumentTrigger?.addListener(_onIncomingSharedDocument);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        _onIncomingSharedDocument();
+      }
+    });
+  }
+
+  @override
+  void didUpdateWidget(covariant DocumentAiScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.incomingDocumentTrigger != widget.incomingDocumentTrigger) {
+      oldWidget.incomingDocumentTrigger?.removeListener(_onIncomingSharedDocument);
+      widget.incomingDocumentTrigger?.addListener(_onIncomingSharedDocument);
+      _onIncomingSharedDocument();
+    }
+  }
+
+  void _onIncomingSharedDocument() {
+    final intent = widget.incomingDocumentTrigger?.value;
+    if (intent == null || identical(intent, _lastHandledDocIntent)) {
+      return;
+    }
+    _lastHandledDocIntent = intent;
+    final bytes = intent.bytes;
+    if (bytes == null || bytes.isEmpty) {
+      return;
+    }
+    unawaited(_processBytes(bytes: bytes, filename: intent.filename));
   }
 
   Future<void> _pickAndProcess({required bool captureCamera}) async {
@@ -951,6 +994,12 @@ class _DocumentAiScreenState extends State<DocumentAiScreen> {
               ],
             ),
             const SizedBox(height: 14),
+            if (res.pagePreviews.isNotEmpty ||
+                res.boundingBoxes.isNotEmpty ||
+                res.pageIndexSummary.isNotEmpty) ...<Widget>[
+              _buildSourceGroundingPanel(context, res),
+              const SizedBox(height: 14),
+            ],
             if (_viewMode == _DocResultView.translated) ...<Widget>[
               _VaaniFormattedDocView(
                 key: const Key('doc_formatted_translated'),
@@ -1059,13 +1108,41 @@ class _DocumentAiScreenState extends State<DocumentAiScreen> {
                 Wrap(
                   spacing: 8,
                   runSpacing: 8,
-                  children: activeFields.entries
-                      .map(
-                        (e) => Chip(
-                          label: Text('${e.key}: ${e.value}'),
-                        ),
-                      )
-                      .toList(growable: false),
+                  children: activeFields.entries.map((e) {
+                    int? matchedIdx;
+                    final keyLow = e.key.trim().toLowerCase();
+                    final valLow = e.value.trim().toLowerCase();
+                    for (var i = 0; i < res.boundingBoxes.length; i++) {
+                      final box = res.boundingBoxes[i];
+                      final fk = box.fieldKey.trim().toLowerCase();
+                      final bt = box.text.trim().toLowerCase();
+                      if ((fk.isNotEmpty && fk == keyLow) ||
+                          (valLow.isNotEmpty && bt.contains(valLow)) ||
+                          (keyLow.isNotEmpty && bt.contains(keyLow))) {
+                        matchedIdx = i;
+                        break;
+                      }
+                    }
+                    final docKey = _groundingDocKey(res);
+                    if (matchedIdx != null) {
+                      return ActionChip(
+                        key: Key('doc_kv_chip_${e.key}'),
+                        avatar: const Icon(Icons.center_focus_strong_rounded, size: 14),
+                        label: Text('${e.key}: ${e.value}'),
+                        onPressed: () {
+                          final targetBox = res.boundingBoxes[matchedIdx!];
+                          setState(() {
+                            _showSourcePreview = true;
+                            _selectedPageByDoc[docKey] = targetBox.page;
+                            _selectedBoxByDoc[docKey] = matchedIdx;
+                          });
+                        },
+                      );
+                    }
+                    return Chip(
+                      label: Text('${e.key}: ${e.value}'),
+                    );
+                  }).toList(growable: false),
                 ),
                 const SizedBox(height: 12),
               ],
@@ -1347,6 +1424,506 @@ class _DocumentAiScreenState extends State<DocumentAiScreen> {
         ],
       ),
     );
+  }
+  Color _bboxTierColor(String tier) {
+    switch (tier) {
+      case 'high':
+        return const Color(0xFF10B981);
+      case 'medium':
+        return const Color(0xFFF59E0B);
+      default:
+        return const Color(0xFFEF4444);
+    }
+  }
+
+  String _groundingDocKey(DocumentAiResult res) =>
+      '${identityHashCode(res)}_${res.filename}_${res.markdown.length}';
+
+  Widget _buildSourceGroundingPanel(BuildContext context, DocumentAiResult res) {
+    final docKey = _groundingDocKey(res);
+    if (_selectedBoxByDoc.length > 8) {
+      _selectedBoxByDoc.clear();
+      _selectedPageByDoc.clear();
+    }
+
+    final pageSet = <int>{
+      for (final p in res.pageIndexSummary) p.page,
+      for (final p in res.pagePreviews) p.page,
+      for (final b in res.boundingBoxes) b.page,
+    };
+    final pages = pageSet.toList()..sort();
+    final defaultPage = res.pageIndexSummary.isNotEmpty
+        ? res.pageIndexSummary.first.page
+        : (res.pagePreviews.isNotEmpty ? res.pagePreviews.first.page : 1);
+    final storedPage = _selectedPageByDoc[docKey];
+    final activePage = (storedPage != null && (pages.isEmpty || pages.contains(storedPage)))
+        ? storedPage
+        : (pages.isNotEmpty ? pages.first : defaultPage);
+
+    DocumentPagePreview? activePreview;
+    for (final preview in res.pagePreviews) {
+      if (preview.page == activePage) {
+        activePreview = preview;
+        break;
+      }
+    }
+    if (activePreview == null && res.pagePreviews.isNotEmpty) {
+      activePreview = res.pagePreviews.first;
+    }
+
+    final pageBoxes = <_IndexedBBox>[];
+    for (var i = 0; i < res.boundingBoxes.length; i++) {
+      final box = res.boundingBoxes[i];
+      if (box.page == activePage) {
+        pageBoxes.add(_IndexedBBox(i, box));
+      }
+    }
+    if (pageBoxes.isEmpty && res.boundingBoxes.isNotEmpty) {
+      for (var i = 0; i < res.boundingBoxes.length; i++) {
+        pageBoxes.add(_IndexedBBox(i, res.boundingBoxes[i]));
+      }
+    }
+    if (activePreview == null && pageBoxes.isNotEmpty) {
+      final synthBmp = DocumentAiClient.buildSyntheticDocumentPreviewBmp(
+        pageBoxes.map((e) => e.box).toList(growable: false),
+        width: 400,
+        height: 300,
+      );
+      activePreview = DocumentPagePreview(
+        page: activePage,
+        width: 400,
+        height: 300,
+        mime: 'image/bmp',
+        imageBytes: synthBmp,
+      );
+    }
+
+    int? selectedIndex = _selectedBoxByDoc.containsKey(docKey)
+        ? _selectedBoxByDoc[docKey]
+        : (pageBoxes.isNotEmpty ? pageBoxes.first.index : null);
+    if (selectedIndex != null &&
+        (selectedIndex < 0 || selectedIndex >= res.boundingBoxes.length)) {
+      selectedIndex = pageBoxes.isNotEmpty ? pageBoxes.first.index : null;
+    }
+    final DocumentBoundingBox? selectedBox =
+        selectedIndex != null ? res.boundingBoxes[selectedIndex] : null;
+
+    Widget buildCanvas() {
+      final double aspect = (activePreview != null && activePreview.height > 0)
+          ? (activePreview.width / activePreview.height).clamp(0.55, 1.8)
+          : (4 / 3);
+      return Container(
+        key: const Key('doc_source_preview_canvas'),
+        decoration: BoxDecoration(
+          color: const Color(0xFF0F172A),
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: Colors.white.withValues(alpha: 0.14)),
+        ),
+        padding: const EdgeInsets.all(8),
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 340),
+            child: AspectRatio(
+              aspectRatio: aspect,
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(8),
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: <Widget>[
+                    if (activePreview != null && activePreview.imageBytes.isNotEmpty)
+                      Image.memory(
+                        activePreview.imageBytes,
+                        fit: BoxFit.fill,
+                        gaplessPlayback: true,
+                        errorBuilder: (_, __, ___) => Container(
+                          color: const Color(0xFFF8FAFC),
+                          alignment: Alignment.center,
+                          child: const Text(
+                            'Page preview raster',
+                            style: TextStyle(color: Color(0xFF334155), fontSize: 12),
+                          ),
+                        ),
+                      )
+                    else
+                      Container(
+                        color: const Color(0xFFF8FAFC),
+                        alignment: Alignment.center,
+                        child: Text(
+                          'Page $activePage Layout Canvas',
+                          style: const TextStyle(color: Color(0xFF334155), fontSize: 12),
+                        ),
+                      ),
+                    LayoutBuilder(
+                      builder: (BuildContext _, BoxConstraints canvasBox) {
+                        return GestureDetector(
+                          behavior: HitTestBehavior.translucent,
+                          onTapDown: (TapDownDetails details) {
+                            if (canvasBox.maxWidth <= 0 || canvasBox.maxHeight <= 0) {
+                              return;
+                            }
+                            final nx = (details.localPosition.dx / canvasBox.maxWidth)
+                                .clamp(0.0, 1.0);
+                            final ny = (details.localPosition.dy / canvasBox.maxHeight)
+                                .clamp(0.0, 1.0);
+                            _IndexedBBox? bestHit;
+                            double bestArea = double.infinity;
+                            for (final item in pageBoxes) {
+                              final b = item.box;
+                              if (nx >= b.x0 && nx <= b.x1 && ny >= b.y0 && ny <= b.y1) {
+                                final area = (b.x1 - b.x0) * (b.y1 - b.y0);
+                                if (area < bestArea) {
+                                  bestArea = area;
+                                  bestHit = item;
+                                }
+                              }
+                            }
+                            if (bestHit != null) {
+                              setState(() {
+                                _selectedBoxByDoc[docKey] = bestHit!.index;
+                              });
+                            }
+                          },
+                          child: CustomPaint(
+                            painter: _BBoxOverlayPainter(
+                              boxes: pageBoxes,
+                              selectedIndex: selectedIndex,
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    Widget buildInspector() {
+      final visibleBoxes = pageBoxes.take(24).toList(growable: false);
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          const Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: <Widget>[
+              _ConfidenceLegendPill(
+                label: 'High >=85%',
+                color: Color(0xFF10B981),
+              ),
+              _ConfidenceLegendPill(
+                label: 'Medium 65-84%',
+                color: Color(0xFFF59E0B),
+              ),
+              _ConfidenceLegendPill(
+                label: 'Review <65%',
+                color: Color(0xFFEF4444),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          if (selectedBox != null)
+            Container(
+              key: const Key('doc_selected_bbox_detail'),
+              width: double.infinity,
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(
+                color: _bboxTierColor(selectedBox.confidenceTier).withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(
+                  color: _bboxTierColor(selectedBox.confidenceTier).withValues(alpha: 0.55),
+                ),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Text(
+                    'Page ${selectedBox.page} · ${selectedBox.kind.toUpperCase()} · '
+                    '${(selectedBox.confidence * 100).round()}% (${selectedBox.confidenceTier})'
+                    '${selectedBox.fieldKey.isNotEmpty ? ' · ${selectedBox.fieldKey}' : ''}',
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      color: _bboxTierColor(selectedBox.confidenceTier),
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  SelectableText(
+                    selectedBox.text,
+                    style: const TextStyle(fontSize: 13, height: 1.35),
+                  ),
+                ],
+              ),
+            ),
+          if (visibleBoxes.isNotEmpty) ...<Widget>[
+            const SizedBox(height: 10),
+            const Text(
+              'Click a field or region to highlight on page:',
+              style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600),
+            ),
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              children: visibleBoxes.map((item) {
+                final b = item.box;
+                final isSelected = item.index == selectedIndex;
+                final tierColor = _bboxTierColor(b.confidenceTier);
+                final fk = b.fieldKey.trim();
+                final rawLabel = (fk.isNotEmpty &&
+                        !b.text.toLowerCase().startsWith('${fk.toLowerCase()}:'))
+                    ? '$fk: ${b.text}'
+                    : b.text;
+                final compact = rawLabel.length > 26
+                    ? '${rawLabel.substring(0, 23)}...'
+                    : rawLabel;
+                return ChoiceChip(
+                  key: Key('doc_bbox_chip_${item.index}'),
+                  selected: isSelected,
+                  avatar: CircleAvatar(
+                    radius: 5,
+                    backgroundColor: tierColor,
+                  ),
+                  label: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 185),
+                    child: Text(
+                      compact,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 11),
+                    ),
+                  ),
+                  onSelected: (_) {
+                    setState(() {
+                      _selectedPageByDoc[docKey] = b.page;
+                      _selectedBoxByDoc[docKey] = item.index;
+                    });
+                  },
+                );
+              }).toList(growable: false),
+            ),
+          ],
+        ],
+      );
+    }
+
+    return Container(
+      key: const Key('doc_source_grounding_panel'),
+      width: double.infinity,
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: Colors.white.withValues(alpha: 0.04),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.12)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            alignment: WrapAlignment.spaceBetween,
+            children: <Widget>[
+              const Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  Icon(Icons.center_focus_strong_rounded, size: 18, color: Color(0xFF38BDF8)),
+                  SizedBox(width: 6),
+                  Flexible(
+                    child: Text(
+                      'Source Preview + Highlights',
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+                    ),
+                  ),
+                ],
+              ),
+              Chip(
+                visualDensity: VisualDensity.compact,
+                label: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 215),
+                  child: Text(
+                    '${res.boundingBoxes.length} boxes · ${res.pagePreviews.length} preview${res.pagePreviews.length == 1 ? '' : 's'}',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(fontSize: 11),
+                  ),
+                ),
+              ),
+              TextButton.icon(
+                key: const Key('doc_toggle_preview_btn'),
+                onPressed: () => setState(() => _showSourcePreview = !_showSourcePreview),
+                icon: Icon(
+                  _showSourcePreview ? Icons.visibility_off_outlined : Icons.visibility_outlined,
+                  size: 16,
+                ),
+                label: Text(_showSourcePreview ? 'Hide Preview' : 'Show Preview'),
+              ),
+            ],
+          ),
+          if (res.pageIndexSummary.isNotEmpty) ...<Widget>[
+            const SizedBox(height: 8),
+            Wrap(
+              key: const Key('doc_page_triage_bar'),
+              spacing: 6,
+              runSpacing: 6,
+              children: res.pageIndexSummary.map((entry) {
+                final isSelected = entry.page == activePage;
+                final scorePct = (entry.relevanceScore * 100).round();
+                return ChoiceChip(
+                  key: Key('doc_page_chip_${entry.page}'),
+                  selected: isSelected,
+                  label: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 195),
+                    child: Text(
+                      'Page ${entry.page} · $scorePct% match'
+                      '${entry.hasTables ? ' · Table' : ''}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(fontSize: 11),
+                    ),
+                  ),
+                  onSelected: (_) {
+                    int? firstOnPage;
+                    for (var i = 0; i < res.boundingBoxes.length; i++) {
+                      if (res.boundingBoxes[i].page == entry.page) {
+                        firstOnPage = i;
+                        break;
+                      }
+                    }
+                    setState(() {
+                      _selectedPageByDoc[docKey] = entry.page;
+                      if (firstOnPage != null) {
+                        _selectedBoxByDoc[docKey] = firstOnPage;
+                      }
+                    });
+                  },
+                );
+              }).toList(growable: false),
+            ),
+          ],
+          if (_showSourcePreview) ...<Widget>[
+            const SizedBox(height: 10),
+            LayoutBuilder(
+              builder: (BuildContext _, BoxConstraints constraints) {
+                if (constraints.maxWidth >= 720) {
+                  return Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      Expanded(flex: 5, child: buildCanvas()),
+                      const SizedBox(width: 12),
+                      Expanded(flex: 6, child: buildInspector()),
+                    ],
+                  );
+                }
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    buildCanvas(),
+                    const SizedBox(height: 10),
+                    buildInspector(),
+                  ],
+                );
+              },
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+class _IndexedBBox {
+  const _IndexedBBox(this.index, this.box);
+  final int index;
+  final DocumentBoundingBox box;
+}
+
+class _ConfidenceLegendPill extends StatelessWidget {
+  const _ConfidenceLegendPill({required this.label, required this.color});
+  final String label;
+  final Color color;
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: color.withValues(alpha: 0.45)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          Container(
+            width: 7,
+            height: 7,
+            decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+          ),
+          const SizedBox(width: 5),
+          Text(label, style: const TextStyle(fontSize: 10, fontWeight: FontWeight.w600)),
+        ],
+      ),
+    );
+  }
+}
+
+class _BBoxOverlayPainter extends CustomPainter {
+  const _BBoxOverlayPainter({
+    required this.boxes,
+    required this.selectedIndex,
+  });
+
+  final List<_IndexedBBox> boxes;
+  final int? selectedIndex;
+
+  Color _tierColor(String tier) {
+    switch (tier) {
+      case 'high':
+        return const Color(0xFF10B981);
+      case 'medium':
+        return const Color(0xFFF59E0B);
+      default:
+        return const Color(0xFFEF4444);
+    }
+  }
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (size.width <= 0 || size.height <= 0) {
+      return;
+    }
+    for (final item in boxes) {
+      final b = item.box;
+      final bool isSelected = item.index == selectedIndex;
+      final Color base = _tierColor(b.confidenceTier);
+      final rect = Rect.fromLTRB(
+        b.x0 * size.width,
+        b.y0 * size.height,
+        b.x1 * size.width,
+        b.y1 * size.height,
+      );
+      final fillPaint = Paint()
+        ..style = PaintingStyle.fill
+        ..color = base.withValues(alpha: isSelected ? 0.28 : 0.10);
+      final strokePaint = Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = isSelected ? 2.4 : 1.2
+        ..color = isSelected ? base : base.withValues(alpha: 0.72);
+      canvas.drawRect(rect, fillPaint);
+      canvas.drawRect(rect, strokePaint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _BBoxOverlayPainter oldDelegate) {
+    return oldDelegate.selectedIndex != selectedIndex || oldDelegate.boxes != boxes;
   }
 }
 

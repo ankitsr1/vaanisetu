@@ -1,4 +1,4 @@
-name: VaaniSetu CI & 8-Gate Eval Harness
+name: VaaniSetu CI & 9-Gate Eval Harness
 
 on:
   push:
@@ -9,7 +9,7 @@ on:
 
 jobs:
   python-harness:
-    name: Python Lint, Zero-Warning Pytest & 8-Gate Harness
+    name: Python Lint, Zero-Warning Pytest & 9-Gate Harness
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -20,6 +20,11 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
+
+      - name: Set up Node.js 22 (for vaanisetu-mcp Gate 9)
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
 
       - name: Install CI dependencies
         run: |
@@ -32,12 +37,12 @@ jobs:
       - name: Run Full Pytest Suite
         run: python -m pytest -q -W default
 
-      - name: Execute VaaniSetu 8-Gate Local Eval Harness
+      - name: Execute VaaniSetu 9-Gate Local Eval Harness
         run: python -m harness.vaanisetu_eval_harness --mode local
 
       - name: Upload Eval Harness Scorecard
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v5
         with:
           name: vaanisetu-eval-scorecard
           path: |
@@ -45,7 +50,7 @@ jobs:
             benchmarks/HARNESS_SCORECARD.md
 
   flutter-ci:
-    name: Flutter Analyze & All 58+ Widget/Unit Tests
+    name: Flutter Analyze & All 67+ Widget/Unit Tests
     runs-on: ubuntu-latest
     defaults:
       run:

@@ -1,4 +1,4 @@
-"""Pytest coverage for the 8-gate VaaniSetu evaluation, security, and release harness."""
+"""Pytest coverage for the 9-gate VaaniSetu evaluation, security, and release harness."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ def test_eval_harness_local_gates_pass_with_scorecards(tmp_path: Path) -> None:
     )
     report = harness.run()
     assert report.overall_passed is True
-    assert len(report.gates) == 8
+    assert len(report.gates) == 9
     assert [g.gate_id for g in report.gates] == [
         "gate_1",
         "gate_2",
@@ -27,6 +27,7 @@ def test_eval_harness_local_gates_pass_with_scorecards(tmp_path: Path) -> None:
         "gate_6",
         "gate_7",
         "gate_8",
+        "gate_9",
     ]
     assert all(g.passed for g in report.gates)
     gate2 = report.gates[1]
@@ -43,6 +44,14 @@ def test_eval_harness_local_gates_pass_with_scorecards(tmp_path: Path) -> None:
     gate8 = report.gates[7]
     assert gate8.details["blur_ok"] is True
     assert gate8.details["checksums_ok"] is True
+    gate9 = report.gates[8]
+    assert gate9.details["page_index_ok"] is True
+    assert gate9.details["bboxes_ok"] is True
+    assert gate9.details["previews_ok"] is True
+    assert gate9.details["audio_ok"] is True
+    assert gate9.details["spoof_415_ok"] is True
+    assert gate9.details["mcp_ok"] is True
+    assert gate9.details["android_share_ok"] is True
     assert gate8.details["math_ok"] is True
     assert gate8.details["office_html_ok"] is True
     assert gate8.details["scene_ok"] is True

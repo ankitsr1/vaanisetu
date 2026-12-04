@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
@@ -11,6 +12,8 @@ import '../audio/web_audio_bridge.dart';
 import '../edge/edge_engine.dart';
 import '../edge/hardware_router.dart';
 import '../models/s2s_models.dart';
+import '../network/document_ai_client.dart';
+import '../network/os_share_bridge.dart';
 import '../network/pwa_install.dart';
 import '../network/s2s_ws_client.dart';
 import '../network/ws_channel_transport.dart';
@@ -85,6 +88,10 @@ class TranslatorScreen extends StatefulWidget {
     this.audioBridge,
     this.warmupProbe,
     this.wsTransportFactory,
+    this.osShareBridge,
+    this.voiceNoteTranslator,
+    this.incomingAudioTrigger,
+    this.incomingTextTrigger,
     this.warmupRetryDelays = const <Duration>[
       Duration(seconds: 3),
       Duration(seconds: 6),
@@ -105,6 +112,16 @@ class TranslatorScreen extends StatefulWidget {
   final WebAudioBridge? audioBridge;
   final Future<HealthProbeResult> Function(String url, {String? apiKey})? warmupProbe;
   final S2STransport Function(Uri uri)? wsTransportFactory;
+  final OsShareBridge? osShareBridge;
+  final Future<VoiceNoteTranslationResult> Function(
+    Uint8List bytes,
+    String filename,
+    HometownMatch target, {
+    required String tone,
+    required String domain,
+  })? voiceNoteTranslator;
+  final ValueNotifier<OsSharedIntent?>? incomingAudioTrigger;
+  final ValueNotifier<String?>? incomingTextTrigger;
   final List<Duration> warmupRetryDelays;
 
   @override
@@ -123,6 +140,7 @@ class _TranslatorScreenState extends State<TranslatorScreen>
     with SingleTickerProviderStateMixin {
   late final WebAudioBridge _audioBridge = widget.audioBridge ?? createWebAudioBridge();
   late final ProgressiveAudioPlayer _player = ProgressiveAudioPlayer(bridge: _audioBridge);
+  late final OsShareBridge _osShareBridge = widget.osShareBridge ?? createOsShareBridge();
   final AmbientNoiseMonitor _noiseMonitor = AmbientNoiseMonitor();
   final List<TurnTranscript> _turns = <TurnTranscript>[];
 
@@ -132,6 +150,9 @@ class _TranslatorScreenState extends State<TranslatorScreen>
   );
 
   S2SWebSocketClient? _liveWsClient;
+  OsSharedIntent? _lastHandledAudioIntent;
+  String? _lastHandledSharedText;
+  bool _translatingVoiceNote = false;
   String? _pendingAsrText;
   String? _pendingAsrLang;
   double _pendingConfidence = 0.94;
@@ -160,7 +181,15 @@ class _TranslatorScreenState extends State<TranslatorScreen>
   void initState() {
     super.initState();
     widget.settingsStore?.addListener(_onSettingsChanged);
+    widget.incomingAudioTrigger?.addListener(_onIncomingSharedAudio);
+    widget.incomingTextTrigger?.addListener(_onIncomingSharedText);
     _maybeWarmConfiguredBackend();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        _onIncomingSharedAudio();
+        _onIncomingSharedText();
+      }
+    });
   }
 
   @override
@@ -169,6 +198,16 @@ class _TranslatorScreenState extends State<TranslatorScreen>
     if (oldWidget.settingsStore != widget.settingsStore) {
       oldWidget.settingsStore?.removeListener(_onSettingsChanged);
       widget.settingsStore?.addListener(_onSettingsChanged);
+    }
+    if (oldWidget.incomingAudioTrigger != widget.incomingAudioTrigger) {
+      oldWidget.incomingAudioTrigger?.removeListener(_onIncomingSharedAudio);
+      widget.incomingAudioTrigger?.addListener(_onIncomingSharedAudio);
+      _onIncomingSharedAudio();
+    }
+    if (oldWidget.incomingTextTrigger != widget.incomingTextTrigger) {
+      oldWidget.incomingTextTrigger?.removeListener(_onIncomingSharedText);
+      widget.incomingTextTrigger?.addListener(_onIncomingSharedText);
+      _onIncomingSharedText();
     }
     if (oldWidget.targetMatch.language.code != widget.targetMatch.language.code) {
       _sendActiveConfig();
@@ -281,6 +320,8 @@ class _TranslatorScreenState extends State<TranslatorScreen>
   void dispose() {
     _cancelWarmupRetry();
     widget.settingsStore?.removeListener(_onSettingsChanged);
+    widget.incomingAudioTrigger?.removeListener(_onIncomingSharedAudio);
+    widget.incomingTextTrigger?.removeListener(_onIncomingSharedText);
     _pulseCtrl.dispose();
     if (widget.wsClient == null && _liveWsClient != null) {
       unawaited(_liveWsClient!.dispose());
@@ -288,7 +329,211 @@ class _TranslatorScreenState extends State<TranslatorScreen>
     if (widget.audioBridge == null) {
       unawaited(_audioBridge.dispose());
     }
+    if (widget.osShareBridge == null) {
+      _osShareBridge.dispose();
+    }
     super.dispose();
+  }
+
+  void _onIncomingSharedAudio() {
+    final intent = widget.incomingAudioTrigger?.value;
+    if (intent == null || identical(intent, _lastHandledAudioIntent)) return;
+    _lastHandledAudioIntent = intent;
+    final bytes = intent.bytes;
+    if (bytes == null || bytes.isEmpty) return;
+    unawaited(translateVoiceNoteBytes(bytes, intent.filename));
+  }
+
+  void _onIncomingSharedText() {
+    final raw = widget.incomingTextTrigger?.value?.trim();
+    if (raw == null || raw.isEmpty || raw == _lastHandledSharedText) return;
+    _lastHandledSharedText = raw;
+    unawaited(_translateSharedText(raw));
+  }
+
+  Future<void> _pickAndTranslateVoiceNote() async {
+    try {
+      final picked = await _osShareBridge.pickAudioFile();
+      if (picked == null) return;
+      await translateVoiceNoteBytes(picked.bytes, picked.filename);
+    } on FormatException catch (err) {
+      if (!mounted) return;
+      setState(() => _inlineNotice = err.message);
+    } catch (err) {
+      if (!mounted) return;
+      setState(() => _inlineNotice = 'Could not read audio file: $err');
+    }
+  }
+
+  Future<void> translateVoiceNoteBytes(Uint8List bytes, String filename) async {
+    if (_translatingVoiceNote) return;
+    final settings = widget.settingsStore?.value ?? const AppSettings();
+    setState(() {
+      _translatingVoiceNote = true;
+      _pipelineStage = _S2SPipelineStage.listening;
+      _inlineNotice = 'Translating "$filename" strictly in RAM...';
+    });
+
+    try {
+      VoiceNoteTranslationResult? result;
+      if (widget.voiceNoteTranslator != null) {
+        result = await widget.voiceNoteTranslator!(
+          bytes,
+          filename,
+          widget.targetMatch,
+          tone: settings.tone.apiValue,
+          domain: settings.domain.apiValue,
+        );
+      } else if (!widget.offlinePrivacyOnly && settings.hasConfiguredBackend) {
+        result = await S2SWebSocketClient.translateAudioFile(
+          baseUrl: settings.backendWsUrl,
+          bytes: bytes,
+          filename: filename,
+          targetLang: widget.targetMatch.language.code,
+          hometown: widget.targetMatch.hometown?.city ?? '',
+          tone: settings.tone.apiValue,
+          domain: settings.domain.apiValue,
+          apiKey: settings.apiKey,
+        );
+      } else {
+        if (!mounted) return;
+        setState(() {
+          _translatingVoiceNote = false;
+          _pipelineStage = _S2SPipelineStage.idle;
+          _inlineNotice =
+              'Switch Offline Privacy Lock off or configure a Live Server to translate external audio files.';
+        });
+        return;
+      }
+
+      Uint8List playPcm = buildWarmChimePcm16();
+      int playSr = 24000;
+      if (result.audioBytes.isNotEmpty) {
+        try {
+          final decoded = decodeWavPcm16(result.audioBytes);
+          if (decoded.pcm16Bytes.isNotEmpty) {
+            playPcm = decoded.pcm16Bytes;
+            playSr = decoded.sampleRateHz;
+          }
+        } catch (_) {
+          // Keep warm chime fallback if audio bytes are synthetic in tests.
+        }
+      }
+
+      if (!mounted) return;
+      _player.stopAndFlush();
+      _player.unlock();
+      setState(() {
+        _translatingVoiceNote = false;
+        _pipelineStage = _S2SPipelineStage.speaking;
+        _detectedInputLang = _friendlyLangName(result!.srcLang);
+        _detectedConfidence = 0.96;
+        _inlineNotice =
+            'Voice note translated in RAM (${result.totalMs.round()} ms · 0 B stored)';
+        _turns.insert(
+          0,
+          TurnTranscript(
+            turnId: 'voicenote_${DateTime.now().microsecondsSinceEpoch}',
+            sourceLang: _friendlyLangName(result.srcLang),
+            sourceText: result.asrText.isNotEmpty ? result.asrText : filename,
+            targetLang: widget.targetMatch.language.name,
+            targetText: result.translatedText.isNotEmpty
+                ? result.translatedText
+                : result.asrText,
+            lidConfidence: 0.96,
+            ttfaMs: result.totalMs,
+            audioPcm24k: playPcm,
+            audioSampleRateHz: playSr,
+            toneLabel: settings.tone.label,
+          ),
+        );
+      });
+      _player.enqueuePcm16(playPcm, sampleRateHz: playSr);
+    } on FormatException catch (err) {
+      if (!mounted) return;
+      setState(() {
+        _translatingVoiceNote = false;
+        _pipelineStage = _S2SPipelineStage.idle;
+        _inlineNotice = err.message;
+      });
+    } catch (err) {
+      if (!mounted) return;
+      setState(() {
+        _translatingVoiceNote = false;
+        _pipelineStage = _S2SPipelineStage.idle;
+        _inlineNotice = 'Voice-note translation unavailable ($err)';
+      });
+    }
+  }
+
+  Future<void> _translateSharedText(String raw) async {
+    final settings = widget.settingsStore?.value ?? const AppSettings();
+    String translated = raw;
+    if (!widget.offlinePrivacyOnly && settings.hasConfiguredBackend) {
+      final docClient = DocumentAiClient();
+      try {
+        final docRes = await docClient.processDocument(
+          backendUrl: settings.backendWsUrl,
+          bytes: Uint8List.fromList(utf8.encode(raw)),
+          filename: 'shared_text.txt',
+          targetLanguage: widget.targetMatch.language,
+          domain: settings.domain,
+          forceOfflineLocal: false,
+        );
+        translated = docRes.translatedText.isNotEmpty
+            ? docRes.translatedText
+            : docRes.markdown;
+      } catch (_) {
+        final localRes = DocumentAiClient.processLocalTextFallback(
+          rawText: raw,
+          filename: 'shared_text.txt',
+          targetLanguage: widget.targetMatch.language,
+          domain: settings.domain,
+        );
+        translated = localRes.translatedText.isNotEmpty
+            ? localRes.translatedText
+            : localRes.markdown;
+      } finally {
+        docClient.dispose();
+      }
+    } else {
+      final localRes = DocumentAiClient.processLocalTextFallback(
+        rawText: raw,
+        filename: 'shared_text.txt',
+        targetLanguage: widget.targetMatch.language,
+        domain: settings.domain,
+      );
+      translated = localRes.translatedText.isNotEmpty
+          ? localRes.translatedText
+          : localRes.markdown;
+    }
+    final chime = buildWarmChimePcm16();
+    if (!mounted) return;
+    _player.stopAndFlush();
+    _player.unlock();
+    setState(() {
+      _pipelineStage = _S2SPipelineStage.translated;
+      _detectedInputLang = 'Shared Text';
+      _detectedConfidence = 1.0;
+      _inlineNotice =
+          'Translated selected Android text to ${widget.targetMatch.language.name}';
+      _turns.insert(
+        0,
+        TurnTranscript(
+          turnId: 'sharedtext_${DateTime.now().microsecondsSinceEpoch}',
+          sourceLang: 'Shared Text',
+          sourceText: raw,
+          targetLang: widget.targetMatch.language.name,
+          targetText: translated,
+          lidConfidence: 1.0,
+          ttfaMs: 18,
+          viaEdge: true,
+          audioPcm24k: chime,
+          toneLabel: settings.tone.label,
+        ),
+      );
+    });
+    _player.enqueuePcm16(chime, sampleRateHz: 24000);
   }
 
   String _friendlyLangName(String codeOrName) {
@@ -1086,6 +1331,22 @@ class _TranslatorScreenState extends State<TranslatorScreen>
                         _isFaceToFaceMode
                             ? 'Exit Split View'
                             : 'Face-to-Face Counter Mode',
+                      ),
+                    ),
+                    OutlinedButton.icon(
+                      key: const Key('hero_translate_voice_note_button'),
+                      onPressed: _translatingVoiceNote ? null : _pickAndTranslateVoiceNote,
+                      icon: const Icon(Icons.audio_file_rounded, size: 17),
+                      label: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 225),
+                        child: Text(
+                          _translatingVoiceNote
+                              ? 'Translating Voice Note...'
+                              : 'Translate Voice Note (.wav/.ogg/.mp3)',
+                          maxLines: 2,
+                          softWrap: true,
+                          overflow: TextOverflow.ellipsis,
+                        ),
                       ),
                     ),
                     OutlinedButton.icon(

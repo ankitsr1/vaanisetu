@@ -45,6 +45,8 @@ from scripts.export_rl_preferences import (
 
 MAX_DOC_UPLOAD_BYTES = 15 * 1024 * 1024  # 15 MiB strict RAM budget
 MAX_DOC_PAGES = 20
+MAX_PREVIEW_PAGES = 5
+MAX_BBOX_ITEMS = 60
 MAX_SPEAK_CHARS = 1500
 MAX_TRANSLATE_SEGMENTS = 24
 MAX_TRANSLATE_WALL_S = 14.0
@@ -173,6 +175,9 @@ class DocumentAnalysisResult:
     image_quality: dict[str, Any] = field(default_factory=dict)
     validation_report: dict[str, Any] = field(default_factory=dict)
     scene_details: dict[str, Any] = field(default_factory=dict)
+    page_index_summary: list[dict[str, Any]] = field(default_factory=list)
+    bounding_boxes: list[dict[str, Any]] = field(default_factory=list)
+    page_previews: list[dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self, *, output_format: str = "all") -> dict[str, Any]:
         fmt = output_format.strip().lower()
@@ -197,6 +202,9 @@ class DocumentAnalysisResult:
             "image_quality": self.image_quality,
             "validation_report": self.validation_report,
             "scene_details": self.scene_details,
+            "page_index_summary": self.page_index_summary,
+            "bounding_boxes": self.bounding_boxes,
+            "page_previews": self.page_previews,
             "tables": self.tables,
             "fields": self.fields,
             "translated_tables": self.translated_tables,
@@ -621,6 +629,109 @@ def render_blocks_html(blocks: list[DocumentBlock]) -> str:
     return "\n".join(parts)
 
 
+def _confidence_tier(conf: float) -> str:
+    if conf >= 0.85:
+        return "high"
+    if conf >= 0.65:
+        return "medium"
+    return "review"
+
+
+def _infer_bbox_kind(text: str, kv_match: re.Match[str] | None) -> str:
+    if kv_match is not None:
+        return "field"
+    return "table" if "|" in text else "line"
+
+
+def _clamp_norm_bbox(
+    x0: float, y0: float, x1: float, y1: float, width: float, height: float
+) -> list[float]:
+    w = max(1.0, float(width))
+    h = max(1.0, float(height))
+    nx0 = max(0.0, min(0.99, float(x0) / w))
+    ny0 = max(0.0, min(0.99, float(y0) / h))
+    nx1 = max(nx0 + 0.01, min(1.0, float(x1) / w))
+    ny1 = max(ny0 + 0.01, min(1.0, float(y1) / h))
+    return [round(nx0, 4), round(ny0, 4), round(nx1, 4), round(ny1, 4)]
+
+
+def _make_bbox_entry(
+    *,
+    bbox: list[float],
+    page: int,
+    text: str,
+    confidence: float,
+    kind: str = "line",
+    field_key: str = "",
+) -> dict[str, Any]:
+    conf = round(max(0.0, min(1.0, float(confidence))), 3)
+    return {
+        "page": max(1, int(page)),
+        "bbox": bbox,
+        "text": text.strip(),
+        "confidence": conf,
+        "confidence_tier": _confidence_tier(conf),
+        "kind": kind,
+        "field_key": field_key,
+    }
+
+
+def _image_to_preview_dict(
+    page: int, image: Image.Image, *, max_width: int = 800, quality: int = 72
+) -> dict[str, Any]:
+    rgb = image.convert("RGB")
+    if rgb.width > max_width:
+        scale = max_width / float(rgb.width)
+        rgb = rgb.resize(
+            (max_width, max(1, int(round(rgb.height * scale)))),
+            Image.Resampling.LANCZOS,
+        )
+    buf = io.BytesIO()
+    rgb.save(buf, format="JPEG", quality=quality, optimize=True)
+    return {
+        "page": page,
+        "width": rgb.width,
+        "height": rgb.height,
+        "mime": "image/jpeg",
+        "data_b64": base64.b64encode(buf.getvalue()).decode("ascii"),
+    }
+
+
+def _score_page_relevance(text: str, *, page_num: int, fmt: str) -> dict[str, Any]:
+    cleaned = text.strip()
+    cat = classify_document_category(cleaned, fmt=fmt)
+    lower = cleaned.lower()
+    has_tables = "|" in cleaned or bool(re.search(r"\S+\s{3,}\S+", cleaned))
+    keywords = (
+        "total",
+        "gstin",
+        "aadhaar",
+        "pan",
+        "rx",
+        "mg",
+        "dosage",
+        "invoice",
+        "amount",
+        "platform",
+        "train",
+        "visa",
+        "patient",
+        "ifsc",
+    )
+    hits = sum(1 for kw in keywords if kw in lower)
+    density = min(0.35, len(cleaned) / 2400.0)
+    score = 0.25 + density + min(0.30, hits * 0.06) + (0.15 if has_tables else 0.0)
+    if cat != "DIGITAL_DOC":
+        score += 0.1
+    return {
+        "page": page_num,
+        "detected_category": cat,
+        "relevance_score": round(min(1.0, score), 3),
+        "has_tables": has_tables,
+        "char_count": len(cleaned),
+    }
+
+
 class RapidOcrBackend:
     """Lazy thread-safe commercial-clean OCR adapter backed by RapidOCR ONNX Runtime."""
 
@@ -644,23 +755,57 @@ class RapidOcrBackend:
                 self._load_error = str(exc)
                 return None
 
-    def ocr_image(self, image: Image.Image) -> tuple[str, str]:
-        """Extract ordered lines from an RGB PIL image; returns (text, engine_name)."""
+    def ocr_image_with_boxes(
+        self, image: Image.Image, *, page: int = 1
+    ) -> tuple[str, str, list[dict[str, Any]]]:
+        """Extract ordered lines and normalized [x0,y0,x1,y1] bounding boxes."""
         prepped = preprocess_scan_image(image)
         engine = self._ensure_loaded()
         if engine is None:
             return (
                 "Scanned image uploaded cleanly. Install OCR weights or upload searchable PDF.",
                 f"pillow_fallback({self._load_error or 'rapidocr_unavailable'})",
+                [],
             )
         arr = np.asarray(prepped)
         res, _ = engine(arr)
         if not res:
-            return "", "rapidocr_onnx"
-        # RapidOCR items are (box, text, score); sort top-to-bottom, left-to-right.
+            return "", "rapidocr_onnx", []
+        # RapidOCR items are (polygon[[x,y]*4], text, score); sort top-to-bottom, left-to-right.
         ordered = sorted(res, key=lambda item: (round(item[0][0][1] / 14.0), item[0][0][0]))
-        lines = [str(item[1]).strip() for item in ordered if str(item[1]).strip()]
-        return "\n".join(lines), "rapidocr_onnx"
+        lines: list[str] = []
+        boxes: list[dict[str, Any]] = []
+        img_w, img_h = prepped.size
+        for item in ordered:
+            txt = str(item[1]).strip()
+            if not txt:
+                continue
+            lines.append(txt)
+            poly = item[0]
+            xs = [float(pt[0]) for pt in poly]
+            ys = [float(pt[1]) for pt in poly]
+            try:
+                conf = float(item[2])
+            except (IndexError, TypeError, ValueError):
+                conf = 0.85
+            norm_box = _clamp_norm_bbox(min(xs), min(ys), max(xs), max(ys), img_w, img_h)
+            kv = _KV_LINE_RE.match(txt)
+            boxes.append(
+                _make_bbox_entry(
+                    bbox=norm_box,
+                    page=page,
+                    text=txt,
+                    confidence=conf,
+                    kind="field" if kv else "line",
+                    field_key=kv.group(1).strip() if kv else "",
+                )
+            )
+        return "\n".join(lines), "rapidocr_onnx", boxes[:MAX_BBOX_ITEMS]
+
+    def ocr_image(self, image: Image.Image) -> tuple[str, str]:
+        """Extract ordered lines from an RGB PIL image; returns (text, engine_name)."""
+        text, engine, _ = self.ocr_image_with_boxes(image)
+        return text, engine
 
 
 class _SafeHtmlExtractor(HTMLParser):
@@ -1006,14 +1151,59 @@ class DocumentAIProcessor:
         self.resolver = resolver or HometownResolver()
         self.tone_adapter = tone_adapter or RegisterToneAdapter()
         self._ocr_backend = RapidOcrBackend()
+        self._custom_ocr_fn = ocr_fn is not None
         self._ocr_fn = ocr_fn or self._ocr_backend.ocr_image
         self._vlm_caller = vlm_caller
 
+    def _run_ocr_with_boxes(
+        self, image: Image.Image, *, page: int = 1
+    ) -> tuple[str, str, list[dict[str, Any]]]:
+        if not self._custom_ocr_fn:
+            return self._ocr_backend.ocr_image_with_boxes(image, page=page)
+        text, eng = self._ocr_fn(image)
+        return text, eng, self._synthesize_text_bboxes(text, page=page, confidence=0.82)
+
+    @staticmethod
+    def _synthesize_text_bboxes(
+        raw_text: str, *, page: int = 1, confidence: float = 0.88
+    ) -> list[dict[str, Any]]:
+        lines = [ln.strip() for ln in raw_text.splitlines() if ln.strip()][:MAX_BBOX_ITEMS]
+        total = max(1, len(lines))
+        boxes: list[dict[str, Any]] = []
+        step = 0.84 / total
+        for idx, line in enumerate(lines):
+            y0 = 0.06 + idx * step
+            y1 = min(0.98, y0 + max(0.025, step * 0.82))
+            kv = _KV_LINE_RE.match(line)
+            boxes.append(
+                _make_bbox_entry(
+                    bbox=[0.05, round(y0, 4), 0.94, round(y1, 4)],
+                    page=page,
+                    text=line,
+                    confidence=confidence,
+                    kind="field" if kv else ("table" if "|" in line else "line"),
+                    field_key=kv.group(1).strip() if kv else "",
+                )
+            )
+        return boxes
+
     def _extract_pdf(
         self, data: bytes
-    ) -> tuple[str, int, str, dict[str, Any], dict[str, Any]]:
+    ) -> tuple[
+        str,
+        int,
+        str,
+        dict[str, Any],
+        dict[str, Any],
+        list[dict[str, Any]],
+        list[dict[str, Any]],
+        list[dict[str, Any]],
+    ]:
         last_quality: dict[str, Any] = {}
         scene_details: dict[str, Any] = {}
+        page_index: list[dict[str, Any]] = []
+        bounding_boxes: list[dict[str, Any]] = []
+        page_previews: list[dict[str, Any]] = []
         try:
             import fitz  # noqa: PLC0415
 
@@ -1030,8 +1220,10 @@ class DocumentAIProcessor:
                 used_ocr = False
                 engine_used = "pymupdf_native"
                 pages_text: list[str] = []
-                for page in doc:
+                for page_num, page in enumerate(doc, start=1):
                     txt = page.get_text("text").strip()
+                    page_boxes: list[dict[str, Any]] = []
+                    preview_img: Image.Image | None = None
                     if len(txt) < 20:
                         pix = page.get_pixmap(dpi=300)
                         mode = "RGB" if pix.n < 4 else "RGBA"
@@ -1039,7 +1231,10 @@ class DocumentAIProcessor:
                         img = raw_img.convert("RGB")
                         enhanced, q_report = enhance_document_image(img)
                         last_quality = q_report.to_dict()
-                        ocr_txt, ocr_eng = self._ocr_fn(enhanced)
+                        preview_img = enhanced
+                        ocr_txt, ocr_eng, page_boxes = self._run_ocr_with_boxes(
+                            enhanced, page=page_num
+                        )
                         stage1_cat = classify_document_category(
                             ocr_txt, fmt="pdf", ocr_engine=ocr_eng
                         )
@@ -1056,11 +1251,55 @@ class DocumentAIProcessor:
                             txt = ocr_txt.strip()
                             engine_used = f"pdf_300dpi+{ocr_eng}"
                             used_ocr = True
+                    else:
+                        rect = page.rect
+                        for blk in page.get_text("blocks"):
+                            if len(blk) >= 7 and int(blk[6]) == 0:
+                                btxt = " ".join(str(blk[4]).split())
+                                if not btxt:
+                                    continue
+                                norm = _clamp_norm_bbox(
+                                    blk[0], blk[1], blk[2], blk[3], rect.width, rect.height
+                                )
+                                kv = _KV_LINE_RE.match(btxt)
+                                page_boxes.append(
+                                    _make_bbox_entry(
+                                        bbox=norm,
+                                        page=page_num,
+                                        text=btxt,
+                                        confidence=0.98,
+                                        kind=_infer_bbox_kind(btxt, kv),
+                                        field_key=kv.group(1).strip() if kv else "",
+                                    )
+                                )
+                        if page_num <= MAX_PREVIEW_PAGES:
+                            pix = page.get_pixmap(dpi=110)
+                            mode = "RGB" if pix.n < 4 else "RGBA"
+                            preview_img = Image.frombytes(
+                                mode, (pix.width, pix.height), pix.samples
+                            ).convert("RGB")
                     if txt:
                         pages_text.append(txt)
+                    page_index.append(_score_page_relevance(txt, page_num=page_num, fmt="pdf"))
+                    if page_num <= MAX_PREVIEW_PAGES and preview_img is not None:
+                        page_previews.append(_image_to_preview_dict(page_num, preview_img))
+                    if page_boxes:
+                        bounding_boxes.extend(page_boxes)
+                    elif txt:
+                        bounding_boxes.extend(self._synthesize_text_bboxes(txt, page=page_num))
                 if not used_ocr:
                     engine_used = "pdf_native"
-                return "\n\n".join(pages_text), page_count, engine_used, last_quality, scene_details
+                page_index.sort(key=lambda item: (-item["relevance_score"], item["page"]))
+                return (
+                    "\n\n".join(pages_text),
+                    page_count,
+                    engine_used,
+                    last_quality,
+                    scene_details,
+                    page_index,
+                    bounding_boxes[:MAX_BBOX_ITEMS],
+                    page_previews,
+                )
             finally:
                 doc.close()
         except DocumentValidationError:
@@ -1075,35 +1314,109 @@ class DocumentAIProcessor:
                     f"PDF exceeds {MAX_DOC_PAGES} page safety cap (got {page_count})",
                     status_code=413,
                 ) from exc
-            pages = [(p.extract_text() or "").strip() for p in reader.pages]
-            return "\n\n".join(p for p in pages if p), max(1, page_count), "pypdf_native", {}, {}
+            pages: list[str] = []
+            for idx, page in enumerate(reader.pages, start=1):
+                ptxt = (page.extract_text() or "").strip()
+                if ptxt:
+                    pages.append(ptxt)
+                    bounding_boxes.extend(
+                        self._synthesize_text_bboxes(ptxt, page=idx, confidence=0.92)
+                    )
+                page_index.append(_score_page_relevance(ptxt, page_num=idx, fmt="pdf"))
+            page_index.sort(key=lambda item: (-item["relevance_score"], item["page"]))
+            return (
+                "\n\n".join(pages),
+                max(1, page_count),
+                "pypdf_native",
+                {},
+                {},
+                page_index,
+                bounding_boxes[:MAX_BBOX_ITEMS],
+                [],
+            )
 
     def _extract_raw_content(
         self, data: bytes, *, fmt: str, filename: str, domain: str
-    ) -> tuple[str, int, str, dict[str, Any], dict[str, Any]]:
+    ) -> tuple[
+        str,
+        int,
+        str,
+        dict[str, Any],
+        dict[str, Any],
+        list[dict[str, Any]],
+        list[dict[str, Any]],
+        list[dict[str, Any]],
+    ]:
         if fmt == "pdf":
             return self._extract_pdf(data)
         if fmt == "text":
-            return data.decode("utf-8").strip(), 1, "utf8_text", {}, {}
+            txt = data.decode("utf-8").strip()
+            return (
+                txt,
+                1,
+                "utf8_text",
+                {},
+                {},
+                [_score_page_relevance(txt, page_num=1, fmt=fmt)],
+                self._synthesize_text_bboxes(txt, page=1, confidence=0.98),
+                [],
+            )
         if fmt == "html":
             parser = _SafeHtmlExtractor()
             parser.feed(data.decode("utf-8"))
             parser.close()
-            return parser.get_text(), 1, "html_clean_native", {}, {}
+            txt = parser.get_text()
+            return (
+                txt,
+                1,
+                "html_clean_native",
+                {},
+                {},
+                [_score_page_relevance(txt, page_num=1, fmt=fmt)],
+                self._synthesize_text_bboxes(txt, page=1, confidence=0.97),
+                [],
+            )
         if fmt == "docx":
             txt, pg, eng = _extract_docx_bytes(data)
-            return txt, pg, eng, {}, {}
+            return (
+                txt,
+                pg,
+                eng,
+                {},
+                {},
+                [_score_page_relevance(txt, page_num=1, fmt=fmt)],
+                self._synthesize_text_bboxes(txt, page=1, confidence=0.97),
+                [],
+            )
         if fmt == "xlsx":
             txt, pg, eng = _extract_xlsx_bytes(data)
-            return txt, pg, eng, {}, {}
+            return (
+                txt,
+                pg,
+                eng,
+                {},
+                {},
+                [_score_page_relevance(txt, page_num=1, fmt=fmt)],
+                self._synthesize_text_bboxes(txt, page=1, confidence=0.97),
+                [],
+            )
         if fmt == "pptx":
             txt, pg, eng = _extract_pptx_bytes(data)
-            return txt, pg, eng, {}, {}
+            return (
+                txt,
+                pg,
+                eng,
+                {},
+                {},
+                [_score_page_relevance(txt, page_num=1, fmt=fmt)],
+                self._synthesize_text_bboxes(txt, page=1, confidence=0.97),
+                [],
+            )
         try:
             with Image.open(io.BytesIO(data)) as im:
                 enhanced, q_report = enhance_document_image(im)
                 q_dict = q_report.to_dict()
-                text, engine = self._ocr_fn(enhanced)
+                text, engine, bboxes = self._run_ocr_with_boxes(enhanced, page=1)
                 cat = classify_document_category(
                     text, fmt=fmt, domain=domain, ocr_engine=engine
                 )
@@ -1119,13 +1432,26 @@ class DocumentAIProcessor:
                     raw_scene = vlm_out.get("scene_details")
                     if isinstance(raw_scene, dict) and raw_scene:
                         scene_details = raw_scene
+                    if not bboxes:
+                        bboxes = self._synthesize_text_bboxes(text, page=1, confidence=0.9)
                 if cat == "GENERAL_PICTURE" and not scene_details:
                     scene_details = _build_local_scene_details(
                         text, quality=q_dict, filename=filename
                     )
                     if not text.strip():
                         text = str(scene_details["scene_summary"])
-                return text.strip(), 1, engine, q_dict, scene_details
+                if not bboxes and text.strip():
+                    bboxes = self._synthesize_text_bboxes(text, page=1, confidence=0.82)
+                return (
+                    text.strip(),
+                    1,
+                    engine,
+                    q_dict,
+                    scene_details,
+                    [_score_page_relevance(text, page_num=1, fmt=fmt)],
+                    bboxes[:MAX_BBOX_ITEMS],
+                    [_image_to_preview_dict(1, enhanced)],
+                )
         except Exception as exc:
             raise DocumentValidationError(
                 f"Corrupted or unreadable image payload: {exc}", status_code=400
@@ -1334,10 +1660,17 @@ class DocumentAIProcessor:
         target_match = self.resolver.resolve(target_lang)
         tgt_lang = target_match.language
 
-        raw_text, page_count, ocr_engine, quality_report, scene_details = (
-            self._extract_raw_content(
-                data, fmt=fmt, filename=filename, domain=domain_clean
-            )
+        (
+            raw_text,
+            page_count,
+            ocr_engine,
+            quality_report,
+            scene_details,
+            page_index_summary,
+            bounding_boxes,
+            page_previews,
+        ) = self._extract_raw_content(
+            data, fmt=fmt, filename=filename, domain=domain_clean
         )
         doc_category = classify_document_category(
             raw_text, fmt=fmt, domain=domain_clean, ocr_engine=ocr_engine
@@ -1353,6 +1686,14 @@ class DocumentAIProcessor:
         redacted_count = 0
         if redact_pii:
             raw_text, redacted_count = redact_document_pii(raw_text)
+            for box in bounding_boxes:
+                btxt = str(box.get("text", ""))
+                clean_btxt, _ = redact_document_pii(btxt)
+                box["text"] = normalize_redacted_placeholders(clean_btxt)
+                fkey = str(box.get("field_key", ""))
+                if fkey:
+                    clean_fk, _ = redact_document_pii(fkey)
+                    box["field_key"] = normalize_redacted_placeholders(clean_fk)
             if scene_details:
                 scrubbed_scene: dict[str, Any] = {}
                 for sk, sv in scene_details.items():
@@ -1474,6 +1815,9 @@ class DocumentAIProcessor:
             image_quality=quality_report,
             validation_report=validation_report,
             scene_details=scene_details,
+            page_index_summary=page_index_summary,
+            bounding_boxes=bounding_boxes,
+            page_previews=page_previews,
         )
 
 

@@ -1,4 +1,4 @@
-# VaaniSetu Enterprise & OEM Integration Specification (`v1.0.0`)
+# VaaniSetu Enterprise & OEM Integration Specification (`v1.4.0`)
 
 > **Owner:** Quantum Mind Network (`https://www.quantummindnetwork.com`) · `ankit.srivastava@quantummindnetwork.com`  
 > **Deployment Topologies:** Mobile Offline SDK (Android/iOS FFI) · On-Premises Docker/L4 Appliance · Private Cloud WebSocket Relay
@@ -52,6 +52,19 @@ wss://<host>/v1/s2s/stream?hometown=Madurai&target_lang=ta&speaker=auto&tone=pol
 | `/v1/hometowns?q=<pin_or_city>` | `GET` | Offline/edge-matched PIN & city resolver | Public read-only |
 | `/v1/edge/packs` | `GET` | Serves verified SHA-256 mobile offline pack manifest (`phase3_pack_manifest.json`) | Rate-limited `120 req/min/IP` |
 | `/v1/feedback/preference` | `POST` | Text-only anonymized translation rating/correction (rejects audio payloads & auto-scrubs PII) | Optional opt-in (`telemetryOptIn`) |
+| `/v1/s2s/translate-audio` | `POST` | Multipart voice-note S2S translation (`.wav`/`.ogg`/`.mp3`/`.m4a`/`.webm`, `<= 10 MiB`, `<= 120s`), magic-byte guarded | `0 bytes` on disk · `415` on spoofed non-audio |
+| `/v1/documents/process` | `POST` | Multimodal Document AI returning Markdown, `page_index_summary`, `[x0, y0, x1, y1]` `bounding_boxes`, and RAM `page_previews` | `<= 15 MiB` · `0 bytes` on disk |
+
+---
+
+## 5. Agent & Developer MCP Integration (`packages/vaanisetu-mcp`)
+
+Run `npx vaanisetu-mcp` (`Node.js >= 18`, zero third-party npm dependencies) over stdio JSON-RPC 2.0 exposing 5 tools:
+- `vaanisetu_resolve_hometown`
+- `vaanisetu_translate_audio`
+- `vaanisetu_process_document`
+- `vaanisetu_ask_document`
+- `vaanisetu_pack_catalog`
 
 ---
 

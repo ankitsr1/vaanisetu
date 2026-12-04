@@ -1,5 +1,9 @@
+import 'dart:async';
+
 import 'package:material_ui/material_ui.dart';
 
+import '../audio/audio_pipeline.dart';
+import '../audio/web_audio_bridge.dart';
 import '../core/hometown_resolver.dart';
 import '../models/s2s_models.dart';
 
@@ -18,11 +22,13 @@ class HometownPickerScreen extends StatefulWidget {
     required this.resolver,
     this.initialSelection,
     required this.onTargetSelected,
+    this.audioBridge,
   });
 
   final HometownResolver resolver;
   final HometownMatch? initialSelection;
   final ValueChanged<HometownMatch> onTargetSelected;
+  final WebAudioBridge? audioBridge;
 
   @override
   State<HometownPickerScreen> createState() => _HometownPickerScreenState();
@@ -63,10 +69,29 @@ class _HometownPickerScreenState extends State<HometownPickerScreen> {
     }
   }
 
+  late final WebAudioBridge _audioBridge = widget.audioBridge ?? createWebAudioBridge();
+  late final ProgressiveAudioPlayer _welcomePlayer =
+      ProgressiveAudioPlayer(bridge: _audioBridge);
+  bool _welcomeGuideActive = false;
+
   @override
   void dispose() {
+    _welcomePlayer.stopAndFlush();
+    if (widget.audioBridge == null) {
+      unawaited(_audioBridge.dispose());
+    }
     _searchCtrl.dispose();
     super.dispose();
+  }
+
+  void _playWelcomeGuide() {
+    _welcomePlayer.stopAndFlush();
+    _welcomePlayer.unlock();
+    final chime = buildWarmChimePcm16();
+    _welcomePlayer.enqueuePcm16(chime, sampleRateHz: 24000);
+    setState(() {
+      _welcomeGuideActive = true;
+    });
   }
 
   void _onQueryChanged(String value) {
@@ -230,6 +255,52 @@ class _HometownPickerScreenState extends State<HometownPickerScreen> {
                               );
                             }).toList(growable: false),
                           ),
+                          const SizedBox(height: 12),
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 8,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: <Widget>[
+                              OutlinedButton.icon(
+                                key: const Key('hometown_welcome_guide_btn'),
+                                onPressed: _playWelcomeGuide,
+                                icon: const Icon(Icons.volume_up_rounded, size: 18),
+                                label: ConstrainedBox(
+                                  constraints: const BoxConstraints(maxWidth: 225),
+                                  child: Text(
+                                    'Hear Welcome Guide (${_selected.language.nativeName})',
+                                    maxLines: 2,
+                                    softWrap: true,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          if (_welcomeGuideActive) ...<Widget>[
+                            const SizedBox(height: 8),
+                            Container(
+                              key: const Key('hometown_welcome_banner'),
+                              width: double.infinity,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 12,
+                                vertical: 9,
+                              ),
+                              decoration: BoxDecoration(
+                                color: scheme.secondary.withValues(alpha: 0.10),
+                                borderRadius: BorderRadius.circular(12),
+                                border: Border.all(
+                                  color: scheme.secondary.withValues(alpha: 0.35),
+                                ),
+                              ),
+                              child: Text(
+                                'Namaste! ${_selected.displayLabel} selected — '
+                                '${_selected.language.nativeName} (${_selected.language.name}) '
+                                'voice assistant is ready for speech & documents.',
+                                style: const TextStyle(fontSize: 12.5, height: 1.35),
+                              ),
+                            ),
+                          ],
                         ],
                       ),
                     ),

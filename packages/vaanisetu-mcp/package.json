@@ -1,0 +1,33 @@
+{
+  "name": "vaanisetu-mcp",
+  "version": "1.4.0",
+  "description": "Zero-dependency MCP server & CLI exposing VaaniSetu 22-language Speech-to-Speech, Voice-Note, and DPDP Document AI tools.",
+  "type": "module",
+  "license": "Apache-2.0",
+  "main": "./src/server.mjs",
+  "bin": {
+    "vaanisetu-mcp": "./bin/vaanisetu-mcp.mjs"
+  },
+  "files": [
+    "bin",
+    "src",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "vaanisetu",
+    "bhashasetu",
+    "speech-to-speech",
+    "indic",
+    "document-ai",
+    "dpdp"
+  ],
+  "scripts": {
+    "start": "node ./bin/vaanisetu-mcp.mjs",
+    "test": "node ./bin/vaanisetu-mcp.mjs --list-tools"
+  }
+}

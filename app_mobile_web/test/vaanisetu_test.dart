@@ -20,6 +20,8 @@ import 'package:vaanisetu/models/s2s_models.dart';
 import 'package:vaanisetu/network/doc_file_bridge.dart';
 import 'package:vaanisetu/network/doc_file_bridge_native.dart';
 import 'package:vaanisetu/network/document_ai_client.dart';
+import 'package:vaanisetu/network/os_share_bridge.dart';
+import 'package:vaanisetu/network/os_share_bridge_native.dart';
 import 'package:vaanisetu/network/s2s_ws_client.dart';
 import 'package:vaanisetu/storage/app_settings.dart';
 import 'package:vaanisetu/storage/pack_manager.dart';
@@ -2742,6 +2744,261 @@ void main() {
     expect(find.textContaining('Live AI Ready'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets(
+      '65. DocumentAiScreen renders Page-First triage, interactive bbox overlay & Key-Value jump',
+      (tester) async {
+    tester.view.physicalSize = const Size(1280, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final store = AppSettingsStore(useSharedPreferences: false);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.lightTheme(),
+        home: DocumentAiScreen(
+          targetMatch: resolver.resolve('Kanpur'),
+          settingsStore: store,
+          offlinePrivacyOnly: false,
+          onOpenHometownPicker: () {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.ensureVisible(find.byKey(const Key('doc_sample_card_opd_rx')));
+    await tester.tap(find.byKey(const Key('doc_sample_card_opd_rx')));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('doc_source_grounding_panel')), findsOneWidget);
+    expect(find.byKey(const Key('doc_source_preview_canvas')), findsOneWidget);
+    expect(find.byKey(const Key('doc_page_triage_bar')), findsOneWidget);
+    expect(find.byKey(const Key('doc_selected_bbox_detail')), findsOneWidget);
+
+    if (find.byKey(const Key('doc_bbox_chip_1')).evaluate().isNotEmpty) {
+      await tester.ensureVisible(find.byKey(const Key('doc_bbox_chip_1')));
+      await tester.tap(find.byKey(const Key('doc_bbox_chip_1')));
+      await tester.pumpAndSettle();
+    }
+
+    await tester.ensureVisible(find.byKey(const Key('doc_toggle_preview_btn')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('doc_toggle_preview_btn')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('doc_source_preview_canvas')), findsNothing);
+    expect(find.text('Show Preview'), findsOneWidget);
+
+    await tester.ensureVisible(find.byKey(const Key('doc_toggle_preview_btn')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('doc_toggle_preview_btn')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('doc_source_preview_canvas')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      '66. S2SWebSocketClient.translateAudioFile multipart roundtrip & TranslatorScreen Voice Note CTA',
+      (tester) async {
+    tester.view.physicalSize = const Size(1280, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final fakeWav = Uint8List.fromList(<int>[
+      0x52, 0x49, 0x46, 0x46, 0x24, 0x00, 0x00, 0x00, 0x57, 0x41, 0x56, 0x45,
+      0x66, 0x6d, 0x74, 0x20, 0x10, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00,
+      0x80, 0x3e, 0x00, 0x00, 0x00, 0x7d, 0x00, 0x00, 0x02, 0x00, 0x10, 0x00,
+      0x64, 0x61, 0x74, 0x61, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    ]);
+    final mockHttp = MockClient((req) async {
+      expect(req.url.path, '/v1/s2s/translate-audio');
+      expect(req.headers['X-API-Key'], 'unit-secret');
+      return http.Response.bytes(
+        utf8.encode(
+          jsonEncode(<String, Object?>{
+            'filename': 'whatsapp_note.ogg',
+            'src_lang': 'en',
+            'tgt_lang': 'ta',
+            'asr_text': 'Where is the OPD counter?',
+            'translated_text': 'ओपीडी काउंटर कहाँ है?',
+            'audio_b64': base64Encode(fakeWav),
+            'sample_rate': 24000,
+            'duration_sec': 1.2,
+            'total_ms': 310.0,
+          }),
+        ),
+        200,
+        headers: const <String, String>{'content-type': 'application/json; charset=utf-8'},
+      );
+    });
+    final apiRes = await S2SWebSocketClient.translateAudioFile(
+      baseUrl: 'wss://demo.vaanisetu.example',
+      bytes: fakeWav,
+      filename: 'whatsapp_note.ogg',
+      targetLang: 'ta',
+      apiKey: 'unit-secret',
+      client: mockHttp,
+    );
+    expect(apiRes.asrText, 'Where is the OPD counter?');
+    expect(apiRes.translatedText, 'ओपीडी काउंटर कहाँ है?');
+    expect(apiRes.audioBytes.sublist(0, 4), <int>[0x52, 0x49, 0x46, 0x46]);
+
+    final store = AppSettingsStore(
+      useSharedPreferences: false,
+      initialSettings: const AppSettings(backendWsUrl: 'wss://demo.vaanisetu.example'),
+    );
+    final spyShare = _SpyOsShareBridge(
+      pickedAudio: PickedAudioFile(
+        filename: 'whatsapp_note.ogg',
+        mimeType: 'audio/ogg',
+        bytes: fakeWav,
+      ),
+    );
+    const router = HardwareRouter();
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.lightTheme(),
+        home: TranslatorScreen(
+          targetMatch: resolver.resolve('Kanpur'),
+          routingDecision: router.selectTier(const DeviceTelemetry(
+            totalRamGb: 6.0,
+            freeRamGb: 2.8,
+            freeStorageGb: 8.0,
+            targetLang: 'hi',
+          )),
+          offlinePrivacyOnly: false,
+          onOfflinePrivacyChanged: (_) {},
+          onOpenHometownPicker: () {},
+          settingsStore: store,
+          osShareBridge: spyShare,
+          warmupProbe: (url, {apiKey}) async =>
+              const HealthProbeResult(reachable: true, rttMs: 25, brand: 'VaaniSetu'),
+          voiceNoteTranslator: (bytes, filename, target, {required tone, required domain}) async =>
+              VoiceNoteTranslationResult(
+            filename: filename,
+            srcLang: 'en',
+            tgtLang: target.language.code,
+            asrText: 'Please take paracetamol after meals',
+            translatedText: 'कृपया भोजन के बाद पैरासिटामोल लें',
+            audioBytes: fakeWav,
+            sampleRate: 24000,
+            durationSec: 1.5,
+            totalMs: 280.0,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.ensureVisible(find.byKey(const Key('hero_translate_voice_note_button')));
+    await tester.tap(find.byKey(const Key('hero_translate_voice_note_button')));
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('Please take paracetamol after meals'), findsOneWidget);
+    expect(find.textContaining('कृपया भोजन के बाद पैरासिटामोल लें'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('67. HometownPickerScreen Hear Welcome Guide plays audio chime & renders greeting',
+      (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final spyBridge = _SpyWebAudioBridge();
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.lightTheme(),
+        home: Scaffold(
+          body: HometownPickerScreen(
+            resolver: resolver,
+            initialSelection: resolver.resolve('Madurai'),
+            onTargetSelected: (_) {},
+            audioBridge: spyBridge,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.dragUntilVisible(
+      find.byKey(const Key('hometown_welcome_guide_btn')),
+      find.byType(CustomScrollView),
+      const Offset(0, -250),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('hometown_welcome_guide_btn')));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('hometown_welcome_banner')), findsOneWidget);
+    expect(spyBridge.unlockCalls, greaterThanOrEqualTo(1));
+    expect(spyBridge.playCalls, greaterThanOrEqualTo(1));
+    expect(spyBridge.lastPcm, isNotNull);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('68. VaaniSetuApp dispatches Android OS ACTION_SEND & ACTION_PROCESS_TEXT intents',
+      (tester) async {
+    tester.view.physicalSize = const Size(1280, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(
+      const MethodChannel('com.quantummindnetwork.vaanisetu/os_intents'),
+      (call) async {
+        if (call.method == 'consumeInitialIntent') {
+          return <String, Object?>{
+            'kind': 'text',
+            'mimeType': 'text/plain',
+            'filename': 'selected_text.txt',
+            'text': 'Doctor consultation starts at 9 AM',
+          };
+        }
+        return null;
+      },
+    );
+    addTearDown(() {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(
+        const MethodChannel('com.quantummindnetwork.vaanisetu/os_intents'),
+        null,
+      );
+    });
+
+    final nativeBridge = NativeOsShareBridge();
+    final store = AppSettingsStore(useSharedPreferences: false);
+    await tester.pumpWidget(
+      VaaniSetuApp(
+        resolver: resolver,
+        settingsStore: store,
+        osShareBridge: nativeBridge,
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('Doctor consultation starts at 9 AM'), findsWidgets);
+    expect(tester.takeException(), isNull);
+  });
+}
+
+class _SpyOsShareBridge implements OsShareBridge {
+  _SpyOsShareBridge({this.pickedAudio});
+
+  final PickedAudioFile? pickedAudio;
+  final StreamController<OsSharedIntent> _ctrl =
+      StreamController<OsSharedIntent>.broadcast();
+
+  @override
+  Future<OsSharedIntent?> consumeInitialIntent() async => null;
+
+  @override
+  Stream<OsSharedIntent> get onSharedIntent => _ctrl.stream;
+
+  @override
+  Future<PickedAudioFile?> pickAudioFile() async => pickedAudio;
+
+  @override
+  void dispose() {
+    unawaited(_ctrl.close());
+  }
 }
 
 class _SpyDocExportBridge implements DocFileBridge {

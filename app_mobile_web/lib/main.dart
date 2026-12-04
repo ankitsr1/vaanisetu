@@ -7,6 +7,7 @@ import 'core/hometown_resolver.dart';
 import 'edge/edge_engine.dart';
 import 'edge/hardware_router.dart';
 import 'models/s2s_models.dart';
+import 'network/os_share_bridge.dart';
 import 'network/s2s_ws_client.dart';
 import 'storage/app_settings.dart';
 import 'storage/pack_manager.dart';
@@ -58,6 +59,7 @@ class VaaniSetuApp extends StatefulWidget {
     this.initialPacks = const <EdgePack>[],
     this.settingsStore,
     this.wsClient,
+    this.osShareBridge,
   });
 
   final HometownResolver resolver;
@@ -66,6 +68,7 @@ class VaaniSetuApp extends StatefulWidget {
   final List<EdgePack> initialPacks;
   final AppSettingsStore? settingsStore;
   final S2SWebSocketClient? wsClient;
+  final OsShareBridge? osShareBridge;
 
   @override
   State<VaaniSetuApp> createState() => _VaaniSetuAppState();
@@ -77,6 +80,15 @@ class _VaaniSetuAppState extends State<VaaniSetuApp> {
       widget.packManager ?? PackManagerService(storageIo: createPlatformPackStorageIo());
   late final AppSettingsStore _settingsStore =
       widget.settingsStore ?? AppSettingsStore(useSharedPreferences: false);
+  late final OsShareBridge _osShareBridge =
+      widget.osShareBridge ?? createOsShareBridge();
+  final ValueNotifier<OsSharedIntent?> _incomingAudioTrigger =
+      ValueNotifier<OsSharedIntent?>(null);
+  final ValueNotifier<String?> _incomingTextTrigger =
+      ValueNotifier<String?>(null);
+  final ValueNotifier<OsSharedIntent?> _incomingDocTrigger =
+      ValueNotifier<OsSharedIntent?>(null);
+  StreamSubscription<OsSharedIntent>? _osShareSub;
 
   late HometownMatch _selectedTarget;
   late List<EdgePack> _packs;
@@ -88,6 +100,8 @@ class _VaaniSetuAppState extends State<VaaniSetuApp> {
     _packs = widget.initialPacks;
     _selectedTarget = widget.resolver.resolve(_settingsStore.value.selectedTargetQuery);
     _settingsStore.addListener(_onSettingsUpdated);
+    _osShareSub = _osShareBridge.onSharedIntent.listen(_handleIncomingOsIntent);
+    unawaited(_consumeInitialOsIntent());
     if (_settingsStore.autoResolveRuntimeConfig) {
       unawaited(_settingsStore.resolveRemoteRuntimeConfig());
     }
@@ -105,7 +119,34 @@ class _VaaniSetuAppState extends State<VaaniSetuApp> {
   @override
   void dispose() {
     _settingsStore.removeListener(_onSettingsUpdated);
+    unawaited(_osShareSub?.cancel());
+    _incomingAudioTrigger.dispose();
+    _incomingTextTrigger.dispose();
+    _incomingDocTrigger.dispose();
+    if (widget.osShareBridge == null) {
+      _osShareBridge.dispose();
+    }
     super.dispose();
+  }
+
+  Future<void> _consumeInitialOsIntent() async {
+    final intent = await _osShareBridge.consumeInitialIntent();
+    if (!mounted || intent == null) return;
+    _handleIncomingOsIntent(intent);
+  }
+
+  void _handleIncomingOsIntent(OsSharedIntent intent) {
+    if (!mounted) return;
+    if (intent.kind == 'audio' && intent.bytes != null && intent.bytes!.isNotEmpty) {
+      _incomingAudioTrigger.value = intent;
+      setState(() => _tabIndex = 1);
+    } else if (intent.kind == 'document' && intent.bytes != null && intent.bytes!.isNotEmpty) {
+      _incomingDocTrigger.value = intent;
+      setState(() => _tabIndex = 2);
+    } else if (intent.kind == 'text' && (intent.text?.trim().isNotEmpty ?? false)) {
+      _incomingTextTrigger.value = intent.text!.trim();
+      setState(() => _tabIndex = 1);
+    }
   }
 
   void _onSettingsUpdated() {
@@ -181,12 +222,16 @@ class _VaaniSetuAppState extends State<VaaniSetuApp> {
         settingsStore: _settingsStore,
         edgeEngine: widget.edgeEngine ?? Tier2SherpaMithiEngine(),
         wsClient: widget.wsClient,
+        osShareBridge: _osShareBridge,
+        incomingAudioTrigger: _incomingAudioTrigger,
+        incomingTextTrigger: _incomingTextTrigger,
       ),
       DocumentAiScreen(
         targetMatch: _selectedTarget,
         settingsStore: _settingsStore,
         offlinePrivacyOnly: settings.offlinePrivacyOnly,
         onOpenHometownPicker: () => setState(() => _tabIndex = 0),
+        incomingDocumentTrigger: _incomingDocTrigger,
       ),
       PackManagerScreen(
         packs: _packs,

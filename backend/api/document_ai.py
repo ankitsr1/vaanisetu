@@ -122,6 +122,8 @@ def create_document_ai_router(
             "bytes_stored_on_disk": 0,
             "dpdp_pii_redaction": True,
             "features": [
+                "page_first_indexing",
+                "bounding_box_grounding",
                 "blur_glare_dewarp_enhancer",
                 "stage0_digital_office_routing",
                 "auto_category_classifier",

@@ -1,0 +1,528 @@
+import fs from "node:fs/promises";
+import path from "node:path";
+
+export const PACKAGE_NAME = "vaanisetu-mcp";
+export const PACKAGE_VERSION = "1.4.0";
+export const PROTOCOL_VERSION = "2024-11-05";
+
+const MAX_AUDIO_BYTES = 10 * 1024 * 1024;
+const MAX_DOC_BYTES = 15 * 1024 * 1024;
+const REQUEST_TIMEOUT_MS = 45000;
+
+export const VAANISETU_TOOLS = [
+  {
+    name: "vaanisetu_resolve_hometown",
+    description:
+      "Resolve any Indian city, town, district, or language name (e.g., Varanasi, Coimbatore, Guwahati) into canonical language code, FLORES-200 script tag, and recommended neural voice speaker.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        query: {
+          type: "string",
+          description: "City, town, district, or language query (e.g. 'Madurai', 'hi', 'Assamese').",
+        },
+        limit: {
+          type: "integer",
+          minimum: 1,
+          maximum: 20,
+          default: 5,
+          description: "Maximum candidate matches to return.",
+        },
+      },
+      required: ["query"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "vaanisetu_translate_audio",
+    description:
+      "Translate a voice note or spoken audio clip (.wav, .ogg/.opus, .mp3, .m4a, .webm, .flac) into a target Indian language strictly in RAM (0 bytes persisted on server disk). Returns ASR transcript, translated text, latency breakdown, and base64 24 kHz WAV output.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        audio_b64: {
+          type: "string",
+          description: "Base64-encoded audio file bytes (max 10 MiB, <= 120s).",
+        },
+        audio_path: {
+          type: "string",
+          description: "Optional local audio file path when audio_b64 is not supplied.",
+        },
+        filename: {
+          type: "string",
+          default: "voice_note.wav",
+          description: "Original filename hint with extension.",
+        },
+        target_lang: {
+          type: "string",
+          default: "hi",
+          description: "Target 2-3 letter language code (e.g. 'hi', 'ta', 'bn', 'te', 'mr').",
+        },
+        hometown: {
+          type: "string",
+          default: "",
+          description: "Optional hometown override resolved server-side (e.g. 'Madurai').",
+        },
+        src_lang: {
+          type: "string",
+          default: "auto",
+          description: "Source language code or 'auto' for automatic Whisper/Conformer LID.",
+        },
+        tone: {
+          type: "string",
+          default: "natural",
+          description: "Output register: 'natural'/'neutral', 'polite', or 'casual'.",
+        },
+        domain: {
+          type: "string",
+          default: "general",
+          description: "Conversation domain hint ('general', 'healthcare', 'legal', 'commerce').",
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "vaanisetu_process_document",
+    description:
+      "Extract layout-aware Markdown, Page-First relevance index, tables, DPDP PII-masked spans, normalized [x0, y0, x1, y1] bounding boxes, and Indic translations from a PDF, DOCX, CSV, image, or text file strictly in RAM.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        file_b64: {
+          type: "string",
+          description: "Base64-encoded document bytes (max 15 MiB).",
+        },
+        file_path: {
+          type: "string",
+          description: "Optional local document path when file_b64 is not supplied.",
+        },
+        filename: {
+          type: "string",
+          default: "document.txt",
+          description: "Document filename with extension (.pdf, .png, .jpg, .docx, .csv, .txt).",
+        },
+        target_lang: {
+          type: "string",
+          default: "hi",
+          description: "Target Indian language code (e.g. 'hi', 'ta', 'bn').",
+        },
+        hometown: {
+          type: "string",
+          default: "",
+          description: "Optional hometown name used to pick target script.",
+        },
+        pii_mask: {
+          type: "boolean",
+          default: true,
+          description: "Enable Indian DPDP PII masking (Aadhaar, PAN, UPI, Email, Phone).",
+        },
+        translate: {
+          type: "boolean",
+          default: true,
+          description: "Translate extracted document content into target_lang.",
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "vaanisetu_ask_document",
+    description:
+      "Ask a natural-language question grounded strictly on an extracted document's text or Markdown, receiving a concise grounded answer in the chosen Indian language.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        document_text: {
+          type: "string",
+          description: "Extracted or translated document content.",
+        },
+        question: {
+          type: "string",
+          description: "Question to answer from the document.",
+        },
+        target_lang: {
+          type: "string",
+          default: "hi",
+          description: "Language code for the answer.",
+        },
+      },
+      required: ["document_text", "question"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "vaanisetu_pack_catalog",
+    description:
+      "List VaaniSetu offline INT8/ONNX model packs with download sizes, SHA-256 checksum contracts, and offline edge coverage.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        language_filter: {
+          type: "string",
+          default: "",
+          description: "Optional 2-3 letter language code to filter offline packs.",
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+];
+
+export function resolveApiUrl(env = process.env) {
+  const raw = (env.VAANISETU_API_URL || "http://127.0.0.1:8000").trim();
+  return raw.replace(/\/+$/, "");
+}
+
+function buildHeaders(env = process.env, extra = {}) {
+  const headers = { ...extra };
+  const key = (env.VAANISETU_API_KEY || "").trim();
+  if (key) {
+    headers["X-API-Key"] = key;
+  }
+  return headers;
+}
+
+async function fetchJson(url, options = {}, env = process.env) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  try {
+    const resp = await fetch(url, {
+      ...options,
+      headers: buildHeaders(env, options.headers || {}),
+      signal: controller.signal,
+    });
+    const text = await resp.text();
+    let parsed;
+    try {
+      parsed = text ? JSON.parse(text) : {};
+    } catch {
+      parsed = { raw: text };
+    }
+    if (!resp.ok) {
+      const detail =
+        parsed && typeof parsed === "object" && "detail" in parsed
+          ? parsed.detail
+          : text;
+      throw new Error(`HTTP ${resp.status} from ${url}: ${String(detail).slice(0, 300)}`);
+    }
+    return parsed;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function loadBinaryInput({ b64Value, filePathValue, fallbackName, maxBytes }) {
+  if (typeof b64Value === "string" && b64Value.trim().length > 0) {
+    const clean = b64Value.replace(/^data:[^;]+;base64,/, "").trim();
+    const buf = Buffer.from(clean, "base64");
+    if (buf.length === 0) {
+      throw new Error("Decoded base64 payload is empty.");
+    }
+    if (buf.length > maxBytes) {
+      throw new Error(`Payload exceeds ${Math.round(maxBytes / (1024 * 1024))} MiB cap.`);
+    }
+    return { buffer: buf, safeName: path.basename(fallbackName || "upload.bin") };
+  }
+
+  if (typeof filePathValue === "string" && filePathValue.trim().length > 0) {
+    const resolved = path.resolve(filePathValue.trim());
+    const stat = await fs.stat(resolved);
+    if (!stat.isFile()) {
+      throw new Error(`Path is not a regular file: ${resolved}`);
+    }
+    if (stat.size <= 0 || stat.size > maxBytes) {
+      throw new Error(
+        `File size (${stat.size} bytes) must be within 1..${maxBytes} bytes.`
+      );
+    }
+    const buf = await fs.readFile(resolved);
+    return {
+      buffer: buf,
+      safeName: path.basename(fallbackName || resolved),
+    };
+  }
+
+  throw new Error("Provide either base64 bytes or a readable local file path.");
+}
+
+export async function callTool(name, args = {}, env = process.env) {
+  const apiUrl = resolveApiUrl(env);
+  const safeArgs = args && typeof args === "object" ? args : {};
+
+  switch (name) {
+    case "vaanisetu_resolve_hometown": {
+      const query = String(safeArgs.query || "").trim();
+      if (!query) {
+        throw new Error("'query' is required for vaanisetu_resolve_hometown.");
+      }
+      const limit = Math.min(20, Math.max(1, Number(safeArgs.limit || 5)));
+      const url = `${apiUrl}/v1/hometowns?q=${encodeURIComponent(query)}&limit=${limit}`;
+      return await fetchJson(url, { method: "GET" }, env);
+    }
+
+    case "vaanisetu_translate_audio": {
+      const { buffer, safeName } = await loadBinaryInput({
+        b64Value: safeArgs.audio_b64,
+        filePathValue: safeArgs.audio_path,
+        fallbackName: safeArgs.filename || "voice_note.wav",
+        maxBytes: MAX_AUDIO_BYTES,
+      });
+      const form = new FormData();
+      form.append("file", new Blob([buffer]), safeName);
+      form.append("target_lang", String(safeArgs.target_lang || "hi"));
+      form.append("hometown", String(safeArgs.hometown || ""));
+      form.append("src_lang", String(safeArgs.src_lang || "auto"));
+      form.append("tone", String(safeArgs.tone || "natural"));
+      form.append("domain", String(safeArgs.domain || "general"));
+      form.append("response_format", "json");
+      return await fetchJson(
+        `${apiUrl}/v1/s2s/translate-audio`,
+        { method: "POST", body: form },
+        env
+      );
+    }
+
+    case "vaanisetu_process_document": {
+      const { buffer, safeName } = await loadBinaryInput({
+        b64Value: safeArgs.file_b64,
+        filePathValue: safeArgs.file_path,
+        fallbackName: safeArgs.filename || "document.txt",
+        maxBytes: MAX_DOC_BYTES,
+      });
+      let targetLang = String(safeArgs.target_lang || "hi").trim() || "hi";
+      const hometown = String(safeArgs.hometown || "").trim();
+      if (hometown) {
+        try {
+          const resolved = await fetchJson(
+            `${apiUrl}/v1/hometowns?q=${encodeURIComponent(hometown)}&limit=1`,
+            { method: "GET" },
+            env
+          );
+          const matchCode = resolved?.matches?.[0]?.language?.code;
+          if (matchCode) targetLang = String(matchCode);
+        } catch {
+          // Keep caller target_lang if hometown lookup fails cleanly.
+        }
+      }
+      const form = new FormData();
+      form.append("file", new Blob([buffer]), safeName);
+      form.append("target_lang", targetLang);
+      form.append("output_format", "all");
+      form.append("redact_pii", safeArgs.pii_mask === false ? "false" : "true");
+      form.append("translate", safeArgs.translate === false ? "false" : "true");
+      return await fetchJson(
+        `${apiUrl}/v1/documents/process`,
+        { method: "POST", body: form },
+        env
+      );
+    }
+
+    case "vaanisetu_ask_document": {
+      const documentText = String(safeArgs.document_text || "").trim();
+      const question = String(safeArgs.question || "").trim();
+      if (!documentText || !question) {
+        throw new Error("'document_text' and 'question' are required.");
+      }
+      return await fetchJson(
+        `${apiUrl}/v1/documents/qa`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            extracted_markdown: documentText,
+            question,
+            target_lang: String(safeArgs.target_lang || "hi"),
+            speak_answer: false,
+          }),
+        },
+        env
+      );
+    }
+
+    case "vaanisetu_pack_catalog": {
+      const filter = String(safeArgs.language_filter || "").trim().toLowerCase();
+      const url = filter
+        ? `${apiUrl}/v1/edge/packs?lang=${encodeURIComponent(filter)}`
+        : `${apiUrl}/v1/edge/packs`;
+      return await fetchJson(url, { method: "GET" }, env);
+    }
+
+    default:
+      throw new Error(`Unknown VaaniSetu MCP tool: ${name}`);
+  }
+}
+
+export async function handleJsonRpcMessage(msg, env = process.env) {
+  if (!msg || typeof msg !== "object") {
+    return {
+      jsonrpc: "2.0",
+      id: null,
+      error: { code: -32600, message: "Invalid JSON-RPC request object" },
+    };
+  }
+
+  const { id, method, params } = msg;
+  const isNotification = id === undefined || id === null;
+
+  if (method === "notifications/initialized" || method === "notifications/cancelled") {
+    return null;
+  }
+
+  if (method === "initialize") {
+    return {
+      jsonrpc: "2.0",
+      id,
+      result: {
+        protocolVersion: PROTOCOL_VERSION,
+        capabilities: { tools: { listChanged: false } },
+        serverInfo: {
+          name: PACKAGE_NAME,
+          version: PACKAGE_VERSION,
+        },
+      },
+    };
+  }
+
+  if (method === "ping") {
+    return { jsonrpc: "2.0", id, result: {} };
+  }
+
+  if (method === "tools/list") {
+    return {
+      jsonrpc: "2.0",
+      id,
+      result: { tools: VAANISETU_TOOLS },
+    };
+  }
+
+  if (method === "tools/call") {
+    const toolName = params?.name;
+    const toolArgs = params?.arguments || {};
+    try {
+      const payload = await callTool(toolName, toolArgs, env);
+      return {
+        jsonrpc: "2.0",
+        id,
+        result: {
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify(payload, null, 2),
+            },
+          ],
+          isError: false,
+        },
+      };
+    } catch (err) {
+      return {
+        jsonrpc: "2.0",
+        id,
+        result: {
+          content: [
+            {
+              type: "text",
+              text: err instanceof Error ? err.message : String(err),
+            },
+          ],
+          isError: true,
+        },
+      };
+    }
+  }
+
+  if (isNotification) {
+    return null;
+  }
+
+  return {
+    jsonrpc: "2.0",
+    id,
+    error: { code: -32601, message: `Method not found: ${String(method)}` },
+  };
+}
+
+export async function runStdioServer(env = process.env) {
+  let buffer = Buffer.alloc(0);
+
+  const emit = (obj, useContentLength) => {
+    if (!obj) return;
+    const json = JSON.stringify(obj);
+    if (useContentLength) {
+      const byteLen = Buffer.byteLength(json, "utf8");
+      process.stdout.write(`Content-Length: ${byteLen}\r\n\r\n${json}`);
+    } else {
+      process.stdout.write(`${json}\n`);
+    }
+  };
+
+  const processBuffer = async () => {
+    while (buffer.length > 0) {
+      const strPreview = buffer.slice(0, 32).toString("utf8");
+      if (/^Content-Length:/i.test(strPreview)) {
+        const headerEnd = buffer.indexOf("\r\n\r\n");
+        if (headerEnd === -1) return;
+        const headerStr = buffer.slice(0, headerEnd).toString("utf8");
+        const match = /Content-Length:\s*(\d+)/i.exec(headerStr);
+        if (!match) {
+          buffer = buffer.slice(headerEnd + 4);
+          continue;
+        }
+        const length = Number(match[1]);
+        const bodyStart = headerEnd + 4;
+        if (buffer.length < bodyStart + length) return;
+        const bodyBytes = buffer.slice(bodyStart, bodyStart + length);
+        buffer = buffer.slice(bodyStart + length);
+        try {
+          const msg = JSON.parse(bodyBytes.toString("utf8"));
+          const res = await handleJsonRpcMessage(msg, env);
+          emit(res, true);
+        } catch (err) {
+          emit(
+            {
+              jsonrpc: "2.0",
+              id: null,
+              error: { code: -32700, message: `Parse error: ${err}` },
+            },
+            true
+          );
+        }
+      } else {
+        const newlineIdx = buffer.indexOf("\n");
+        if (newlineIdx === -1) return;
+        const line = buffer.slice(0, newlineIdx).toString("utf8").trim();
+        buffer = buffer.slice(newlineIdx + 1);
+        if (!line) continue;
+        try {
+          const msg = JSON.parse(line);
+          const res = await handleJsonRpcMessage(msg, env);
+          emit(res, false);
+        } catch (err) {
+          emit(
+            {
+              jsonrpc: "2.0",
+              id: null,
+              error: { code: -32700, message: `Parse error: ${err}` },
+            },
+            false
+          );
+        }
+      }
+    }
+  };
+
+  let chain = Promise.resolve();
+  process.stdin.on("data", (chunk) => {
+    buffer = Buffer.concat([buffer, Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)]);
+    chain = chain.then(() => processBuffer());
+  });
+  await new Promise((resolve) => {
+    process.stdin.on("end", () => chain.then(resolve));
+    process.stdin.resume();
+  });
+}
+
+export async function probeHealth(env = process.env) {
+  const apiUrl = resolveApiUrl(env);
+  return await fetchJson(`${apiUrl}/health`, { method: "GET" }, env);
+}

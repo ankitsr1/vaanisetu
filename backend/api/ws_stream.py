@@ -17,6 +17,7 @@ from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse
 
+from backend.api.audio_translate import create_audio_translate_router
 from backend.api.document_ai import create_document_ai_router
 from backend.api.feedback import FeedbackStore, create_feedback_router
 from backend.api.pack_catalog import PackCatalog, create_edge_router
@@ -656,6 +657,16 @@ def create_app(
             security_policy=shared_sec,
             tone_adapter=shared_tone,
             gpu_semaphore=shared_gpu_sem,
+        )
+    )
+    app.include_router(
+        create_audio_translate_router(
+            runtime_getter=_get_runtime,
+            resolver=shared_resolver,
+            security_policy=shared_sec,
+            tone_adapter=shared_tone,
+            gpu_semaphore=shared_gpu_sem,
+            rate_limiter=http_rl,
         )
     )
 
