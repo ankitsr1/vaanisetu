@@ -19,19 +19,23 @@ REQUIRED_STATIC_ASSETS: tuple[str, ...] = (
     "/sitemap.xml",
     "/robots.txt",
     "/manifest.json",
-    "/assets/assets/branding/vaanisetu_lockup_light.png",
-    "/assets/assets/branding/vaanisetu_lockup_dark.png",
-    "/assets/assets/branding/vaanisetu_mark_light.png",
-    "/assets/assets/branding/vaanisetu_mark_dark.png",
-    "/assets/assets/demo_audio/demo_hi_to_ta.wav",
-    "/assets/assets/demo_audio/demo_te_to_mr.wav",
-    "/assets/assets/demo_audio/demo_ta_to_hi.wav",
-    "/assets/assets/phase3_pack_manifest.json",
-    "/vaanisetu_3d_orb.js",
-    "/speech-to-speech.html",
-    "/document-ai.html",
-    "/voice-agents.html",
-    "/developers.html",
+    "/assets/branding/vaanisetu_lockup_light.png",
+    "/assets/branding/vaanisetu_lockup_dark.png",
+    "/assets/branding/vaanisetu_mark_light.png",
+    "/assets/branding/vaanisetu_mark_dark.png",
+    "/assets/demo_audio/demo_hi_to_ta.wav",
+    "/assets/demo_audio/demo_te_to_mr.wav",
+    "/assets/demo_audio/demo_ta_to_hi.wav",
+    "/assets/phase3_pack_manifest.json",
+    "/products/speech-to-speech",
+    "/products/document-ai",
+    "/products/voice-agents",
+    "/products/content-studio",
+    "/products/edge",
+    "/use-cases",
+    "/pricing",
+    "/developers",
+    "/security",
 )
 
 REQUIRED_SECURITY_HEADERS: tuple[str, ...] = (
@@ -177,12 +181,13 @@ def verify_headless_browser(base_url: str, *, timeout_ms: int = 35000) -> dict[s
         )
 
         page.goto(base_url, wait_until="networkidle", timeout=timeout_ms)
-        # Allow CanvasKit / Flutter engine frame stabilization and remote pack manifest check
-        page.wait_for_timeout(4500)
+        page.wait_for_timeout(1800)
         title = page.title()
         csp_violations = page.evaluate("() => window.__vaaniCspViolations || []")
-        has_flutter_surface = page.evaluate(
-            "() => Boolean(document.querySelector('flutter-view, flt-glass-pane, canvas'))"
+        has_web_surface = page.evaluate(
+            "() => Boolean(document.querySelector('#root') && "
+            "document.querySelector('[data-testid=\"vaanisetu-webgl-canvas\"], "
+            "[data-testid=\"vaanisetu-2d-canvas\"], canvas'))"
         )
         context.close()
         browser.close()
@@ -199,12 +204,12 @@ def verify_headless_browser(base_url: str, *, timeout_ms: int = 35000) -> dict[s
         raise AssertionError(f"HTTP >=400 responses on {base_url}: {bad_responses}")
     if "VaaniSetu" not in title:
         raise AssertionError(f"Unexpected page title: {title!r}")
-    if not has_flutter_surface:
-        raise AssertionError("Flutter Web canvas / flutter-view did not mount")
+    if not has_web_surface:
+        raise AssertionError("VaaniSetu React root or WebGL/2D canvas did not mount")
 
     return {
         "title": title,
-        "flutter_mounted": has_flutter_surface,
+        "web_mounted": has_web_surface,
         "console_errors": 0,
         "csp_violations": 0,
         "bad_responses": 0,

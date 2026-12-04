@@ -1,0 +1,346 @@
+import React, { useState } from 'react';
+import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
+import {
+  ChevronDown,
+  Cpu,
+  FileText,
+  Headphones,
+  Menu,
+  Mic,
+  Moon,
+  ShieldCheck,
+  Sparkles,
+  Sun,
+  Volume2,
+  X,
+} from 'lucide-react';
+import { USE_CASE_PLAYBOOKS } from '../data/languages';
+import { usePlatform } from '../context/PlatformContext';
+
+const PRODUCT_MENU = [
+  {
+    to: '/products/speech-to-speech',
+    title: 'Real-Time Speech-to-Speech',
+    desc: '22 Indian languages + EN · Auto-LID · 180° Counter Mode · <750ms TTFA',
+    Icon: Mic,
+  },
+  {
+    to: '/products/document-ai',
+    title: '5-Pillar Document AI',
+    desc: 'Parse, Extract, Classify, Split & Translate + BBox + 24 kHz Read-Aloud',
+    Icon: FileText,
+  },
+  {
+    to: '/products/voice-agents',
+    title: 'Voice Agent Studio',
+    desc: 'Visual Graph Canvas · TRAI 09:00–21:00 IST DND · Live Calls & Insights',
+    Icon: Headphones,
+  },
+  {
+    to: '/products/content-studio',
+    title: 'Content Studio & Dubbing',
+    desc: '23-Lang Voices · Line-by-Line Dubbing · DPDP Consent Cloning & Dictate',
+    Icon: Volume2,
+  },
+  {
+    to: '/products/edge',
+    title: 'Offline Edge & Mobile Packs',
+    desc: '17 SHA-256 Verified INT8 Packs · Airplane Mode · Android & iOS',
+    Icon: Cpu,
+  },
+  {
+    to: '/developers',
+    title: 'Own-Model Hub & MCP',
+    desc: 'Live Model Registry · 10-Tool npx vaanisetu-mcp · 17-Gate Harness',
+    Icon: Sparkles,
+  },
+];
+
+export const Navbar: React.FC = () => {
+  const { theme, toggleTheme, use3D, toggle3D, backendStatus, rttMs, refreshKV } = usePlatform();
+  const [openMenu, setOpenMenu] = useState<'products' | 'usecases' | null>(null);
+  const [mobileOpen, setMobileOpen] = useState(false);
+  const location = useLocation();
+  const navigate = useNavigate();
+
+  const logoSrc =
+    theme === 'dark' ? '/assets/branding/vaanisetu_mark_dark.png' : '/assets/branding/vaanisetu_mark_light.png';
+
+  const statusText =
+    backendStatus === 'live'
+      ? `Live AI Ready · ${rttMs} ms`
+      : backendStatus === 'connecting'
+        ? 'Syncing KV...'
+        : 'Interactive Preview';
+
+  return (
+    <>
+      <div
+        className="relative z-40 border-b px-4 py-2 text-center text-xs font-medium"
+        style={{
+          background: 'var(--bg-surface-solid)',
+          borderColor: 'var(--border-hairline)',
+          color: 'var(--ink-secondary)',
+        }}
+      >
+        <span>
+          ✦ VaaniSetu Sovereign Stack v2.0 · 100% Own Models · All 22 Scheduled Indian Languages + English{' '}
+        </span>
+        <Link
+          to="/products/speech-to-speech"
+          className="ml-1 font-bold hover:underline"
+          style={{ color: 'var(--brand-saffron)' }}
+        >
+          Try Sub-Second S2S →
+        </Link>
+      </div>
+
+      <header
+        className="sticky top-0 z-50 border-b backdrop-blur-xl"
+        style={{ background: 'var(--bg-nav)', borderColor: 'var(--border-hairline)' }}
+        onMouseLeave={() => setOpenMenu(null)}
+      >
+        <div className="mx-auto flex h-[70px] max-w-[1260px] items-center justify-between gap-3 px-4 sm:px-6">
+          <Link to="/" className="flex shrink-0 items-center gap-2.5 text-left no-underline">
+            <img
+              src={logoSrc}
+              alt="VaaniSetu logo"
+              width={36}
+              height={36}
+              className="h-9 w-9 rounded-xl object-contain"
+            />
+            <div>
+              <div className="text-base font-extrabold tracking-tight" style={{ color: 'var(--ink-primary)' }}>
+                VaaniSetu
+              </div>
+              <div className="text-[11px] font-semibold leading-none" style={{ color: 'var(--brand-saffron)' }}>
+                वाणीसेतु · वाणीसेतुः
+              </div>
+            </div>
+          </Link>
+
+          {/* Desktop Navigation */}
+          <nav aria-label="Primary" className="hidden items-center gap-1 lg:flex">
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setOpenMenu((m) => (m === 'products' ? null : 'products'))}
+                onMouseEnter={() => setOpenMenu('products')}
+                className="flex items-center gap-1 rounded-lg px-3 py-2 text-sm font-semibold transition"
+                style={{
+                  color: location.pathname.startsWith('/products') ? 'var(--brand-saffron)' : 'var(--ink-secondary)',
+                }}
+              >
+                Products <ChevronDown className="h-3.5 w-3.5" />
+              </button>
+              {openMenu === 'products' && (
+                <div
+                  className="vs-card absolute left-0 top-full mt-2 grid w-[560px] grid-cols-2 gap-2 p-4"
+                  style={{ background: 'var(--bg-surface-solid)', boxShadow: 'var(--shadow-float)' }}
+                >
+                  {PRODUCT_MENU.map(({ to, title, desc, Icon }) => (
+                    <Link
+                      key={to}
+                      to={to}
+                      onClick={() => setOpenMenu(null)}
+                      className="flex items-start gap-3 rounded-xl p-2.5 no-underline transition hover:opacity-90"
+                      style={{ background: 'var(--bg-subtle)' }}
+                    >
+                      <Icon className="mt-0.5 h-4 w-4 shrink-0" style={{ color: 'var(--brand-saffron)' }} />
+                      <div>
+                        <div className="text-sm font-bold" style={{ color: 'var(--ink-primary)' }}>
+                          {title}
+                        </div>
+                        <div className="text-xs" style={{ color: 'var(--ink-muted)' }}>
+                          {desc}
+                        </div>
+                      </div>
+                    </Link>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setOpenMenu((m) => (m === 'usecases' ? null : 'usecases'))}
+                onMouseEnter={() => setOpenMenu('usecases')}
+                className="flex items-center gap-1 rounded-lg px-3 py-2 text-sm font-semibold transition"
+                style={{
+                  color: location.pathname === '/use-cases' ? 'var(--brand-saffron)' : 'var(--ink-secondary)',
+                }}
+              >
+                Use Cases <ChevronDown className="h-3.5 w-3.5" />
+              </button>
+              {openMenu === 'usecases' && (
+                <div
+                  className="vs-card absolute left-0 top-full mt-2 grid w-[480px] grid-cols-2 gap-2 p-4"
+                  style={{ background: 'var(--bg-surface-solid)', boxShadow: 'var(--shadow-float)' }}
+                >
+                  {USE_CASE_PLAYBOOKS.map((uc) => (
+                    <Link
+                      key={uc.id}
+                      to={`/use-cases#${uc.id}`}
+                      onClick={() => setOpenMenu(null)}
+                      className="rounded-xl p-2.5 no-underline transition hover:opacity-90"
+                      style={{ background: 'var(--bg-subtle)' }}
+                    >
+                      <div className="text-sm font-bold" style={{ color: 'var(--ink-primary)' }}>
+                        {uc.label}
+                      </div>
+                      <div className="text-[11px]" style={{ color: 'var(--ink-muted)' }}>
+                        {uc.badge}
+                      </div>
+                    </Link>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            <NavLink
+              to="/pricing"
+              className="rounded-lg px-3 py-2 text-sm font-semibold no-underline"
+              style={({ isActive }) => ({
+                color: isActive ? 'var(--brand-saffron)' : 'var(--ink-secondary)',
+              })}
+            >
+              Pricing
+            </NavLink>
+            <NavLink
+              to="/developers"
+              className="rounded-lg px-3 py-2 text-sm font-semibold no-underline"
+              style={({ isActive }) => ({
+                color: isActive ? 'var(--brand-saffron)' : 'var(--ink-secondary)',
+              })}
+            >
+              Developers
+            </NavLink>
+            <NavLink
+              to="/security"
+              className="rounded-lg px-3 py-2 text-sm font-semibold no-underline"
+              style={({ isActive }) => ({
+                color: isActive ? 'var(--brand-saffron)' : 'var(--ink-secondary)',
+              })}
+            >
+              Security
+            </NavLink>
+          </nav>
+
+          {/* Right Action Controls */}
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void refreshKV(true)}
+              data-testid="live-kv-status-pill"
+              className="inline-flex items-center gap-2 rounded-full border px-2.5 py-1.5 text-xs font-semibold transition"
+              style={{
+                background: backendStatus === 'live' ? 'var(--brand-emerald-soft)' : 'var(--brand-blue-soft)',
+                color: backendStatus === 'live' ? 'var(--brand-emerald)' : 'var(--brand-blue)',
+                borderColor: backendStatus === 'live' ? 'rgba(16,185,129,0.28)' : 'rgba(37,99,235,0.25)',
+              }}
+              title="Click to refresh Cloudflare KV live server route"
+            >
+              <span className="h-2 w-2 rounded-full bg-current" />
+              <span className="font-mono-tabular hidden sm:inline">{statusText}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={toggle3D}
+              data-testid="toggle-3d-btn"
+              className="inline-flex h-9 items-center gap-1 rounded-xl border px-2.5 text-xs font-semibold"
+              style={{
+                background: 'var(--bg-surface-solid)',
+                borderColor: 'var(--border-hairline)',
+                color: 'var(--ink-primary)',
+              }}
+              title="Toggle 3D WebGL / Lite 2D"
+            >
+              ✦ <span className="hidden md:inline">{use3D ? '3D: On' : '3D: Lite'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={toggleTheme}
+              data-testid="toggle-theme-btn"
+              aria-label="Toggle Light or Dark mode"
+              className="inline-flex h-9 w-9 items-center justify-center rounded-xl border"
+              style={{
+                background: 'var(--bg-surface-solid)',
+                borderColor: 'var(--border-hairline)',
+                color: 'var(--ink-primary)',
+              }}
+            >
+              {theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => navigate('/products/speech-to-speech')}
+              className="hidden items-center gap-1.5 rounded-full px-4 py-2 text-xs font-bold text-white shadow-lg sm:inline-flex"
+              style={{ background: 'var(--brand-saffron)' }}
+            >
+              Talk Live
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setMobileOpen((o) => !o)}
+              aria-label="Toggle navigation menu"
+              className="inline-flex h-9 w-9 items-center justify-center rounded-xl border lg:hidden"
+              style={{
+                background: 'var(--bg-surface-solid)',
+                borderColor: 'var(--border-hairline)',
+                color: 'var(--ink-primary)',
+              }}
+            >
+              {mobileOpen ? <X className="h-4 w-4" /> : <Menu className="h-4 w-4" />}
+            </button>
+          </div>
+        </div>
+
+        {/* Mobile Drawer */}
+        {mobileOpen && (
+          <div
+            className="border-t px-4 py-4 lg:hidden"
+            style={{ background: 'var(--bg-canvas)', borderColor: 'var(--border-hairline)' }}
+          >
+            <div className="grid gap-1.5">
+              {PRODUCT_MENU.map(({ to, title }) => (
+                <Link
+                  key={to}
+                  to={to}
+                  onClick={() => setMobileOpen(false)}
+                  className="rounded-xl px-3 py-2.5 text-sm font-semibold no-underline"
+                  style={{ background: 'var(--bg-subtle)', color: 'var(--ink-primary)' }}
+                >
+                  {title}
+                </Link>
+              ))}
+              <div className="mt-1 grid grid-cols-2 gap-1.5">
+                {[
+                  ['/use-cases', 'Use Cases'],
+                  ['/pricing', 'Pricing'],
+                  ['/developers', 'Developers'],
+                  ['/security', 'Security'],
+                ].map(([to, label]) => (
+                  <Link
+                    key={to}
+                    to={to}
+                    onClick={() => setMobileOpen(false)}
+                    className="flex items-center gap-1.5 rounded-xl px-3 py-2 text-sm font-semibold no-underline"
+                    style={{ background: 'var(--bg-surface-solid)', color: 'var(--ink-primary)' }}
+                  >
+                    <ShieldCheck className="h-3.5 w-3.5" style={{ color: 'var(--brand-emerald)' }} />
+                    {label}
+                  </Link>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
+      </header>
+    </>
+  );
+};

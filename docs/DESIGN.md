@@ -1,39 +1,42 @@
-# VaaniSetu (वाणीसेतु · वाणीसेतुः) — Design System (`DESIGN.md` v1.7)
+# VaaniSetu (वाणीसेतु · वाणीसेतुः) — Design System (`DESIGN.md` v2.0 Native Web Platform)
 
 > **Owner:** Quantum Mind Network (`https://www.quantummindnetwork.com`) · Principal Architect: Ankit Srivastava  
-> **Stitch Project:** `projects/9711637782104684279` (`VaaniSetu Flagship Web Platform v1.7`)  
-> **Aesthetic Philosophy:** *Luminous Sovereign Bharat Editorial + Airy High-Conversion Conversational AI Studio* (fusing editorial display warmth, spacious 2-column Bento cards, centered 3D WebGL acoustic centerpieces, and crisp monospace live telemetry).
+> **Stitch Project:** `projects/9711637782104684279` (`VaaniSetu Flagship Web Platform`)  
+> **Frontend Engine (`v2.0.0-web`):** Native Multi-Page **React 19 + TypeScript + Tailwind CSS v4 + Framer Motion + Self-Hosted Three.js WebGL + Vite** in `web_platform/`, keeping Flutter `app_mobile_web/` cleanly frozen for Android & iOS (`v2.0.0` mobile release).  
+> **Aesthetic Philosophy:** *Sovereign Daylight & Midnight Bharat* — pairing Sarvam-caliber editorial typography (`Instrument Serif`), radiant saffron-to-indigo top mesh aura, and warm alabaster depth with Bolna-caliber dot-matrix engineering precision, sticky frosted-glass mega-navigation, interactive 3D WebGL kinetic acoustics, and dual-theme WCAG AAA clarity.
 
 ## 1. Color & Surface Tokens (Dual-Theme Parity)
 
-### Luminous Sovereign Light Mode (Default Editorial View)
-- `canvas`: `#FAF8F5` (Warm Sandstone Ivory)
-- `surface`: `#FFFFFF` (Pure Alabaster Cards)
-- `surfaceSubtle`: `#F2EDE4` (Warm Stone Chip Surface)
-- `border`: `#E2DDD3` (1px hairline card border, elevation 0)
-- `primary`: `#14244B` (Peacock Indigo — headings, structural chrome, primary actions)
-- `secondary`: `#F26419` (Radiant Saffron Amber — acoustic orb highlights, primary CTAs)
-- `tertiary`: `#0E9F6E` (Emerald Teal — live AI ready, DPDP 0 B verification, TRAI compliance)
-- `textPrimary`: `#0F172A` · `textSecondary`: `#475569`
+### Sovereign Daylight (Light Mode — Default Landing Theme)
+- `bgCanvas`: `#FDFBF7` (Warm Alabaster with `24×24px` subtle dot-matrix canvas)
+- `bgSurface`: `rgba(255, 255, 255, 0.88)` (Elevated frosted-glass Bento cards)
+- `bgSurfaceSolid`: `#FFFFFF`
+- `bgSubtle`: `#F4F0E8` (Warm Sandstone nested panels & pills)
+- `inkPrimary`: `#0E172E` (Deep Peacock Indigo headings & primary copy)
+- `inkSecondary`: `#334155` · `inkMuted`: `#64748B`
+- `brandSaffron`: `#F26419` (Radiant Saffron primary CTAs, wave crests & mic focus)
+- `brandBlue`: `#2563EB` · `brandEmerald`: `#059669` (`Live AI Ready`, `0 B Audio`, TRAI DND)
+- `borderHairline`: `rgba(15, 23, 42, 0.09)` · `borderStrong`: `rgba(15, 23, 42, 0.18)`
 
-### Midnight Peacock Dark Mode
-- `canvas`: `#0B1226` (Obsidian Peacock Navy)
-- `surface`: `#121C38` (Elevated indigo bento panel with 1px `#26314F` luminous hairline)
-- `surfaceElevated`: `#1B2542`
-- `primary`: `#93B4FF` · `secondary`: `#FF7A33` · `tertiary`: `#10B981`
-- `textPrimary`: `#F8FAFC` (`>= 12:1` contrast) · `textSecondary`: `#CBD5E1` (`>= 7:1` contrast)
+### Midnight Bharat (Dark Mode)
+- `bgCanvas`: `#050814` (Obsidian Space Indigo with bioluminescent dot matrix)
+- `bgSurface`: `rgba(13, 21, 44, 0.80)` (Frosted glassmorphic Bento surface)
+- `bgSubtle`: `rgba(23, 36, 72, 0.65)`
+- `inkPrimary`: `#F8FAFC` (`>= 14:1` contrast) · `inkSecondary`: `#CBD5E1` (`>= 7:1` contrast)
+- `brandSaffron`: `#FF7A33` · `brandBlue`: `#60A5FA` · `brandEmerald`: `#10B981`
+- `borderHairline`: `rgba(148, 163, 184, 0.16)`
 
-### Hero Aura Gradient
-- Soft ambient mesh sweep blending `#F26419` (`18%` alpha) -> `#3B82F6` (`14%` alpha) -> `#14244B` (`10%` alpha), never harsh solid neon blocks.
+## 2. Typography Hierarchy (Self-Hosted OFL + 22-Script Indic Fidelity)
+- **Editorial Display (`.font-display`):** Self-hosted `@fontsource/instrument-serif` (`clamp(2.6rem, 5.4vw, 4.9rem)`, `line-height: 1.04`, `-0.025em` tracking).
+- **Primary UI & Navigation:** Self-hosted `@fontsource/plus-jakarta-sans` (`400 / 500 / 600 / 700`).
+- **Telemetry, Waterfalls, SHA-256 & Code (`.font-mono-tabular`):** Self-hosted `@fontsource/jetbrains-mono` with `font-variant-numeric: tabular-nums`.
+- **22 Scheduled Indian Scripts:** Google Fonts Noto Indic fallback CSS (`Noto Sans Devanagari`, `Tamil`, `Telugu`, `Bengali`, `Gujarati`, `Gurmukhi`, `Kannada`, `Malayalam`, `Oriya`, `Ol Chiki`, `Noto Nastaliq Urdu`) with `line-height: 1.52` so matras and shirorekha never clip.
 
-## 2. Typography Hierarchy (Multi-Script & Tabular Precision)
-- **Editorial Display (`displayLarge`, `headlineLarge`):** `Instrument Serif` (`-0.02em` tracking, crisp generous `1.22` line height).
-- **Primary UI & Body (`title*`, `body*`, `label*`):** `Plus Jakarta Sans` (`400`, `500`, `600`, `700`).
-- **Telemetry, Latency Waterfalls, Code & MCP Snippets:** `JetBrains Mono` with `fontFeatures: [FontFeature.tabularFigures()]` so live millisecond badges never jitter horizontally.
-- **22 Scheduled Indian Languages Script Fallback Stack (`fontFamilyFallback`):** `Noto Sans`, `Noto Sans Devanagari`, `Noto Sans Tamil`, `Noto Sans Telugu`, `Noto Sans Bengali`, `Noto Sans Gujarati`, `Noto Sans Gurmukhi`, `Noto Sans Kannada`, `Noto Sans Malayalam`, `Noto Sans Oriya`, `Noto Sans Ol Chiki`, `Noto Nastaliq Urdu` (`1.35–1.50` line-height so Indic matras never clip).
+## 3. Navigation & Responsive Layout System
+- **Sticky Frosted-Glass Top Mega-Navbar (`70px`):** `Products ▾` (6 studios), `Use Cases ▾` (6 verticals), `Pricing`, `Developers`, `Security`, plus live Cloudflare KV status pill, `3D: On / Lite`, `Light / Dark` theme switcher, and saffron `Talk Live` CTA. Zero clunky sidebar on public routes.
+- **Responsive Auto-Fit:** Seamlessly adapts across Mobile (`360×800`), Tablet (`768×1024`), Laptop (`1280×720`), Desktop (`1440×900`), and 4K (`1920×1080`) with zero horizontal overflow (`overflow-x: clip`).
 
-## 3. Spatial Grid & Zero-Void Layout Rules
-- **Max Content Width:** Every Workspace (`Home`, `Docs`, `Agents`, `Studio`) centers inside `ConstrainedBox(maxWidth: 1200)` with `20–24px` desktop gutter (`12–16px` mobile). Never stretch single textfields or sliders full-width across `1300px+`.
-- **Two-Column Bento Grids:** Dense operator tools (`Voice Agent Insights`, `Content Studio`, `Home Product Suite`) always arrange controls cleanly beside live visual output / waveforms / latency waterfalls so `0%` empty void appears.
-- **Strict Overflow & Clipping Invariants:** AppBar action chips and badges must always stay `<= viewportWidth` with `Flexible`/`overflow: TextOverflow.ellipsis`. Verified across `1440×900`, `1280×720`, `768×1024`, and `390×844`.
-- **Self-Hosted 3D WebGL Orb (`web/vendor/three.min.js`):** `200–240px` centerpiece in Hero & Speak dock (never hidden as a tiny pill), reactive to Web Audio `AnalyserNode` FFT/RMS energy (`Idle` · `Listening` · `Translating` · `Speaking`), with `Lite 2D` toggle (`strict script-src 'self'`).
+## 4. Full-Bleed Self-Hosted Three.js WebGL Acoustics
+- Lazy-loaded `AcousticBridgeCanvas` built strictly on bundled `three` (`0` external JS CDNs under strict `script-src 'self'` CSP):
+  - Morphs across `idle`, `listening` (real Web Audio `AnalyserNode` FFT reactivity), `translating` (indigo-saffron bridge pulses), and `speaking` (harmonic emerald resonance).
+  - Handles `webglcontextlost` / `webglcontextrestored`, pauses when `document.hidden`, honors `prefers-reduced-motion`, and switches cleanly to a smooth Canvas-2D ribbon when `3D: Lite` is enabled.

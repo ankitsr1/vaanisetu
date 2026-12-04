@@ -329,7 +329,13 @@ class CTranslate2MT(BaseMT):
             tokenizer = AutoTokenizer.from_pretrained(
                 hf_src, trust_remote_code=True, token=token
             )
-        translator = ctranslate2.Translator(str(ct2_dir), device=dev, compute_type=ctype)
+        translator = ctranslate2.Translator(
+            str(ct2_dir),
+            device=dev,
+            compute_type=ctype,
+            inter_threads=1,
+            intra_threads=2,
+        )
         processor = IndicProcessor(inference=True)
         self._models[model_id] = (translator, tokenizer, processor)
         while len(self._models) > self._max_cached_models:

@@ -276,10 +276,11 @@ class AutoDownloadCTranslate2MT(CTranslate2MT):
             ensure_ct2_pack(model_id, self.cache_dir)
             with self._lock:
                 self._ensure_loaded(model_id)
-        # Pre-compile CUDA CTranslate2 kernels on tiny dummy probes cleanly before turn 1
+        # Pre-compile CUDA CTranslate2 kernels across Indic-Indic and En-Indic before turn 1.
         for sample_text, s_f, t_f in (
             ("नमस्ते", "hin_Deva", "tam_Taml"),
-            ("Hello", "eng_Latn", "hin_Deva"),
+            ("नमस्ते", "hin_Deva", "tel_Telu"),
+            ("confirmed my railway ticket from Kanpur to Chennai", "eng_Latn", "hin_Deva"),
         ):
             try:
                 self.translate(sample_text, s_f, t_f, cache_bypass=True)
@@ -309,7 +310,7 @@ class IndicConformerSherpaASR(BaseASR):
         *,
         cache_dir: Path,
         default_lang: str = "hi",
-        num_threads: int = 3,
+        num_threads: int = 2,
     ) -> None:
         validate_model_license("MIT", SHERPA_INDICCONFORMER_REPO)
         self.cache_dir = cache_dir
@@ -381,6 +382,17 @@ class IndicConformerSherpaASR(BaseASR):
 
     def warmup(self) -> None:
         self._ensure_loaded()
+        # Run a tiny silent probe on default + en recognizers to pre-allocate ONNX arenas.
+        probe = [0.0] * 3200
+        try:
+            self._decode_single_lang(self.default_lang, probe, 16_000)
+        except Exception:  # noqa: BLE001
+            pass
+        if self.default_lang != "en":
+            try:
+                self._decode_single_lang("en", probe, 16_000)
+            except Exception:  # noqa: BLE001
+                pass
 
     def reset_session(self) -> None:
         self._hysteresis.reset()
@@ -507,8 +519,10 @@ class MithiFlashStreamingTTS(BaseTTS):
         # Pre-warm CUDA JIT graphs across hi/ta/te in RAM so live unseen turn 1 avoids cold compile.
         for warm_lang, warm_text in (
             ("hi", "नमस्ते"),
+            ("hi", "कानपुर से चेन्नई"),
             ("ta", "வணக்கம், தயவுசெய்து உதவுங்கள்"),
             ("te", "నమస్తే"),
+            ("te", "నమస్తే, దయచేసి సహాయం చేయండి"),
         ):
             try:
                 with torch.inference_mode():

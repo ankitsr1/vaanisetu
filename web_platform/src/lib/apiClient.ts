@@ -1,0 +1,436 @@
+export interface RuntimeConfigJson {
+  backend_ws_url?: string;
+  backendUrl?: string;
+  updated_at?: string | null;
+  ephemeral_tunnel?: boolean;
+  source?: string;
+}
+
+export interface ResolvedBackend {
+  wsUrl: string;
+  httpUrl: string;
+  rttMs: number;
+  source: string;
+  platformVersion?: string;
+}
+
+export interface SpeechPreferences {
+  default_output_lang: string;
+  hometown_label: string;
+  voice_persona: string;
+  pitch: number;
+  pace: number;
+  asr_mode: string;
+  domain: string;
+  tone: string;
+  visuals_3d_mode: 'on' | 'lite';
+  prefs_schema_version: number;
+}
+
+export const STORAGE_KEYS = {
+  backendWsOverride: 'vaanisetu.backend_ws',
+  legacyFlutterBackend: 'flutter.vaanisetu.backend_ws',
+  theme: 'vaanisetu.theme',
+  visuals3d: 'vaanisetu.visuals_3d',
+  targetLang: 'vaanisetu.target_lang',
+  hometown: 'vaanisetu.hometown',
+  asrMode: 'vaanisetu.asr_mode',
+  schemaVersion: 'vaanisetu.prefs_schema_version',
+  clientId: 'vaanisetu.client_id',
+} as const;
+
+export function toHttpUrl(wsOrHttp: string): string {
+  const clean = wsOrHttp.trim().replace(/\/+$/, '');
+  if (clean.startsWith('wss://')) return 'https://' + clean.slice(6);
+  if (clean.startsWith('ws://')) return 'http://' + clean.slice(5);
+  return clean;
+}
+
+export function toWsUrl(wsOrHttp: string): string {
+  const clean = wsOrHttp.trim().replace(/\/+$/, '');
+  if (clean.startsWith('https://')) return 'wss://' + clean.slice(8);
+  if (clean.startsWith('http://')) return 'ws://' + clean.slice(7);
+  return clean;
+}
+
+export function isEphemeralTunnel(url: string): boolean {
+  return url.toLowerCase().includes('.trycloudflare.com');
+}
+
+export function getClientId(): string {
+  try {
+    let id = localStorage.getItem(STORAGE_KEYS.clientId);
+    if (!id) {
+      id = 'web_' + Math.random().toString(36).slice(2, 10);
+      localStorage.setItem(STORAGE_KEYS.clientId, id);
+    }
+    return id;
+  } catch {
+    return 'web_guest';
+  }
+}
+
+export function clearStaleBackendOverride(): void {
+  try {
+    localStorage.removeItem(STORAGE_KEYS.backendWsOverride);
+    localStorage.removeItem(STORAGE_KEYS.legacyFlutterBackend);
+  } catch {
+    // Ignore storage errors in sandboxed iframes
+  }
+}
+
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit = {},
+  timeoutMs = 7500,
+): Promise<Response> {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: ctrl.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function probeHealth(wsOrHttp: string): Promise<{ ok: boolean; rttMs: number; platformVersion?: string }> {
+  const httpBase = toHttpUrl(wsOrHttp);
+  if (!httpBase) return { ok: false, rttMs: 0 };
+  const t0 = performance.now();
+  try {
+    const resp = await fetchWithTimeout(`${httpBase}/health`, { cache: 'no-store' }, 4500);
+    if (!resp.ok) return { ok: false, rttMs: 0 };
+    const body = (await resp.json()) as { status?: string; platform_version?: string };
+    return {
+      ok: body.status === 'ok',
+      rttMs: Math.max(1, Math.round(performance.now() - t0)),
+      platformVersion: body.platform_version,
+    };
+  } catch {
+    return { ok: false, rttMs: 0 };
+  }
+}
+
+export async function discoverBackendFromKV(): Promise<ResolvedBackend | null> {
+  // 1. Check explicit ?backend= query override
+  let queryOverride = '';
+  try {
+    const params = new URLSearchParams(window.location.search);
+    queryOverride = (params.get('backend') || '').trim();
+  } catch {
+    queryOverride = '';
+  }
+  if (queryOverride) {
+    const res = await probeHealth(queryOverride);
+    if (res.ok) {
+      const wsUrl = toWsUrl(queryOverride);
+      const httpUrl = toHttpUrl(queryOverride);
+      try {
+        localStorage.setItem(STORAGE_KEYS.backendWsOverride, wsUrl);
+      } catch {
+        // Ignore
+      }
+      return { wsUrl, httpUrl, rttMs: res.rttMs, source: 'query_param', platformVersion: res.platformVersion };
+    }
+  }
+
+  // 2. Try Cloudflare KV runtime-config.json first whenever stored override is ephemeral or empty
+  let cachedOverride = '';
+  try {
+    cachedOverride = (
+      localStorage.getItem(STORAGE_KEYS.backendWsOverride) ||
+      localStorage.getItem(STORAGE_KEYS.legacyFlutterBackend) ||
+      ''
+    ).replace(/^"|"$/g, '');
+  } catch {
+    cachedOverride = '';
+  }
+
+  if (cachedOverride && !isEphemeralTunnel(cachedOverride)) {
+    const res = await probeHealth(cachedOverride);
+    if (res.ok) {
+      return {
+        wsUrl: toWsUrl(cachedOverride),
+        httpUrl: toHttpUrl(cachedOverride),
+        rttMs: res.rttMs,
+        source: 'local_cache',
+        platformVersion: res.platformVersion,
+      };
+    }
+  }
+
+  try {
+    const kvResp = await fetchWithTimeout(`/runtime-config.json?ts=${Date.now()}`, { cache: 'no-store' }, 5000);
+    if (kvResp.ok) {
+      const cfg = (await kvResp.json()) as RuntimeConfigJson;
+      const kvUrl = (cfg.backend_ws_url || cfg.backendUrl || '').trim();
+      if (kvUrl) {
+        const health = await probeHealth(kvUrl);
+        if (health.ok) {
+          const wsUrl = toWsUrl(kvUrl);
+          try {
+            localStorage.setItem(STORAGE_KEYS.backendWsOverride, wsUrl);
+          } catch {
+            // Ignore
+          }
+          return {
+            wsUrl,
+            httpUrl: toHttpUrl(kvUrl),
+            rttMs: health.rttMs,
+            source: cfg.source || 'cloudflare_kv',
+            platformVersion: health.platformVersion,
+          };
+        }
+      }
+    }
+  } catch {
+    // Fallback to preview mode
+  }
+
+  // 3. Stale cached ephemeral tunnel check + auto-heal clear
+  if (cachedOverride) {
+    const res = await probeHealth(cachedOverride);
+    if (res.ok) {
+      return {
+        wsUrl: toWsUrl(cachedOverride),
+        httpUrl: toHttpUrl(cachedOverride),
+        rttMs: res.rttMs,
+        source: 'cached_override',
+        platformVersion: res.platformVersion,
+      };
+    }
+    if (isEphemeralTunnel(cachedOverride)) {
+      clearStaleBackendOverride();
+    }
+  }
+
+  return null;
+}
+
+export class VaaniApiClient {
+  private httpBase = '';
+  private onBackendChange?: (resolved: ResolvedBackend | null) => void;
+
+  constructor(httpBase = '', onBackendChange?: (resolved: ResolvedBackend | null) => void) {
+    this.httpBase = httpBase;
+    this.onBackendChange = onBackendChange;
+  }
+
+  setHttpBase(httpBase: string): void {
+    this.httpBase = httpBase.replace(/\/+$/, '');
+  }
+
+  getHttpBase(): string {
+    return this.httpBase;
+  }
+
+  private async requestJson<T>(path: string, init: RequestInit = {}, timeoutMs = 25000): Promise<T> {
+    if (!this.httpBase) {
+      throw new Error('Preview mode active — start local RTX server to run live inference.');
+    }
+    const headers: Record<string, string> = {
+      'X-VaaniSetu-Client-Id': getClientId(),
+      ...(init.headers as Record<string, string> | undefined),
+    };
+    const attempt = async (base: string) => {
+      const resp = await fetchWithTimeout(`${base}${path}`, { ...init, headers }, timeoutMs);
+      if (!resp.ok) {
+        let msg = `Request returned HTTP ${resp.status}`;
+        try {
+          const errJson = (await resp.json()) as { detail?: string };
+          if (errJson.detail) msg = errJson.detail;
+        } catch {
+          // Ignore non-JSON error body
+        }
+        throw new Error(msg);
+      }
+      return (await resp.json()) as T;
+    };
+
+    try {
+      return await attempt(this.httpBase);
+    } catch (err) {
+      // One-shot KV self-heal retry when tunnel rotated cleanly
+      const healed = await discoverBackendFromKV();
+      if (healed && healed.httpUrl !== this.httpBase) {
+        this.httpBase = healed.httpUrl;
+        this.onBackendChange?.(healed);
+        return await attempt(this.httpBase);
+      }
+      throw err instanceof Error ? err : new Error('Live server temporarily unavailable');
+    }
+  }
+
+  async putSpeechPreferences(prefs: Partial<SpeechPreferences>): Promise<SpeechPreferences> {
+    return this.requestJson<SpeechPreferences>('/api/v1/user/speech-preferences', {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...prefs, prefs_schema_version: 2 }),
+    });
+  }
+
+  async translateAudioNote(
+    file: File,
+    params: { targetLang: string; hometown?: string; tone?: string; domain?: string; asrMode?: string },
+  ): Promise<{
+    detected_src_lang: string;
+    asr_text: string;
+    translated_text: string;
+    audio_wav_b64?: string;
+    total_ms: number;
+  }> {
+    const fd = new FormData();
+    fd.append('file', file);
+    fd.append('target_lang', params.targetLang);
+    fd.append('hometown', params.hometown || '');
+    fd.append('tone', params.tone || 'neutral');
+    fd.append('domain', params.domain || 'general');
+    fd.append('asr_mode', params.asrMode || 'translate');
+    fd.append('response_format', 'json');
+    return this.requestJson('/v1/s2s/translate-audio', { method: 'POST', body: fd }, 45000);
+  }
+
+  async processDocument(
+    file: File,
+    opts: { targetLang: string; domain: string; redactPii: boolean; translate: boolean; pillar: string },
+  ): Promise<Record<string, unknown>> {
+    const fd = new FormData();
+    fd.append('file', file);
+    fd.append('target_lang', opts.targetLang);
+    fd.append('domain', opts.domain);
+    fd.append('redact_pii', String(opts.redactPii));
+
+    if (opts.pillar === 'extract') {
+      return this.requestJson('/v1/documents/extract', { method: 'POST', body: fd }, 60000);
+    }
+    if (opts.pillar === 'classify') {
+      return this.requestJson('/v1/documents/classify', { method: 'POST', body: fd }, 45000);
+    }
+    if (opts.pillar === 'split') {
+      return this.requestJson('/v1/documents/split', { method: 'POST', body: fd }, 60000);
+    }
+    fd.append('translate', String(opts.translate));
+    return this.requestJson('/v1/documents/process', { method: 'POST', body: fd }, 60000);
+  }
+
+  async qaDocument(payload: {
+    extracted_markdown: string;
+    translated_markdown: string;
+    question: string;
+    target_lang: string;
+    speak_answer: boolean;
+  }): Promise<{ answer: string; confidence?: number; audio_wav_b64?: string }> {
+    return this.requestJson('/v1/documents/qa', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  }
+
+  async speakDocument(payload: { text: string; target_lang: string }): Promise<Blob> {
+    const resp = await fetchWithTimeout(
+      `${this.httpBase}/v1/documents/speak`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-VaaniSetu-Client-Id': getClientId() },
+        body: JSON.stringify(payload),
+      },
+      30000,
+    );
+    if (!resp.ok) throw new Error(`Voice read-aloud failed (HTTP ${resp.status})`);
+    return resp.blob();
+  }
+
+  async listAgents(): Promise<{ count: number; agents: Array<Record<string, unknown>> }> {
+    return this.requestJson('/api/v1/agents');
+  }
+
+  async autoBuildAgent(payload: {
+    description: string;
+    language: string;
+    domain: string;
+    voice_persona: string;
+  }): Promise<{ agent: Record<string, unknown> }> {
+    return this.requestJson('/api/v1/agents/auto-build', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  }
+
+  async deleteAgent(agentId: string): Promise<{ deleted: boolean; agent_id: string }> {
+    return this.requestJson(`/api/v1/agents/${encodeURIComponent(agentId)}`, {
+      method: 'DELETE',
+    });
+  }
+
+  async getAgentInsights(agentId: string): Promise<Record<string, unknown>> {
+    return this.requestJson(`/api/v1/agents/${encodeURIComponent(agentId)}/insights`);
+  }
+
+  async runAbVerify(agentId: string, variantBPrompt?: string): Promise<Record<string, unknown>> {
+    return this.requestJson(`/api/v1/agents/${encodeURIComponent(agentId)}/ab-verify`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(variantBPrompt ? { variant_b_prompt: variantBPrompt } : {}),
+    });
+  }
+
+  async synthesizeStudioPreview(payload: {
+    text: string;
+    target_lang: string;
+    voice_persona: string;
+    pace: number;
+    pitch: number;
+  }): Promise<{ audio_wav_b64: string; tts_ms: number; sample_rate_hz: number }> {
+    return this.requestJson('/api/v1/studio/tts-preview', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ...payload, response_format: 'json' }),
+    });
+  }
+
+  async dubStudioLine(payload: {
+    block_id: string;
+    text: string;
+    src_lang: string;
+    target_lang: string;
+    voice_persona: string;
+    pace: number;
+    pitch: number;
+    tone: string;
+  }): Promise<{ translated_text: string; audio_wav_b64?: string; total_ms: number }> {
+    return this.requestJson('/api/v1/studio/dub-line', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  }
+
+  async translateStudioText(payload: {
+    text: string;
+    src_lang: string;
+    target_lang: string;
+    mode: string;
+    domain: string;
+    tone: string;
+  }): Promise<{ output_text: string; latin_transliteration: string; mt_ms: number }> {
+    return this.requestJson('/api/v1/studio/translate-text', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  }
+
+  async getModelRegistry(): Promise<{
+    brand: string;
+    sovereign_own_models: boolean;
+    third_party_ai_proxies: number;
+    profile: string;
+    license_mode: string;
+    models: Array<Record<string, unknown>>;
+    vram: Record<string, unknown>;
+  }> {
+    return this.requestJson('/api/v1/models/registry');
+  }
+}

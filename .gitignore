@@ -25,6 +25,8 @@ venv/
 *.onnx
 *.wav
 !app_mobile_web/assets/demo_audio/*.wav
+!web_platform/public/assets/demo_audio/*.wav
+!web_platform/public/assets/assets/demo_audio/*.wav
 *.mp3
 *.flac
 *.ogg
@@ -52,6 +54,9 @@ app_mobile_web/.flutter-plugins
 app_mobile_web/.flutter-plugins-dependencies
 app_mobile_web/.packages
 app_mobile_web/android/local.properties
+web_platform/node_modules/
+web_platform/dist/
+web_platform/.wrangler/
 
 # OS / IDE clutter
 .DS_Store

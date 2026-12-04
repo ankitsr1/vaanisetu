@@ -66,6 +66,8 @@ EXCLUDED_SCAN_PARTS: frozenset[str] = frozenset(
         "__pycache__",
         ".pytest_cache",
         "models",
+        "node_modules",
+        "dist",
     }
 )
 
@@ -632,6 +634,7 @@ class VaaniSetuEvalHarness:
             self.gate_14_persistence_3d_and_stitch_design(),
             self.gate_15_web_finalization_and_kv_selfheal(),
             self.gate_16_final_web_rc_hygiene(),
+            self.gate_17_flagship_multipage_web_platform(),
         ]
         final_report = HarnessReport(
             mode=self.mode,
@@ -1760,10 +1763,14 @@ class VaaniSetuEvalHarness:
         mcp_pkg_txt = (
             self.repo_root / "packages" / "vaanisetu-mcp" / "package.json"
         ).read_text(encoding="utf-8")
+        web_pkg_txt = (
+            self.repo_root / "web_platform" / "package.json"
+        ).read_text(encoding="utf-8")
         version_parity_ok = (
-            'version = "1.9.0"' in pyproject_txt
+            'version = "2.0.0"' in pyproject_txt
             and "version: 1.9.0+1" in pubspec_txt
-            and '"1.9.0"' in mcp_pkg_txt
+            and '"2.0.0"' in mcp_pkg_txt
+            and '"2.0.0"' in web_pkg_txt
         )
 
         passed = all(
@@ -1784,7 +1791,7 @@ class VaaniSetuEvalHarness:
             summary=(
                 f"sqlite_wal={sqlite_persist_ok}, dub_line={dub_line_ok}, "
                 f"three_local={three_self_hosted_ok}, strict_csp={strict_csp_ok}, "
-                f"stitch={stitch_fonts_ok}, version_1_9_0={version_parity_ok}"
+                f"stitch={stitch_fonts_ok}, version_2_0_0={version_parity_ok}"
             ),
             details={
                 "sqlite_persist_ok": sqlite_persist_ok,
@@ -2011,10 +2018,131 @@ class VaaniSetuEvalHarness:
             },
         )
 
+    def gate_17_flagship_multipage_web_platform(self) -> GateResult:
+        """Gate 17: Native 10-route React/Three.js web_platform, strict CSP & S2S latency fix."""
+        t0 = time.perf_counter()
+        from backend.pipeline.clause_chunker import split_mt_streaming_clauses  # noqa: PLC0415
+        from backend.pipeline.local_rtx_profile import IndicConformerSherpaASR  # noqa: PLC0415
+
+        web_dir = self.repo_root / "web_platform"
+        pkg_path = web_dir / "package.json"
+        wrangler_path = web_dir / "wrangler.jsonc"
+        kv_fn_path = web_dir / "functions" / "runtime-config.json.js"
+        redirects_path = web_dir / "public" / "_redirects"
+        headers_path = web_dir / "public" / "_headers"
+        sitemap_path = web_dir / "public" / "sitemap.xml"
+        app_tsx_path = web_dir / "src" / "App.tsx"
+
+        scaffold_ok = all(
+            p.is_file()
+            for p in (
+                pkg_path,
+                wrangler_path,
+                kv_fn_path,
+                redirects_path,
+                headers_path,
+                sitemap_path,
+                app_tsx_path,
+            )
+        )
+        pkg_txt = pkg_path.read_text(encoding="utf-8") if pkg_path.is_file() else ""
+        wrangler_txt = wrangler_path.read_text(encoding="utf-8") if wrangler_path.is_file() else ""
+        config_ok = (
+            '"2.0.0"' in pkg_txt
+            and '"three"' in pkg_txt
+            and '"@fontsource/instrument-serif"' in pkg_txt
+            and '"dist"' in wrangler_txt
+        )
+
+        headers_txt = headers_path.read_text(encoding="utf-8") if headers_path.is_file() else ""
+        csp_ok = (
+            "script-src 'self';" in headers_txt
+            and "'unsafe-eval'" not in headers_txt
+            and "X-Frame-Options: DENY" in headers_txt
+            and "Strict-Transport-Security" in headers_txt
+            and "Cross-Origin-Embedder-Policy: credentialless" in headers_txt
+        )
+
+        expected_routes = (
+            "/products/speech-to-speech",
+            "/products/document-ai",
+            "/products/voice-agents",
+            "/products/content-studio",
+            "/products/edge",
+            "/use-cases",
+            "/pricing",
+            "/developers",
+            "/security",
+        )
+        sitemap_txt = sitemap_path.read_text(encoding="utf-8") if sitemap_path.is_file() else ""
+        app_tsx_txt = app_tsx_path.read_text(encoding="utf-8") if app_tsx_path.is_file() else ""
+        routes_ok = all(r in sitemap_txt and r in app_tsx_txt for r in expected_routes)
+
+        dist_dir = web_dir / "dist"
+        dist_index = dist_dir / "index.html"
+        dist_assets_dir = dist_dir / "assets"
+        dist_assets = list(dist_assets_dir.glob("*.js")) if dist_assets_dir.is_dir() else []
+        cdn_banned = ("cdn.jsdelivr.net", "unpkg.com", "cdnjs.cloudflare.com", "esm.sh")
+        no_cdn_ok = dist_index.is_file() and len(dist_assets) >= 1
+        if no_cdn_ok:
+            bundle_blob = dist_index.read_text(encoding="utf-8") + "".join(
+                a.read_text(encoding="utf-8", errors="ignore") for a in dist_assets
+            )
+            no_cdn_ok = not any(bad in bundle_blob for bad in cdn_banned)
+
+        # Verify S2S latency recovery helpers & thread budget
+        intact = split_mt_streaming_clauses("confirmed my railway ticket from Kanpur to Chennai")
+        split_multi = split_mt_streaming_clauses(
+            "I am going to Kanpur tomorrow and then I will travel onward to Chennai"
+        )
+        asr_probe = IndicConformerSherpaASR(cache_dir=self.repo_root / "benchmarks")
+        latency_fix_ok = (
+            len(intact) == 1
+            and len(split_multi) >= 2
+            and asr_probe.num_threads <= 2
+        )
+
+        mobile_ci_txt = (
+            self.repo_root / ".github" / "workflows" / "build_mobile.yml"
+        ).read_text(encoding="utf-8")
+        mobile_frozen_ok = "branches:" not in mobile_ci_txt
+
+        passed = all(
+            (
+                scaffold_ok,
+                config_ok,
+                csp_ok,
+                routes_ok,
+                no_cdn_ok,
+                latency_fix_ok,
+                mobile_frozen_ok,
+            )
+        )
+        return GateResult(
+            gate_id="gate_17",
+            name="Flagship Multi-Page React/Three.js Web Platform, Strict CSP & S2S Recovery",
+            passed=passed,
+            duration_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+            summary=(
+                f"scaffold={scaffold_ok}, csp={csp_ok}, routes10={routes_ok}, "
+                f"dist_nocdn={no_cdn_ok}, latency={latency_fix_ok}, "
+                f"mobile_frozen={mobile_frozen_ok}"
+            ),
+            details={
+                "scaffold_ok": scaffold_ok,
+                "config_ok": config_ok,
+                "csp_ok": csp_ok,
+                "routes_ok": routes_ok,
+                "no_cdn_ok": no_cdn_ok,
+                "latency_fix_ok": latency_fix_ok,
+                "mobile_frozen_ok": mobile_frozen_ok,
+            },
+        )
+
 
 def build_cli_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Run VaaniSetu Google-grade 16-gate evaluation & security harness."
+        description="Run VaaniSetu Google-grade 17-gate evaluation & security harness."
     )
     parser.add_argument("--mode", choices=["local", "live"], default="local")
     parser.add_argument("--backend-url", default="")

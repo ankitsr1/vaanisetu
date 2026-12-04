@@ -1,0 +1,174 @@
+@import "@fontsource/instrument-serif/400.css";
+@import "@fontsource/instrument-serif/400-italic.css";
+@import "@fontsource/plus-jakarta-sans/400.css";
+@import "@fontsource/plus-jakarta-sans/500.css";
+@import "@fontsource/plus-jakarta-sans/600.css";
+@import "@fontsource/plus-jakarta-sans/700.css";
+@import "@fontsource/jetbrains-mono/400.css";
+@import "@fontsource/jetbrains-mono/600.css";
+@import "tailwindcss";
+
+:root,
+html[data-theme="light"] {
+  color-scheme: light;
+  --bg-canvas: #fdfbf7;
+  --bg-surface: rgba(255, 255, 255, 0.88);
+  --bg-surface-solid: #ffffff;
+  --bg-subtle: #f4f0e8;
+  --bg-nav: rgba(253, 251, 247, 0.84);
+  --ink-primary: #0e172e;
+  --ink-secondary: #334155;
+  --ink-muted: #64748b;
+  --brand-saffron: #f26419;
+  --brand-saffron-hover: #d9520e;
+  --brand-saffron-soft: rgba(242, 100, 25, 0.11);
+  --brand-indigo: #14244b;
+  --brand-blue: #2563eb;
+  --brand-blue-soft: rgba(37, 99, 235, 0.1);
+  --brand-emerald: #059669;
+  --brand-emerald-soft: rgba(5, 150, 105, 0.12);
+  --border-hairline: rgba(15, 23, 42, 0.09);
+  --border-strong: rgba(15, 23, 42, 0.18);
+  --dot-color: rgba(15, 23, 42, 0.065);
+  --shadow-card: 0 10px 34px -12px rgba(15, 23, 42, 0.08), 0 1px 2px rgba(15, 23, 42, 0.04);
+  --shadow-float: 0 24px 60px -16px rgba(15, 23, 42, 0.18);
+  --aura-1: rgba(242, 100, 25, 0.36);
+  --aura-2: rgba(251, 146, 60, 0.24);
+  --aura-3: rgba(99, 102, 241, 0.22);
+}
+
+html[data-theme="dark"] {
+  color-scheme: dark;
+  --bg-canvas: #050814;
+  --bg-surface: rgba(13, 21, 44, 0.8);
+  --bg-surface-solid: #0d152c;
+  --bg-subtle: rgba(23, 36, 72, 0.65);
+  --bg-nav: rgba(5, 8, 20, 0.82);
+  --ink-primary: #f8fafc;
+  --ink-secondary: #cbd5e1;
+  --ink-muted: #94a3b8;
+  --brand-saffron: #ff7a33;
+  --brand-saffron-hover: #f26419;
+  --brand-saffron-soft: rgba(255, 122, 51, 0.16);
+  --brand-indigo: #e2e8f0;
+  --brand-blue: #60a5fa;
+  --brand-blue-soft: rgba(96, 165, 250, 0.15);
+  --brand-emerald: #10b981;
+  --brand-emerald-soft: rgba(16, 185, 129, 0.16);
+  --border-hairline: rgba(148, 163, 184, 0.16);
+  --border-strong: rgba(148, 163, 184, 0.28);
+  --dot-color: rgba(148, 163, 184, 0.08);
+  --shadow-card: 0 14px 40px -14px rgba(0, 0, 0, 0.55);
+  --shadow-float: 0 28px 70px -16px rgba(0, 0, 0, 0.72);
+  --aura-1: rgba(242, 100, 25, 0.28);
+  --aura-2: rgba(59, 130, 246, 0.24);
+  --aura-3: rgba(16, 185, 129, 0.18);
+}
+
+@layer base {
+  html {
+    scroll-behavior: smooth;
+    font-size: 16px;
+  }
+
+  body {
+    font-family:
+      "Plus Jakarta Sans",
+      "Noto Sans Devanagari",
+      "Noto Sans Tamil",
+      "Noto Sans Telugu",
+      "Noto Sans Bengali",
+      "Noto Sans Gujarati",
+      "Noto Sans Gurmukhi",
+      "Noto Sans Kannada",
+      "Noto Sans Malayalam",
+      "Noto Sans Oriya",
+      "Noto Sans Ol Chiki",
+      "Noto Nastaliq Urdu",
+      system-ui,
+      sans-serif;
+    background-color: var(--bg-canvas);
+    color: var(--ink-primary);
+    line-height: 1.55;
+    overflow-x: clip;
+    transition: background-color 0.25s ease, color 0.25s ease;
+    background-image: radial-gradient(var(--dot-color) 1.2px, transparent 1.2px);
+    background-size: 24px 24px;
+  }
+}
+
+.font-display {
+  font-family: "Instrument Serif", Georgia, serif;
+  font-weight: 400;
+  letter-spacing: -0.025em;
+}
+
+.font-mono-tabular {
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.indic-safe {
+  line-height: 1.52;
+}
+
+.sovereign-aura {
+  position: fixed;
+  inset: 0 0 auto 0;
+  height: 620px;
+  pointer-events: none;
+  z-index: 0;
+  background:
+    radial-gradient(65% 75% at 50% -12%, var(--aura-1) 0%, transparent 68%),
+    radial-gradient(45% 65% at 15% 15%, var(--aura-2) 0%, transparent 65%),
+    radial-gradient(50% 65% at 85% 22%, var(--aura-3) 0%, transparent 68%);
+  filter: blur(28px);
+}
+
+.vs-card {
+  background: var(--bg-surface);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1px solid var(--border-hairline);
+  border-radius: 20px;
+  box-shadow: var(--shadow-card);
+  transition: transform 0.22s ease, border-color 0.22s ease, box-shadow 0.22s ease;
+}
+
+.vs-card-hover:hover {
+  transform: translateY(-3px);
+  border-color: rgba(242, 100, 25, 0.45);
+  box-shadow: 0 22px 46px -16px rgba(242, 100, 25, 0.16);
+}
+
+.vs-input,
+.vs-select,
+.vs-textarea {
+  width: 100%;
+  padding: 10px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface-solid);
+  color: var(--ink-primary);
+  font-size: 0.92rem;
+  line-height: 1.45;
+  transition: border-color 0.18s ease, box-shadow 0.18s ease;
+}
+
+.vs-input:focus,
+.vs-select:focus,
+.vs-textarea:focus {
+  outline: none;
+  border-color: var(--brand-saffron);
+  box-shadow: 0 0 0 3px var(--brand-saffron-soft);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

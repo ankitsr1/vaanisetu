@@ -19,7 +19,7 @@ INDIAN_DOMAIN_GLOSSARY: dict[str, str] = {
 }
 
 _INDIAN_PHONETIC_REPLACEMENTS: tuple[tuple[re.Pattern[str], str], ...] = (
-    (re.compile(r"\b(?:knpoor|kanpoor|kanpor|kanpur)\b", re.IGNORECASE), "Kanpur"),
+    (re.compile(r"\b(?:knpo|knpoor|kanpoor|kanpor|kanpu|kanpr|kanpur)\b", re.IGNORECASE), "Kanpur"),
     (re.compile(r"\b(?:chenai|chennay|chinai|chennai)\b", re.IGNORECASE), "Chennai"),
     (re.compile(r"\b(?:banglore|bangaluru|bengalooru|bengaluru)\b", re.IGNORECASE), "Bengaluru"),
     (re.compile(r"\b(?:hydrabad|haidarabad|hyderabad)\b", re.IGNORECASE), "Hyderabad"),

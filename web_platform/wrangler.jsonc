@@ -1,0 +1,12 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "vaanisetu",
+  "compatibility_date": "2026-12-03",
+  "pages_build_output_dir": "dist",
+  "kv_namespaces": [
+    {
+      "binding": "VAANISETU_RUNTIME",
+      "id": "3221229a1b084f6eb2fe9ca437fc77d3"
+    }
+  ]
+}

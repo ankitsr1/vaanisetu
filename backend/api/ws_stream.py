@@ -30,7 +30,7 @@ from backend.api.voice_agents import create_voice_agents_router
 from backend.core.hometown_resolver import HometownMatch, HometownResolver
 from backend.core.model_gateway import InferenceGateway, ModelRegistry
 from backend.pipeline.asr_lid import IndicTranscribeASR
-from backend.pipeline.clause_chunker import split_clauses
+from backend.pipeline.clause_chunker import split_mt_streaming_clauses
 from backend.pipeline.interfaces import (
     BaseASR,
     BaseMT,
@@ -286,7 +286,7 @@ class S2SSessionHandler:
                     tgt_info.flores_code,
                 )
 
-            src_clauses = split_clauses(mt_input, min_clause_chars=10)
+            src_clauses = split_mt_streaming_clauses(mt_input, min_clause_chars=10)
             loop = asyncio.get_running_loop()
             chunk_queue: asyncio.Queue[TTSChunk | BaseException | None] = asyncio.Queue()
 
@@ -700,7 +700,7 @@ def create_app(
         return {
             "status": "ok",
             "version": "1.0.0",
-            "platform_version": "1.9.0",
+            "platform_version": "2.0.0",
             "brand": "VaaniSetu (वाणीसेतु · वाणीसेतुः)",
             "canonical_url": "https://vaanisetu.pages.dev",
             "organization": "Quantum Mind Network",
@@ -773,7 +773,7 @@ def create_app(
             "models_loaded": True,
             "runtime_ready": rt is not None,
             "version": "1.0.0",
-            "platform_version": "1.9.0",
+            "platform_version": "2.0.0",
             "brand": "VaaniSetu (वाणीसेतु · वाणीसेतुः)",
             "warm_ms": warm_ms,
             "vram": model_registry.snapshot()["vram"],

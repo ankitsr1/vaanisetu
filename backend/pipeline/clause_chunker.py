@@ -51,6 +51,40 @@ def split_clauses(text: str, *, min_clause_chars: int = 8) -> list[str]:
     return merged
 
 
+_MT_CONJUNCTION_RE = re.compile(
+    r"\s+(?=(?:and|but|so|because|then|while|और|लेकिन|मगर|तो|क्योंकि|फिर|तथा)\b)",
+    re.IGNORECASE,
+)
+
+
+def split_mt_streaming_clauses(
+    text: str,
+    *,
+    min_clause_chars: int = 10,
+    min_prefix_words: int = 3,
+) -> list[str]:
+    """Split input text at punctuation or safe coordinating conjunctions for MT->TTS overlap.
+
+    Keeps simple single clauses (like "confirmed my railway ticket from Kanpur to Chennai")
+    intact so Indic SOV word order is preserved, while allowing multi-clause unpunctuated
+    spoken turns to start synthesizing Clause 1 before trailing clauses finish translating.
+    """
+    base = split_clauses(text, min_clause_chars=min_clause_chars)
+    if len(base) >= 2:
+        return base
+    cleaned = base[0] if base else re.sub(r"\s+", " ", text.strip())
+    words = cleaned.split()
+    if len(words) < 7 or len(cleaned) < 36:
+        return [cleaned] if cleaned else []
+
+    for match in _MT_CONJUNCTION_RE.finditer(cleaned):
+        prefix = cleaned[: match.start()].strip()
+        rest = cleaned[match.start() :].strip()
+        if len(prefix.split()) >= min_prefix_words and len(rest.split()) >= min_prefix_words:
+            return [prefix, rest]
+    return [cleaned]
+
+
 def split_streaming_clauses(
     text: str,
     *,

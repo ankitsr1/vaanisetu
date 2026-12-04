@@ -88,6 +88,12 @@ def test_indian_phonetic_normalizer_fixes_city_and_domain_slips() -> None:
     assert "UPI" in res
     assert "IRCTC" in res
 
+    knpo_res = normalize_indian_asr_text(
+        "confirmed my railway ticket from Knpo to Chennai",
+        detected_lang="en",
+    )
+    assert "Kanpur" in knpo_res
+
     hi_untouched = normalize_indian_asr_text("नमस्ते कानपुर", detected_lang="hi")
     assert hi_untouched == "नमस्ते कानपुर"
 

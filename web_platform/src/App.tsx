@@ -1,0 +1,77 @@
+import React, { useEffect } from 'react';
+import { BrowserRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom';
+import { PlatformProvider } from './context/PlatformContext';
+import { Navbar } from './components/Navbar';
+import { Footer } from './components/Footer';
+import { HomePage } from './pages/HomePage';
+import { SpeechToSpeechPage } from './pages/SpeechToSpeechPage';
+import { DocumentAiPage } from './pages/DocumentAiPage';
+import { VoiceAgentsPage } from './pages/VoiceAgentsPage';
+import { ContentStudioPage } from './pages/ContentStudioPage';
+import { EdgePacksPage } from './pages/EdgePacksPage';
+import { UseCasesPage } from './pages/UseCasesPage';
+import { PricingPage } from './pages/PricingPage';
+import { DevelopersPage } from './pages/DevelopersPage';
+import { SecurityPage } from './pages/SecurityPage';
+
+const ROUTE_TITLES: Record<string, string> = {
+  '/': 'VaaniSetu (वाणीसेतु) — India’s Sovereign Voice, Document & Agent AI Across 22 Languages',
+  '/products/speech-to-speech': 'Speech-to-Speech Hub (22 Languages + EN) — VaaniSetu',
+  '/products/document-ai': '5-Pillar Document AI Studio — VaaniSetu',
+  '/products/voice-agents': 'TRAI-Guarded Voice Agent Studio — VaaniSetu',
+  '/products/content-studio': 'Content Studio (Voices · Dubbing · Cloning) — VaaniSetu',
+  '/products/edge': 'Offline Edge & 17 Verified Mobile Packs — VaaniSetu',
+  '/use-cases': 'Indian Vertical Playbooks & Unit Economics — VaaniSetu',
+  '/pricing': 'Pricing & Hybrid Edge Cost Calculator — VaaniSetu',
+  '/developers': 'Developers, Model Registry & 10-Tool MCP — VaaniSetu',
+  '/security': 'Security, DPDP Zero-Storage & Air-Gapped L4 — VaaniSetu',
+};
+
+const ScrollAndTitleManager: React.FC = () => {
+  const { pathname } = useLocation();
+  useEffect(() => {
+    document.title = ROUTE_TITLES[pathname] ?? ROUTE_TITLES['/'];
+    window.scrollTo(0, 0);
+  }, [pathname]);
+  return null;
+};
+
+export const AppRoutes: React.FC = () => (
+  <div className="relative min-h-screen">
+    <div className="sovereign-aura" aria-hidden="true" />
+    <Navbar />
+    <main className="relative z-10">
+      <Routes>
+        <Route path="/" element={<HomePage />} />
+        <Route path="/products/speech-to-speech" element={<SpeechToSpeechPage />} />
+        <Route path="/products/document-ai" element={<DocumentAiPage />} />
+        <Route path="/products/voice-agents" element={<VoiceAgentsPage />} />
+        <Route path="/products/content-studio" element={<ContentStudioPage />} />
+        <Route path="/products/edge" element={<EdgePacksPage />} />
+        <Route path="/use-cases" element={<UseCasesPage />} />
+        <Route path="/pricing" element={<PricingPage />} />
+        <Route path="/developers" element={<DevelopersPage />} />
+        <Route path="/security" element={<SecurityPage />} />
+
+        {/* Clean redirects for legacy Phase 18 semantic HTML routes */}
+        <Route path="/speech-to-speech.html" element={<Navigate to="/products/speech-to-speech" replace />} />
+        <Route path="/document-ai.html" element={<Navigate to="/products/document-ai" replace />} />
+        <Route path="/voice-agents.html" element={<Navigate to="/products/voice-agents" replace />} />
+        <Route path="/developers.html" element={<Navigate to="/developers" replace />} />
+        <Route path="*" element={<Navigate to="/" replace />} />
+      </Routes>
+    </main>
+    <Footer />
+  </div>
+);
+
+export const App: React.FC = () => (
+  <PlatformProvider>
+    <BrowserRouter>
+      <ScrollAndTitleManager />
+      <AppRoutes />
+    </BrowserRouter>
+  </PlatformProvider>
+);
+
+export default App;
