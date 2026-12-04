@@ -107,15 +107,38 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const [waveState, setWaveState] = useState<WaveState>('idle');
   const [toastMessage, setToastMessage] = useState<string>('');
   const toastTimer = useRef<number | null>(null);
+  const mountedRef = useRef<boolean>(true);
+  const kvAbortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (toastTimer.current) {
+        window.clearTimeout(toastTimer.current);
+        toastTimer.current = null;
+      }
+      if (kvAbortRef.current) {
+        kvAbortRef.current.abort();
+        kvAbortRef.current = null;
+      }
+    };
+  }, []);
 
   const toast = useCallback((msg: string) => {
+    if (!mountedRef.current || typeof window === 'undefined') return;
     setToastMessage(msg);
     if (toastTimer.current) window.clearTimeout(toastTimer.current);
-    toastTimer.current = window.setTimeout(() => setToastMessage(''), 3400);
+    toastTimer.current = window.setTimeout(() => {
+      if (mountedRef.current && typeof window !== 'undefined') {
+        setToastMessage('');
+      }
+    }, 3400);
   }, []);
 
   const audio = useMemo(() => new WebAudioEngine(), []);
   const applyBackend = useCallback((resolved: ResolvedBackend | null) => {
+    if (!mountedRef.current || typeof window === 'undefined') return;
     if (resolved) {
       setBackendHttp(resolved.httpUrl);
       setBackendWs(resolved.wsUrl);
@@ -132,9 +155,21 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const api = useMemo(() => new VaaniApiClient('', applyBackend), [applyBackend]);
 
   const refreshKV = useCallback(
-    async (manual = false) => {
+    async (manual = false, signal?: AbortSignal) => {
+      if (!mountedRef.current || typeof window === 'undefined') return null;
+      let localController: AbortController | null = null;
+      let activeSignal = signal;
+      if (!activeSignal) {
+        kvAbortRef.current?.abort();
+        localController = new AbortController();
+        kvAbortRef.current = localController;
+        activeSignal = localController.signal;
+      }
       if (manual) setBackendStatus('connecting');
-      const resolved = await discoverBackendFromKV();
+      const resolved = await discoverBackendFromKV(activeSignal);
+      if (!mountedRef.current || activeSignal.aborted || typeof window === 'undefined') {
+        return resolved;
+      }
       api.setHttpBase(resolved?.httpUrl || '');
       applyBackend(resolved);
       if (manual) {
@@ -150,12 +185,20 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   );
 
   useEffect(() => {
-    document.documentElement.setAttribute('data-theme', theme);
+    if (typeof document !== 'undefined') {
+      document.documentElement.setAttribute('data-theme', theme);
+    }
     writeStored(STORAGE_KEYS.theme, theme);
   }, [theme]);
 
   useEffect(() => {
-    void refreshKV(false);
+    const controller = new AbortController();
+    kvAbortRef.current?.abort();
+    kvAbortRef.current = controller;
+    void refreshKV(false, controller.signal);
+    return () => {
+      controller.abort();
+    };
   }, [refreshKV]);
 
   const toggleTheme = useCallback(() => {

@@ -18,8 +18,8 @@ function renderAt(path: string) {
 }
 
 describe('VaaniSetu Flagship Multi-Page Web Platform (v2.0.0-web)', () => {
-  it('renders flagship home with light/dark toggle, 3D toggle, trust strip & calculator', () => {
-    renderAt('/');
+  it('renders flagship home with light/dark toggle, 3D toggle, trust strip & calculator', async () => {
+    const { unmount } = renderAt('/');
     expect(screen.getByText(/Built for All of India/i)).toBeInTheDocument();
     expect(screen.getByTestId('home-trust-strip')).toBeInTheDocument();
 
@@ -30,14 +30,16 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.0.0-web)', () => {
 
     fireEvent.click(screen.getByTestId('toggle-3d-btn'));
     expect(localStorage.getItem(STORAGE_KEYS.visuals3d)).toBe('lite');
+    unmount();
   });
 
-  it('migrates legacy schema v1 asr_mode="transcribe" cleanly to "translate"', () => {
+  it('migrates legacy schema v1 asr_mode="transcribe" cleanly to "translate"', async () => {
     localStorage.clear();
     localStorage.setItem(STORAGE_KEYS.asrMode, '"transcribe"');
-    renderAt('/products/speech-to-speech');
+    const { unmount } = renderAt('/products/speech-to-speech');
     expect(localStorage.getItem(STORAGE_KEYS.schemaVersion)).toBe('2');
     expect(localStorage.getItem(STORAGE_KEYS.asrMode)).toBe('translate');
+    unmount();
   });
 
   it('computes Pricing Savings Calculator & resolves 6-digit PIN codes accurately', () => {

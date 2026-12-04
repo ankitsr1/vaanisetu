@@ -26,7 +26,6 @@ venv/
 *.wav
 !app_mobile_web/assets/demo_audio/*.wav
 !web_platform/public/assets/demo_audio/*.wav
-!web_platform/public/assets/assets/demo_audio/*.wav
 *.mp3
 *.flac
 *.ogg

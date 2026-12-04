@@ -83,22 +83,35 @@ async function fetchWithTimeout(
   url: string,
   init: RequestInit = {},
   timeoutMs = 7500,
+  externalSignal?: AbortSignal,
 ): Promise<Response> {
   const ctrl = new AbortController();
+  const onAbort = () => ctrl.abort();
+  if (externalSignal?.aborted) {
+    ctrl.abort();
+  } else if (externalSignal) {
+    externalSignal.addEventListener('abort', onAbort, { once: true });
+  }
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
     return await fetch(url, { ...init, signal: ctrl.signal });
   } finally {
     clearTimeout(timer);
+    if (externalSignal) {
+      externalSignal.removeEventListener('abort', onAbort);
+    }
   }
 }
 
-export async function probeHealth(wsOrHttp: string): Promise<{ ok: boolean; rttMs: number; platformVersion?: string }> {
+export async function probeHealth(
+  wsOrHttp: string,
+  signal?: AbortSignal,
+): Promise<{ ok: boolean; rttMs: number; platformVersion?: string }> {
   const httpBase = toHttpUrl(wsOrHttp);
-  if (!httpBase) return { ok: false, rttMs: 0 };
+  if (!httpBase || signal?.aborted) return { ok: false, rttMs: 0 };
   const t0 = performance.now();
   try {
-    const resp = await fetchWithTimeout(`${httpBase}/health`, { cache: 'no-store' }, 4500);
+    const resp = await fetchWithTimeout(`${httpBase}/health`, { cache: 'no-store' }, 4500, signal);
     if (!resp.ok) return { ok: false, rttMs: 0 };
     const body = (await resp.json()) as { status?: string; platform_version?: string };
     return {
@@ -111,7 +124,8 @@ export async function probeHealth(wsOrHttp: string): Promise<{ ok: boolean; rttM
   }
 }
 
-export async function discoverBackendFromKV(): Promise<ResolvedBackend | null> {
+export async function discoverBackendFromKV(signal?: AbortSignal): Promise<ResolvedBackend | null> {
+  if (typeof window === 'undefined' || signal?.aborted) return null;
   // 1. Check explicit ?backend= query override
   let queryOverride = '';
   try {
@@ -121,7 +135,8 @@ export async function discoverBackendFromKV(): Promise<ResolvedBackend | null> {
     queryOverride = '';
   }
   if (queryOverride) {
-    const res = await probeHealth(queryOverride);
+    const res = await probeHealth(queryOverride, signal);
+    if (signal?.aborted) return null;
     if (res.ok) {
       const wsUrl = toWsUrl(queryOverride);
       const httpUrl = toHttpUrl(queryOverride);
@@ -147,7 +162,8 @@ export async function discoverBackendFromKV(): Promise<ResolvedBackend | null> {
   }
 
   if (cachedOverride && !isEphemeralTunnel(cachedOverride)) {
-    const res = await probeHealth(cachedOverride);
+    const res = await probeHealth(cachedOverride, signal);
+    if (signal?.aborted) return null;
     if (res.ok) {
       return {
         wsUrl: toWsUrl(cachedOverride),
@@ -160,12 +176,19 @@ export async function discoverBackendFromKV(): Promise<ResolvedBackend | null> {
   }
 
   try {
-    const kvResp = await fetchWithTimeout(`/runtime-config.json?ts=${Date.now()}`, { cache: 'no-store' }, 5000);
+    const kvResp = await fetchWithTimeout(
+      `/runtime-config.json?ts=${Date.now()}`,
+      { cache: 'no-store' },
+      5000,
+      signal,
+    );
+    if (signal?.aborted) return null;
     if (kvResp.ok) {
       const cfg = (await kvResp.json()) as RuntimeConfigJson;
       const kvUrl = (cfg.backend_ws_url || cfg.backendUrl || '').trim();
       if (kvUrl) {
-        const health = await probeHealth(kvUrl);
+        const health = await probeHealth(kvUrl, signal);
+        if (signal?.aborted) return null;
         if (health.ok) {
           const wsUrl = toWsUrl(kvUrl);
           try {
@@ -188,8 +211,10 @@ export async function discoverBackendFromKV(): Promise<ResolvedBackend | null> {
   }
 
   // 3. Stale cached ephemeral tunnel check + auto-heal clear
+  if (signal?.aborted) return null;
   if (cachedOverride) {
-    const res = await probeHealth(cachedOverride);
+    const res = await probeHealth(cachedOverride, signal);
+    if (signal?.aborted) return null;
     if (res.ok) {
       return {
         wsUrl: toWsUrl(cachedOverride),
