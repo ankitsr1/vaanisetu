@@ -896,7 +896,7 @@ def _route_openai_vlm_endpoint(
     *,
     image: Image.Image,
     category: str,
-    timeout_s: float = 25.0,
+    timeout_s: float = 45.0,
 ) -> dict[str, Any] | None:
     """Stage 2 pluggable HTTP VLM caller for Ollama (GLM-OCR) or vLLM (PaddleOCR-VL-1.8).
 
@@ -938,7 +938,7 @@ def _route_openai_vlm_endpoint(
         return None
 
     prepped = image.copy()
-    prepped.thumbnail((1600, 1600), Image.Resampling.LANCZOS)
+    prepped.thumbnail((1024, 1024), Image.Resampling.LANCZOS)
     buf = io.BytesIO()
     prepped.save(buf, format="JPEG", quality=88)
     b64_img = base64.b64encode(buf.getvalue()).decode("ascii")

@@ -210,8 +210,8 @@ def _start_ollama_vlm_with_cache() -> subprocess.Popen[bytes] | None:
             check=False,
             timeout=240,
         )
-    os.environ["VAANISETU_VLM_BASE_URL"] = "http://127.0.0.1:11434/v1"
-    os.environ["VAANISETU_VLM_MODEL"] = "glm-ocr:q8_0"
+    os.environ["VAANISETU_GLM_OCR_URL"] = "http://127.0.0.1:11434/v1"
+    os.environ["VAANISETU_GLM_OCR_MODEL"] = "glm-ocr:q8_0"
     return proc
 
 
