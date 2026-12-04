@@ -1,32 +1,32 @@
 {
   "mode": "local",
-  "generated_at": "2026-12-04T12:16:40.478496+00:00",
+  "generated_at": "2026-12-04T13:04:04.984073+00:00",
   "overall_passed": true,
-  "total_duration_ms": 81961.77,
+  "total_duration_ms": 87015.0,
   "gates": [
     {
       "gate_id": "gate_1",
       "name": "Static Analysis, Pytest Zero-Warning & Source Footprint",
       "passed": true,
-      "duration_ms": 69809.82,
-      "summary": "ruff=OK, pytest=162 passed (0 warnings), tracked=8.349 MB (288 files)",
+      "duration_ms": 70518.81,
+      "summary": "ruff=OK, pytest=167 passed (0 warnings), tracked=9.064 MB (298 files)",
       "details": {
         "ruff_ok": true,
         "ruff_output": "All checks passed!",
         "pytest_skipped": false,
         "pytest_ok": true,
-        "passed_count": 162,
+        "passed_count": 167,
         "warnings_count": 0,
-        "pytest_tail": "162 passed in 65.70s (0:01:05)",
-        "tracked_files": 288,
-        "tracked_mb": 8.349
+        "pytest_tail": "167 passed in 67.73s (0:01:07)",
+        "tracked_files": 298,
+        "tracked_mb": 9.064
       }
     },
     {
       "gate_id": "gate_2",
       "name": "Deterministic S2S E2E Streaming & Script Integrity",
       "passed": true,
-      "duration_ms": 369.44,
+      "duration_ms": 158.73,
       "summary": "4/4 S2S routes passed",
       "details": {
         "routes": [
@@ -38,7 +38,7 @@
             "mt_text": "வணக்கம், தயவுசெய்து OPD-இல் உதவுங்கள்.",
             "script_ok": true,
             "pcm_bytes": 16800,
-            "latency_ms": 95.31,
+            "latency_ms": 48.22,
             "error": "",
             "ok": true
           },
@@ -50,7 +50,7 @@
             "mt_text": "नमस्ते, कृपया OPD में मदद करें।",
             "script_ok": true,
             "pcm_bytes": 16800,
-            "latency_ms": 19.87,
+            "latency_ms": 11.48,
             "error": "",
             "ok": true
           },
@@ -62,7 +62,7 @@
             "mt_text": "नमस्ते, कृपया OPD में मदद करें।",
             "script_ok": true,
             "pcm_bytes": 16800,
-            "latency_ms": 22.63,
+            "latency_ms": 10.68,
             "error": "",
             "ok": true
           },
@@ -74,7 +74,7 @@
             "mt_text": "नमस्ते, कृपया OPD में मदद करें।",
             "script_ok": true,
             "pcm_bytes": 16800,
-            "latency_ms": 24.52,
+            "latency_ms": 12.16,
             "error": "",
             "ok": true
           }
@@ -86,7 +86,7 @@
       "gate_id": "gate_3",
       "name": "IP License Cleanliness, 17-Pack Parity & Demo WAV Integrity",
       "passed": true,
-      "duration_ms": 3.05,
+      "duration_ms": 1.84,
       "summary": "parity=True, packs=17, nc_blocked=True, wavs=True",
       "details": {
         "manifest_parity": true,
@@ -122,7 +122,7 @@
       "gate_id": "gate_4",
       "name": "Cybersecurity Hygiene, Manifest Hardening & Origin Guards",
       "passed": true,
-      "duration_ms": 2150.67,
+      "duration_ms": 984.39,
       "summary": "secrets=0, android_cleartext_false=True, web_headers=True, evil_origin_403=True",
       "details": {
         "secret_hits": [],
@@ -135,8 +135,8 @@
       "gate_id": "gate_5",
       "name": "Dead-Link Audit & Anti-404 UI CTA Policy",
       "passed": true,
-      "duration_ms": 1.15,
-      "summary": "hf_sandbox_hidden=True, apk_cta=True, probed_urls=0, links_ok=True",
+      "duration_ms": 4917.59,
+      "summary": "hf_sandbox_hidden=True, apk_cta=True, probed_urls=14, links_ok=True",
       "details": {
         "hf_sandbox_gated_off": true,
         "apk_release_cta_present": true,
@@ -159,7 +159,22 @@
           "https://vaanisetu.pages.dev/voice-agents.html",
           "https://vaanisetu.pages.dev/developers.html"
         ],
-        "probed_statuses": {},
+        "probed_statuses": {
+          "https://vaanisetu.pages.dev": 200,
+          "https://www.quantummindnetwork.com": 200,
+          "https://huggingface.co/ankitsrhbtu/vaanisetu-edge-packs/resolve/main/phase3_pack_manifest.json": 200,
+          "https://huggingface.co/ankitsrhbtu/bhashasetu-edge-packs/resolve/main/phase3_pack_manifest.json": 200,
+          "https://vaanisetu.pages.dev/": 200,
+          "https://vaanisetu.pages.dev/og-image.png": 200,
+          "https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=JetBrains+Mono:wght@400;500;700&family=Noto+Nastaliq+Urdu:wght@400;600&family=Noto+Sans+Bengali:wght@400;600&family=Noto+Sans+Devanagari:wght@400;600&family=Noto+Sans+Gujarati:wght@400;600&family=Noto+Sans+Gurmukhi:wght@400;600&family=Noto+Sans+Kannada:wght@400;600&family=Noto+Sans+Malayalam:wght@400;600&family=Noto+Sans+Ol+Chiki:wght@400;600&family=Noto+Sans+Oriya:wght@400;600&family=Noto+Sans+Tamil:wght@400;600&family=Noto+Sans+Telugu:wght@400;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap": 200,
+          "https://schema.org": 200,
+          "https://www.quantummindnetwork.com/#org": 200,
+          "https://vaanisetu.pages.dev/speech-to-speech.html": 200,
+          "https://vaanisetu.pages.dev/document-ai.html": 200,
+          "https://vaanisetu.pages.dev/voice-agents.html": 200,
+          "https://vaanisetu.pages.dev/developers.html": 200,
+          "https://github.com/ankitsr1/vaanisetu": 200
+        },
         "live_web_verified": false
       }
     },
@@ -167,7 +182,7 @@
       "gate_id": "gate_6",
       "name": "Scorecard & Audit Artifact Emission",
       "passed": true,
-      "duration_ms": 1.06,
+      "duration_ms": 0.71,
       "summary": "Wrote harness_scorecard.json and HARNESS_SCORECARD.md",
       "details": {
         "json_path": "D:\\Projects\\Speechtospeech\\benchmarks\\harness_scorecard.json",
@@ -178,7 +193,7 @@
       "gate_id": "gate_7",
       "name": "Document AI OCR, Tables, PII Masking, Export, Q&A & Read-Aloud",
       "passed": true,
-      "duration_ms": 632.36,
+      "duration_ms": 520.62,
       "summary": "pdf=200, tables=True, pii=True, xss_esc=True, spoof=415, speak_hz=24000, docx=True, qa=True",
       "details": {
         "pdf_status": 200,
@@ -199,7 +214,7 @@
       "gate_id": "gate_8",
       "name": "Blur Enhancer, Indian Checksums, Office Stage-0 & Scene Mode",
       "passed": true,
-      "duration_ms": 2844.71,
+      "duration_ms": 3843.65,
       "summary": "blur=True, checksums=True, math=True, html=True, scene=True",
       "details": {
         "blur_ok": true,
@@ -213,7 +228,7 @@
       "gate_id": "gate_9",
       "name": "Interactive BBoxes, Voice-Note S2S, Android OS Intents & vaanisetu-mcp",
       "passed": true,
-      "duration_ms": 405.58,
+      "duration_ms": 394.75,
       "summary": "index=True, bboxes=True, previews=True, audio=True, spoof415=True, mcp=True, android=True",
       "details": {
         "page_index_ok": true,
@@ -241,7 +256,7 @@
       "gate_id": "gate_10",
       "name": "5-Pillar Doc AI, XLSX Export, 7-Tool MCP & Paused Mobile CI",
       "passed": true,
-      "duration_ms": 712.87,
+      "duration_ms": 570.18,
       "summary": "extract=True, null_absent=True, classify=True, split=True, batch_tx=True, xlsx=True, mcp7=True, mobile_paused=True",
       "details": {
         "extract_ok": true,
@@ -258,7 +273,7 @@
       "gate_id": "gate_11",
       "name": "Acyclic Code Graph & TRAI-Guarded Voice Agent Studio",
       "passed": true,
-      "duration_ms": 807.89,
+      "duration_ms": 687.4,
       "summary": "graph=True, agents=True, autobuild=True, ab=True, trai_night=True, trai_dnd=True, ws_call=True",
       "details": {
         "graph_ok": true,
@@ -275,7 +290,7 @@
       "gate_id": "gate_12",
       "name": "Own-Model Gateway, Content Studio, 3D WebGL Orb, 10-Tool MCP & SEO",
       "passed": true,
-      "duration_ms": 3655.79,
+      "duration_ms": 3702.79,
       "summary": "registry=True, prefs=True, studio_tts=True, cors_put=True, orb_js=True, seo=True, mcp10=True, clean_room=True",
       "details": {
         "registry_ok": true,
@@ -294,7 +309,7 @@
       "gate_id": "gate_13",
       "name": "Uncached S2S Streaming Cache, Chunking, VRAM Governor & Barge-In",
       "passed": true,
-      "duration_ms": 331.63,
+      "duration_ms": 275.74,
       "summary": "chunk=True, mt_cache=True, tts_bypass=True, ws_bypass=True, agent_barge=True, vram=True",
       "details": {
         "chunk_tuned_ok": true,
@@ -309,8 +324,8 @@
       "gate_id": "gate_14",
       "name": "SQLite WAL, Dub-Line, Self-Hosted Three.js, Strict CSP & Stitch Design",
       "passed": true,
-      "duration_ms": 216.83,
-      "summary": "sqlite_wal=True, dub_line=True, three_local=True, strict_csp=True, stitch=True, version_1_8_0=True",
+      "duration_ms": 191.7,
+      "summary": "sqlite_wal=True, dub_line=True, three_local=True, strict_csp=True, stitch=True, version_1_9_0=True",
       "details": {
         "sqlite_persist_ok": true,
         "dub_line_ok": true,
@@ -324,7 +339,7 @@
       "gate_id": "gate_15",
       "name": "Bundled OFL Fonts, GLSL 3D Orb, Auto-LID, KV Self-Heal & Web UX Polish",
       "passed": true,
-      "duration_ms": 1.77,
+      "duration_ms": 2.03,
       "summary": "fonts=True, glsl_orb=True, auto_lid=True, kv_self_heal=True, ui_polish=True",
       "details": {
         "fonts_ok": true,
@@ -333,6 +348,21 @@
         "auto_lid_ok": true,
         "kv_self_heal_ok": true,
         "ui_polish_ok": true
+      }
+    },
+    {
+      "gate_id": "gate_16",
+      "name": "Agent CRUD & Dedup, Indian Lexicon, Clause-1, Docs Pill & Schema v2",
+      "passed": true,
+      "duration_ms": 213.24,
+      "summary": "lexicon=True, clause_w3=True, dedup=True, delete_api=True, schema_v2=True, ui=True",
+      "details": {
+        "lexicon_ok": true,
+        "clause_split_ok": true,
+        "dedup_ok": true,
+        "delete_api_ok": true,
+        "schema_v2_backend_ok": true,
+        "flutter_rc_ok": true
       }
     }
   ]

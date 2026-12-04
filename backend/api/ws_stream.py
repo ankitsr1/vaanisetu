@@ -42,7 +42,7 @@ from backend.pipeline.interfaces import (
     VADSegment,
 )
 from backend.pipeline.punctuator import CadencePunctuator
-from backend.pipeline.register_agent import RegisterToneAdapter
+from backend.pipeline.register_agent import RegisterToneAdapter, normalize_indian_asr_text
 from backend.pipeline.translator import IsolatedIndicTrans2MT
 from backend.pipeline.tts_stream import IndicSpeakStreamingTTS
 from backend.pipeline.vad_endpointing import SileroVADEndpointing
@@ -228,8 +228,13 @@ class S2SSessionHandler:
             if cancel_event.is_set() or not asr_res.text.strip():
                 return
 
+            clean_asr_text = normalize_indian_asr_text(
+                asr_res.text,
+                detected_lang=asr_res.lang,
+                domain=self.domain,
+            )
             asr_display_text = self.tone_adapter.apply_asr_mode(
-                asr_res.text, mode=self.asr_mode, domain=self.domain
+                clean_asr_text, mode=self.asr_mode, domain=self.domain
             )
             await self._send_json(
                 {
@@ -244,10 +249,10 @@ class S2SSessionHandler:
                 return
 
             if self.asr_mode == "verbatim":
-                punctuated_text = asr_res.text.strip()
+                punctuated_text = clean_asr_text.strip()
             else:
                 punctuated_text = await asyncio.to_thread(
-                    self.runtime.punctuator.restore, asr_res.text, asr_res.lang
+                    self.runtime.punctuator.restore, clean_asr_text, asr_res.lang
                 )
             mt_input = self.tone_adapter.prepare_for_mt(
                 punctuated_text, tone=self.tone, domain=self.domain
@@ -671,7 +676,7 @@ def create_app(
             r"^https://([a-z0-9-]+\.)?(vaanisetu|bhashasetu-s2s)\.pages\.dev$"
             r"|^http://(localhost|127\.0\.0\.1)(:\d+)?$"
         ),
-        allow_methods=["GET", "POST", "PUT", "OPTIONS"],
+        allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
         allow_headers=["Authorization", "Content-Type", "X-API-Key", "X-VaaniSetu-Client-Id"],
     )
 
@@ -695,7 +700,7 @@ def create_app(
         return {
             "status": "ok",
             "version": "1.0.0",
-            "platform_version": "1.8.0",
+            "platform_version": "1.9.0",
             "brand": "VaaniSetu (वाणीसेतु · वाणीसेतुः)",
             "canonical_url": "https://vaanisetu.pages.dev",
             "organization": "Quantum Mind Network",
@@ -768,7 +773,7 @@ def create_app(
             "models_loaded": True,
             "runtime_ready": rt is not None,
             "version": "1.0.0",
-            "platform_version": "1.8.0",
+            "platform_version": "1.9.0",
             "brand": "VaaniSetu (वाणीसेतु · वाणीसेतुः)",
             "warm_ms": warm_ms,
             "vram": model_registry.snapshot()["vram"],

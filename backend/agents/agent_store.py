@@ -16,6 +16,15 @@ from backend.agents.compliance import (
 from backend.agents.graph_engine import AgentGraphRunner
 from backend.storage.sqlite_store import VaaniStateStore
 
+SEEDED_TEMPLATE_IDS: frozenset[str] = frozenset(
+    {
+        "agent_hospital_opd",
+        "agent_logistics_pod",
+        "agent_bfsi_trai",
+        "agent_railway_tourist",
+    }
+)
+
 
 def _make_template_opd() -> dict[str, Any]:
     return {
@@ -267,6 +276,7 @@ class AgentStore:
     def _hydrate_from_store(self) -> None:
         if self._state_store is None:
             return
+        self._state_store.deduplicate_agents(SEEDED_TEMPLATE_IDS)
         for saved in self._state_store.list_agents():
             aid = saved["agent_id"]
             self._agents[aid] = saved
@@ -337,6 +347,7 @@ class AgentStore:
                         "node_count": len(a["graph"].get("nodes") or []),
                         "publish_ready": validation["valid"],
                         "trai_dnd_enabled": bool(a["guardrails"].get("trai_dnd_enabled", True)),
+                        "is_template": a["agent_id"] in SEEDED_TEMPLATE_IDS,
                     }
                 )
             return out
@@ -348,7 +359,20 @@ class AgentStore:
                 raise KeyError(agent_id)
             payload = copy.deepcopy(a)
             payload["validation"] = validate_agent_publish(payload)
+            payload["is_template"] = agent_id in SEEDED_TEMPLATE_IDS
             return payload
+
+    def delete_agent(self, agent_id: str) -> bool:
+        if agent_id in SEEDED_TEMPLATE_IDS:
+            raise ValueError("Built-in template blueprints cannot be deleted")
+        with self._lock:
+            if agent_id not in self._agents:
+                raise KeyError(agent_id)
+            del self._agents[agent_id]
+            self._insights.pop(agent_id, None)
+        if self._state_store is not None:
+            self._state_store.delete_agent(agent_id)
+        return True
 
     def create_agent(self, data: dict[str, Any]) -> dict[str, Any]:
         aid = str(data.get("agent_id") or f"agent_{uuid.uuid4().hex[:8]}").strip()
@@ -451,6 +475,7 @@ class AgentStore:
         language: str = "hi",
         domain: str = "general",
         voice_persona: str = "charvi",
+        force_duplicate: bool = False,
     ) -> dict[str, Any]:
         """Generate a validated multi-node Voice Agent graph from plain English/Indic prompt."""
         lower = description.lower()
@@ -478,6 +503,30 @@ class AgentStore:
             tool_label = "Check PNR Status"
 
         short_title = " ".join(description.strip().split()[:6]).title() or "Auto Voice Agent"
+        expected_prompt = (
+            f"Own-model VaaniSetu Voice Agent built for: {description.strip()}. "
+            "Follow TRAI disclosures and concise 2-sentence turns."
+        )
+        if not force_duplicate:
+            norm_title = " ".join(short_title.lower().split())
+            norm_prompt = " ".join(expected_prompt.lower().split())
+            norm_lang = language.strip().lower()
+            existing_id: str | None = None
+            with self._lock:
+                for aid, existing in self._agents.items():
+                    if aid in SEEDED_TEMPLATE_IDS:
+                        continue
+                    ex_title = " ".join(str(existing.get("name", "")).lower().split())
+                    ex_prompt = " ".join(str(existing.get("system_prompt", "")).lower().split())
+                    ex_lang = str(existing.get("default_language", "hi")).strip().lower()
+                    if ex_title == norm_title and ex_prompt == norm_prompt and ex_lang == norm_lang:
+                        existing_id = aid
+                        break
+            if existing_id is not None:
+                return self.update_agent(
+                    existing_id,
+                    {"voice_persona": voice_persona, "domain": detected_domain},
+                )
         nodes: list[dict[str, Any]] = [
             {
                 "node_id": "disclosure",

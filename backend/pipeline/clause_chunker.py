@@ -56,12 +56,13 @@ def split_streaming_clauses(
     *,
     first_max_chars: int = 12,
     next_max_chars: int = 44,
+    first_max_words: int = 3,
 ) -> list[str]:
     """Chunk text aggressively on the first clause so streaming TTS TTFA fires < 500 ms.
 
     Splits on Indic/Latin punctuation first via ``split_clauses``, then subdivides
-    any long unpunctuated segment along word boundaries using ``first_max_chars`` for
-    clause 0 and ``next_max_chars`` for trailing clauses.
+    any long unpunctuated segment along word boundaries using ``first_max_chars`` /
+    ``first_max_words`` for clause 0 and ``next_max_chars`` for trailing clauses.
     """
     base_clauses = split_clauses(text, min_clause_chars=6)
     if not base_clauses:
@@ -71,14 +72,16 @@ def split_streaming_clauses(
     for base in base_clauses:
         cap = first_max_chars if not chunked else next_max_chars
         words = base.split()
-        if len(base) <= cap or len(words) <= 2:
+        if len(base) <= cap or (len(words) <= 2 and (not chunked or len(base) <= next_max_chars)):
             chunked.append(base)
             continue
         cur: list[str] = []
         for word in words:
-            cur_cap = first_max_chars if not chunked else next_max_chars
+            is_first_chunk = not chunked
+            cur_cap = first_max_chars if is_first_chunk else next_max_chars
             candidate = (" ".join([*cur, word])).strip()
-            if cur and len(candidate) > cur_cap:
+            exceeded_words = is_first_chunk and len(cur) >= first_max_words
+            if cur and (len(candidate) > cur_cap or exceeded_words):
                 chunked.append(" ".join(cur))
                 cur = [word]
             else:

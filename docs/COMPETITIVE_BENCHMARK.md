@@ -82,3 +82,10 @@
 - **Auto-Heal Cloudflare KV Resolution & Clean UX:** Automatic cache-busted retry on stale tunnel hosts + `Reconnect` controls across `Home`, `Speak`, `Docs`, `Agents`, and `Studio`.
 - **Dual-Hypothesis EN↔Indic Auto-LID & Overlapped Clause S2S:** Simultaneous `"hi"`/`"en"` CTC hypothesis selection eliminates phonetic Devanagari failures on English speech, while overlapped Clause 0 MT->TTS keeps uncached `hi -> ta` streaming sub-second on RTX 4060.
 - **Bundled OFL Fonts, GLSL Plasma 3D Orb & Full Studio/Agents Bento Polish:** Self-contained OFL `.ttf` typography + unclipped GLSL sphere orb + 22-language Content Studio `.wav` export deck + full-width Agents KPI & Extracted Slots JSON Bento (**15/15** Harness Gates).
+
+---
+
+## Phase 21 Update — Final Web RC Polish (`v1.9.0-web`) · `16/16` Harness Gates
+
+- **Zero-Defect Web RC Across All 7 Tabs:** Custom `_DocTogglePill` eliminating CanvasKit Devanagari chip clipping, returning-browser `prefs_schema_version=2` auto-migration to `Mode: S2S Translate`, idempotent agent deduplication + `DELETE /api/v1/agents/{id}`, Studio externalized label + scenario chips, and 5-pill single-row Home Trust Strip.
+- **Deterministic Indian ASR Lexicon & Early Clause-1 Split:** `normalize_indian_asr_text` + `first_max_words=3` clause overlap keeping live RTX 4060 uncached S2S sub-second (`648 ms` conversational `hi->ta`, `799 ms` `en->hi`), verified across **16/16** Eval Harness Gates.

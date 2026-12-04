@@ -1006,68 +1006,22 @@ class _DocumentAiScreenState extends State<DocumentAiScreen> {
                                     ),
                                   ),
                                 ),
-                                FilterChip(
+                                _DocTogglePill(
                                   key: const Key('doc_pii_toggle'),
-                                  showCheckmark: true,
-                                  checkmarkColor: Colors.white,
-                                  selectedColor: isDark
-                                      ? scheme.secondary
-                                      : scheme.primary,
-                                  labelStyle: TextStyle(
-                                    fontWeight: FontWeight.w600,
-                                    color: _redactPii
-                                        ? Colors.white
-                                        : scheme.onSurface,
-                                  ),
-                                  label: const Text('Mask PII (DPDP)'),
+                                  label: 'Mask PII (DPDP)',
                                   selected: _redactPii,
-                                  onSelected: (v) => setState(() => _redactPii = v),
+                                  isDark: isDark,
+                                  scheme: scheme,
+                                  onTap: () => setState(() => _redactPii = !_redactPii),
                                 ),
                                 if (_activeTask == DocStudioTask.parse)
-                                  FilterChip(
+                                  _DocTogglePill(
                                     key: const Key('doc_translate_toggle'),
-                                    showCheckmark: true,
-                                    checkmarkColor: Colors.white,
-                                    labelPadding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                                    selectedColor: isDark
-                                        ? scheme.secondary
-                                        : scheme.primary,
-                                    label: Row(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: <Widget>[
-                                        Text(
-                                          'Translate (',
-                                          style: TextStyle(
-                                            fontSize: 13,
-                                            fontWeight: FontWeight.w600,
-                                            color: _translate ? Colors.white : scheme.onSurface,
-                                          ),
-                                        ),
-                                        Text(
-                                          lang.nativeName,
-                                          strutStyle: StrutStyle.disabled,
-                                          style: TextStyle(
-                                            fontSize: 13,
-                                            fontWeight: FontWeight.w600,
-                                            height: 1.45,
-                                            fontFamilyFallback: kIndicFontFallbacks,
-                                            decoration: TextDecoration.none,
-                                            color: _translate ? Colors.white : scheme.onSurface,
-                                          ),
-                                        ),
-                                        Text(
-                                          ')',
-                                          style: TextStyle(
-                                            fontSize: 13,
-                                            fontWeight: FontWeight.w600,
-                                            color: _translate ? Colors.white : scheme.onSurface,
-                                          ),
-                                        ),
-                                      ],
-                                    ),
+                                    label: 'Translate (${lang.nativeName})',
                                     selected: _translate,
-                                    onSelected: (v) => setState(() => _translate = v),
+                                    isDark: isDark,
+                                    scheme: scheme,
+                                    onTap: () => setState(() => _translate = !_translate),
                                   ),
                               ],
                             ),
@@ -3685,6 +3639,72 @@ class _ApiCodePane extends StatelessWidget {
           ),
         ),
       ],
+    );
+  }
+}
+
+class _DocTogglePill extends StatelessWidget {
+  const _DocTogglePill({
+    super.key,
+    required this.label,
+    required this.selected,
+    required this.isDark,
+    required this.scheme,
+    required this.onTap,
+  });
+
+  final String label;
+  final bool selected;
+  final bool isDark;
+  final ColorScheme scheme;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final bg = selected
+        ? (isDark ? scheme.secondary : scheme.primary)
+        : scheme.surfaceContainerLowest;
+    final fg = selected ? Colors.white : scheme.onSurface;
+    return Semantics(
+      toggled: selected,
+      button: true,
+      child: Material(
+        color: bg,
+        borderRadius: BorderRadius.circular(10),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(10),
+          onTap: onTap,
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(
+                color: selected ? Colors.transparent : scheme.outline,
+              ),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                if (selected) ...<Widget>[
+                  Icon(Icons.check_rounded, size: 16, color: fg),
+                  const SizedBox(width: 6),
+                ],
+                Text(
+                  label,
+                  style: TextStyle(
+                    fontFamily: 'Plus Jakarta Sans',
+                    fontFamilyFallback: kIndicFontFallbacks,
+                    fontWeight: FontWeight.w600,
+                    fontSize: 13,
+                    decoration: TextDecoration.none,
+                    color: fg,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
     );
   }
 }

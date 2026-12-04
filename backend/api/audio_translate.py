@@ -18,7 +18,7 @@ from backend.pipeline.audio_ingest import (
     decode_audio_bytes_to_pcm16,
     encode_pcm16_to_wav_bytes,
 )
-from backend.pipeline.register_agent import RegisterToneAdapter
+from backend.pipeline.register_agent import RegisterToneAdapter, normalize_indian_asr_text
 from backend.security.guard import SecurityPolicy, SlidingWindowRateLimiter
 
 
@@ -129,8 +129,13 @@ def create_audio_translate_router(
                 voiced_duration_sec=clip.duration_sec,
             )
             src_info = explicit_src_info or resolver.get_language(asr_res.lang)
+            normalized_raw = normalize_indian_asr_text(
+                asr_res.text.strip(),
+                detected_lang=src_info.code,
+                domain=resolved_domain,
+            )
             asr_text = shared_tone.apply_asr_mode(
-                asr_res.text.strip(), mode=resolved_asr_mode, domain=resolved_domain
+                normalized_raw, mode=resolved_asr_mode, domain=resolved_domain
             )
 
             mt_ms = 0.0

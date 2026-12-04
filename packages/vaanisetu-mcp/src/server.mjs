@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 
 export const PACKAGE_NAME = "vaanisetu-mcp";
-export const PACKAGE_VERSION = "1.8.0";
+export const PACKAGE_VERSION = "1.9.0";
 export const PROTOCOL_VERSION = "2024-11-05";
 
 const MAX_AUDIO_BYTES = 10 * 1024 * 1024;

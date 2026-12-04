@@ -631,6 +631,7 @@ class VaaniSetuEvalHarness:
             self.gate_13_uncached_s2s_latency_and_vram(),
             self.gate_14_persistence_3d_and_stitch_design(),
             self.gate_15_web_finalization_and_kv_selfheal(),
+            self.gate_16_final_web_rc_hygiene(),
         ]
         final_report = HarnessReport(
             mode=self.mode,
@@ -1760,9 +1761,9 @@ class VaaniSetuEvalHarness:
             self.repo_root / "packages" / "vaanisetu-mcp" / "package.json"
         ).read_text(encoding="utf-8")
         version_parity_ok = (
-            'version = "1.8.0"' in pyproject_txt
-            and "version: 1.8.0+1" in pubspec_txt
-            and '"1.8.0"' in mcp_pkg_txt
+            'version = "1.9.0"' in pyproject_txt
+            and "version: 1.9.0+1" in pubspec_txt
+            and '"1.9.0"' in mcp_pkg_txt
         )
 
         passed = all(
@@ -1783,7 +1784,7 @@ class VaaniSetuEvalHarness:
             summary=(
                 f"sqlite_wal={sqlite_persist_ok}, dub_line={dub_line_ok}, "
                 f"three_local={three_self_hosted_ok}, strict_csp={strict_csp_ok}, "
-                f"stitch={stitch_fonts_ok}, version_1_8_0={version_parity_ok}"
+                f"stitch={stitch_fonts_ok}, version_1_9_0={version_parity_ok}"
             ),
             details={
                 "sqlite_persist_ok": sqlite_persist_ok,
@@ -1889,10 +1890,131 @@ class VaaniSetuEvalHarness:
             },
         )
 
+    def gate_16_final_web_rc_hygiene(self) -> GateResult:
+        """Gate 16: Agent delete & dedup, Indian lexicon, early Clause-1, Docs pill, & schema v2."""
+        t0 = time.perf_counter()
+        from fastapi.testclient import TestClient  # noqa: PLC0415
+
+        from backend.agents.agent_store import AgentStore  # noqa: PLC0415
+        from backend.api.preferences import PreferencesStore  # noqa: PLC0415
+        from backend.api.ws_stream import create_app  # noqa: PLC0415
+        from backend.pipeline.clause_chunker import split_streaming_clauses  # noqa: PLC0415
+        from backend.pipeline.local_rtx_profile import build_mock_runtime  # noqa: PLC0415
+        from backend.pipeline.register_agent import normalize_indian_asr_text  # noqa: PLC0415
+        from backend.storage.sqlite_store import VaaniStateStore  # noqa: PLC0415
+
+        state_store = VaaniStateStore(":memory:")
+        agent_store = AgentStore(state_store=state_store)
+        pref_store = PreferencesStore(state_store=state_store)
+        app = create_app(runtime=build_mock_runtime())
+
+        # Override router stores via dedicated test app or direct API verification
+        norm_text = normalize_indian_asr_text(
+            "confirmed my ticket from Knpoor to Chenai via upi",
+            detected_lang="en",
+        )
+        lexicon_ok = "Kanpur" in norm_text and "Chennai" in norm_text and "UPI" in norm_text
+
+        clauses = split_streaming_clauses(
+            "Hoshangabad district local folk art tradition craft item",
+            first_max_chars=18,
+            next_max_chars=44,
+            first_max_words=3,
+        )
+        clause_split_ok = len(clauses) >= 2 and len(clauses[0].split()) <= 3
+
+        a1 = agent_store.auto_build_agent(
+            description="Lucknow hospital OPD appointment booking desk",
+            language="hi",
+        )
+        a2 = agent_store.auto_build_agent(
+            description="Lucknow hospital OPD appointment booking desk",
+            language="hi",
+        )
+        dedup_ok = a1["agent_id"] == a2["agent_id"]
+
+        client = TestClient(app)
+        seeded_del = client.delete("/api/v1/agents/agent_hospital_opd")
+        created_resp = client.post(
+            "/api/v1/agents/auto-build",
+            json={"description": "Varanasi tourist guide assistant", "language": "hi"},
+        )
+        created_aid = created_resp.json()["agent"]["agent_id"]
+        custom_del = client.delete(f"/api/v1/agents/{created_aid}")
+        delete_api_ok = (
+            seeded_del.status_code == 400
+            and custom_del.status_code == 200
+            and custom_del.json().get("deleted") is True
+        )
+
+        # Simulate legacy v1 record migration
+        state_store.put_preference(
+            "legacy_client",
+            {"client_id": "legacy_client", "default_output_lang": "ta", "asr_mode": "transcribe"},
+        )
+        migrated_pref = pref_store.get("legacy_client")
+        schema_v2_backend_ok = (
+            migrated_pref.get("asr_mode") == "translate"
+            and migrated_pref.get("prefs_schema_version") == 2
+        )
+
+        doc_txt = (
+            self.repo_root / "app_mobile_web" / "lib" / "ui" / "document_ai_screen.dart"
+        ).read_text(encoding="utf-8")
+        settings_txt = (
+            self.repo_root / "app_mobile_web" / "lib" / "storage" / "app_settings.dart"
+        ).read_text(encoding="utf-8")
+        studio_txt = (
+            self.repo_root / "app_mobile_web" / "lib" / "ui" / "content_studio_screen.dart"
+        ).read_text(encoding="utf-8")
+        agents_txt = (
+            self.repo_root / "app_mobile_web" / "lib" / "ui" / "voice_agent_studio_screen.dart"
+        ).read_text(encoding="utf-8")
+        mobile_ci_txt = (
+            self.repo_root / ".github" / "workflows" / "build_mobile.yml"
+        ).read_text(encoding="utf-8")
+
+        flutter_rc_ok = (
+            "_DocTogglePill(" in doc_txt
+            and "vaanisetu.prefs_schema_version" in settings_txt
+            and "delete_agent_" in agents_txt
+            and "OPD · हिन्दी" in studio_txt
+            and "branches:" not in mobile_ci_txt
+        )
+
+        passed = all(
+            (
+                lexicon_ok,
+                clause_split_ok,
+                dedup_ok,
+                delete_api_ok,
+                schema_v2_backend_ok,
+                flutter_rc_ok,
+            )
+        )
+        return GateResult(
+            gate_id="gate_16",
+            name="Agent CRUD & Dedup, Indian Lexicon, Clause-1, Docs Pill & Schema v2",
+            passed=passed,
+            duration_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+            summary=(
+                f"lexicon={lexicon_ok}, clause_w3={clause_split_ok}, dedup={dedup_ok}, "
+                f"delete_api={delete_api_ok}, schema_v2={schema_v2_backend_ok}, ui={flutter_rc_ok}"
+            ),
+            details={
+                "lexicon_ok": lexicon_ok,
+                "clause_split_ok": clause_split_ok,
+                "dedup_ok": dedup_ok,
+                "delete_api_ok": delete_api_ok,
+                "schema_v2_backend_ok": schema_v2_backend_ok,
+                "flutter_rc_ok": flutter_rc_ok,
+            },
+        )
+
 
 def build_cli_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Run VaaniSetu Google-grade 15-gate evaluation & security harness."
+        description="Run VaaniSetu Google-grade 16-gate evaluation & security harness."
     )
     parser.add_argument("--mode", choices=["local", "live"], default="local")
     parser.add_argument("--backend-url", default="")

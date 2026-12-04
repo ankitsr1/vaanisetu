@@ -32,6 +32,7 @@ class AutoBuildAgentRequest(BaseModel):
     language: str = Field(default="hi", max_length=24)
     domain: str = Field(default="general", max_length=32)
     voice_persona: str = Field(default="charvi", max_length=32)
+    force_duplicate: bool = False
 
 
 class AgentUpsertRequest(BaseModel):
@@ -107,6 +108,7 @@ def create_voice_agents_router(
             language=lang,
             domain=payload.domain,
             voice_persona=payload.voice_persona,
+            force_duplicate=payload.force_duplicate,
         )
         gateway.registry.record_call(
             "agent_llm_local_ollama", round((time.perf_counter() - t0) * 1000.0, 2)
@@ -149,6 +151,17 @@ def create_voice_agents_router(
         try:
             updated = shared_store.update_agent(agent_id, payload.model_dump())
             return {"agent": updated}
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=f"Unknown agent {agent_id}") from exc
+
+    @router.delete("/agents/{agent_id}")
+    async def delete_agent(request: Request, agent_id: str) -> dict[str, Any]:
+        _guard(request)
+        try:
+            shared_store.delete_agent(agent_id)
+            return {"deleted": True, "agent_id": agent_id}
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=f"Unknown agent {agent_id}") from exc
 

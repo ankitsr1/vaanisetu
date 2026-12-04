@@ -266,6 +266,36 @@ class PlatformStudioClient {
     }
   }
 
+  static Future<void> deleteAgent(
+    String backendUrl,
+    String agentId, {
+    String apiKey = '',
+    http.Client? client,
+  }) async {
+    final httpClient = client ?? http.Client();
+    try {
+      final resp = await _withKvSelfHeal(
+        backendUrl,
+        (url) => httpClient
+            .delete(buildEndpoint(url, '/api/v1/agents/$agentId'), headers: _headers(apiKey))
+            .timeout(const Duration(seconds: 8)),
+        client: client,
+      );
+      if (resp.statusCode != 200) {
+        String detail = 'Delete failed (HTTP ${resp.statusCode})';
+        try {
+          final parsed = jsonDecode(resp.body);
+          if (parsed is Map<String, dynamic> && parsed['detail'] != null) {
+            detail = parsed['detail'].toString();
+          }
+        } catch (_) {}
+        throw FormatException(detail);
+      }
+    } finally {
+      if (client == null) httpClient.close();
+    }
+  }
+
   static Future<Map<String, dynamic>> publishAgentVersion(
     String backendUrl, {
     required String agentId,

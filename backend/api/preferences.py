@@ -29,10 +29,11 @@ class SpeechPreferencesPayload(BaseModel):
     voice_persona: str = Field(default="auto", max_length=32)
     pitch: float = Field(default=0.0, ge=-0.5, le=0.5)
     pace: float = Field(default=1.0, ge=0.75, le=1.35)
-    asr_mode: str = Field(default="transcribe", max_length=24)
+    asr_mode: str = Field(default="translate", max_length=24)
     domain: str = Field(default="general", max_length=24)
     tone: str = Field(default="neutral", max_length=24)
     visuals_3d_mode: str = Field(default="on", max_length=16)
+    prefs_schema_version: int = Field(default=2, ge=1, le=10)
 
 
 class PreferencesStore:
@@ -58,25 +59,37 @@ class PreferencesStore:
             "voice_persona": "auto",
             "pitch": 0.0,
             "pace": 1.0,
-            "asr_mode": ASRMode.TRANSCRIBE.value,
+            "asr_mode": ASRMode.TRANSLATE.value,
             "domain": "general",
             "tone": "neutral",
             "visuals_3d_mode": "on",
+            "prefs_schema_version": 2,
             "updated_at": datetime.now(UTC).isoformat(),
             "zero_disk_audio": True,
         }
+
+    @staticmethod
+    def _migrate_v1_record(record: dict[str, Any]) -> dict[str, Any]:
+        migrated = dict(record)
+        ver = int(migrated.get("prefs_schema_version") or 1)
+        if ver < 2:
+            if migrated.get("asr_mode") == ASRMode.TRANSCRIBE.value:
+                migrated["asr_mode"] = ASRMode.TRANSLATE.value
+            migrated["prefs_schema_version"] = 2
+        return migrated
 
     def get(self, client_id: str) -> dict[str, Any]:
         with self._lock:
             existing = self._items.get(client_id)
             if existing is not None:
-                return dict(existing)
+                return self._migrate_v1_record(existing)
         if self._state_store is not None:
             persisted = self._state_store.get_preference(client_id)
             if persisted is not None:
+                migrated = self._migrate_v1_record(persisted)
                 with self._lock:
-                    self._items[client_id] = persisted
-                return dict(persisted)
+                    self._items[client_id] = migrated
+                return dict(migrated)
         return self.default_prefs()
 
     def update(self, client_id: str, payload: SpeechPreferencesPayload) -> dict[str, Any]:
@@ -106,6 +119,7 @@ class PreferencesStore:
             "domain": domain,
             "tone": tone,
             "visuals_3d_mode": visuals,
+            "prefs_schema_version": 2,
             "updated_at": datetime.now(UTC).isoformat(),
             "zero_disk_audio": True,
         }

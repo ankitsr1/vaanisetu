@@ -134,7 +134,7 @@ def test_ws_overlapped_multi_clause_streaming_and_chunker_defaults() -> None:
         assert audio_bytes > 0
 
 
-def test_bundled_ofl_fonts_glsl_orb_and_v1_8_0_parity() -> None:
+def test_bundled_ofl_fonts_glsl_orb_and_v1_9_0_parity() -> None:
     root = Path(__file__).resolve().parents[1]
     fonts_dir = root / "app_mobile_web" / "assets" / "fonts"
     for fname in (
@@ -158,5 +158,5 @@ def test_bundled_ofl_fonts_glsl_orb_and_v1_8_0_parity() -> None:
 
     pyproject = (root / "pyproject.toml").read_text(encoding="utf-8")
     pubspec = (root / "app_mobile_web" / "pubspec.yaml").read_text(encoding="utf-8")
-    assert 'version = "1.8.0"' in pyproject
-    assert "version: 1.8.0+1" in pubspec
+    assert 'version = "1.9.0"' in pyproject
+    assert "version: 1.9.0+1" in pubspec

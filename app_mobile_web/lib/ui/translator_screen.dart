@@ -2322,7 +2322,7 @@ class _TranslatorScreenState extends State<TranslatorScreen>
                                   ),
                                 ),
                               ),
-                              SizedBox(width: isCompactPhone ? 8 : 14),
+                              SizedBox(width: isCompactPhone ? 8 : 16),
                               AcousticOrb3D(
                                 key: const Key('acoustic_orb_3d_widget'),
                                 orbState: _isHoldingMic
@@ -2332,9 +2332,9 @@ class _TranslatorScreenState extends State<TranslatorScreen>
                                     ? (_micAmplitude > 0.35 ? _micAmplitude : 0.35)
                                     : (_player.isPlaying ? 0.54 : 0.14),
                                 liteMode: settings.visuals3dMode == Visuals3dMode.lite,
-                                size: isCompactPhone ? 68 : 88,
+                                size: isCompactPhone ? 68 : 78,
                               ),
-                              SizedBox(width: isCompactPhone ? 8 : 12),
+                              SizedBox(width: isCompactPhone ? 10 : 16),
                               AnimatedBuilder(
                                 animation: _pulseCtrl,
                                 builder: (context, child) {

@@ -11,6 +11,13 @@ import '../network/platform_studio_client.dart';
 import '../storage/app_settings.dart';
 import '../theme/app_theme.dart';
 
+const Set<String> _kSeededTemplateIds = <String>{
+  'agent_hospital_opd',
+  'agent_logistics_pod',
+  'agent_bfsi_trai',
+  'agent_railway_tourist',
+};
+
 const List<Map<String, dynamic>> _kOfflineFallbackAgents = <Map<String, dynamic>>[
   <String, dynamic>{
     'agent_id': 'agent_hospital_opd',
@@ -225,6 +232,46 @@ class _VoiceAgentStudioScreenState extends State<VoiceAgentStudioScreen>
         _insights = ins;
       });
     } catch (_) {}
+  }
+
+  Future<void> _handleDeleteAgent(String agentId, String name) async {
+    if (_kSeededTemplateIds.contains(agentId)) return;
+    if (!_settings.hasConfiguredBackend) {
+      setState(() {
+        _agents = _agents.where((a) => a['agent_id'].toString() != agentId).toList();
+        if (_selectedAgentId == agentId && _agents.isNotEmpty) {
+          _selectedAgentId = _agents.first['agent_id'].toString();
+        }
+        _statusMsg = 'Removed draft "$name".';
+      });
+      return;
+    }
+    setState(() {
+      _busy = true;
+      _statusMsg = null;
+    });
+    try {
+      await PlatformStudioClient.deleteAgent(
+        _settings.backendWsUrl,
+        agentId,
+        apiKey: _settings.apiKey,
+      );
+      if (_selectedAgentId == agentId) {
+        _selectedAgentId = 'agent_hospital_opd';
+      }
+      await _refreshAll();
+      if (!mounted) return;
+      setState(() => _statusMsg = 'Deleted draft agent "$name" cleanly.');
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Deleted draft "$name"')),
+      );
+    } catch (e) {
+      if (mounted) {
+        setState(() => _statusMsg = AppSettingsStore.friendlyNetworkMessage(e));
+      }
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
   }
 
   Future<void> _handleAutoBuild() async {
@@ -779,6 +826,8 @@ class _VoiceAgentStudioScreenState extends State<VoiceAgentStudioScreen>
                     const SizedBox(height: 8),
                     ..._agents.map((a) {
                       final aid = a['agent_id'].toString();
+                      final isTemplate =
+                          a['is_template'] == true || _kSeededTemplateIds.contains(aid);
                       final selected = aid == _selectedAgentId;
                       return Card(
                         color: selected ? scheme.primary.withValues(alpha: 0.08) : null,
@@ -800,10 +849,31 @@ class _VoiceAgentStudioScreenState extends State<VoiceAgentStudioScreen>
                               Chip(
                                 visualDensity: VisualDensity.compact,
                                 label: Text(
+                                  isTemplate ? 'Template' : 'Custom Draft',
+                                  style: const TextStyle(fontSize: 10),
+                                ),
+                              ),
+                              Chip(
+                                visualDensity: VisualDensity.compact,
+                                label: Text(
                                   a['trai_dnd_enabled'] == true ? 'TRAI' : 'Std',
                                   style: const TextStyle(fontSize: 10),
                                 ),
                               ),
+                              if (!isTemplate)
+                                IconButton(
+                                  key: Key('delete_agent_$aid'),
+                                  icon: Icon(
+                                    Icons.delete_outline_rounded,
+                                    size: 19,
+                                    color: scheme.error,
+                                  ),
+                                  tooltip: 'Delete Draft',
+                                  visualDensity: VisualDensity.compact,
+                                  onPressed: _busy
+                                      ? null
+                                      : () => _handleDeleteAgent(aid, a['name'].toString()),
+                                ),
                               if (selected) const Icon(Icons.check_circle_rounded, size: 18),
                             ],
                           ),

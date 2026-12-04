@@ -142,3 +142,10 @@ On **December 2–3, 2026**, Google shipped **Gemini 4 Live & Gemini 4 Live Tran
 - **KV Self-Heal & Zero Error Leakage Across All Clients:** Cache-busted `/runtime-config.json` fetching + automatic transient retry on stale `*.trycloudflare.com` URLs across WebSocket, REST Studio, and Document AI clients, sanitizing network faults cleanly without exposing raw URLs or `ClientException` stacks.
 - **English↔Indic Dual-Hypothesis Auto-LID & Overlapped Clause S2S Streaming:** Parallel `"hi"` + `"en"` CTC scoring in `IndicConformerSherpaASR`, overlapped Clause 0 MT->TTS scheduling, and `first_max_chars=12` streaming chunks cutting uncached `hi -> ta` TTFA below `1,000 ms`.
 - **Bundled OFL Editorial Fonts & Next-Gen GLSL Plasma 3D Orb:** Shipped `Instrument Serif`, `Plus Jakarta Sans`, and `JetBrains Mono` directly under `assets/fonts/` (`~716 KB`), upgraded `vaanisetu_3d_orb.js` to a `SphereGeometry` + `ShaderMaterial` liquid plasma orb with `fov=36` unclipped framing, defaulted `Speak` to `Mode: S2S Translate`, and polished `Home`, `Docs`, `Agents`, and 22-language `Studio` `.wav` export UX (**15/15** Eval Harness Gates, **102/102** Flutter tests).
+
+---
+
+## Phase 21 Additions — Final Zero-Defect Web RC (`v1.9.0-web`) & 16-Gate Harness
+
+- **Voice Agent Lifecycle Hygiene (`DELETE /api/v1/agents/{id}` + Auto-Deduplication):** Enforced prompt/language signature deduplication inside `AgentStore.auto_build_agent`, startup SQLite WAL cleanup (`deduplicate_agents`), template protection (`400 Bad Request` on built-in blueprints), CORS `DELETE`, and 1-tap Draft deletion in `VoiceAgentStudioScreen`.
+- **Indian Phonetic Lexicon, Early Clause-1 Split & Schema v2 Migration:** Added `< 1 ms` `normalize_indian_asr_text` (`Knpoor -> Kanpur`, `Chenai -> Chennai`), unpunctuated `first_max_words=3` Clause-1 overlap, `vaanisetu.prefs_schema_version=2` seamless upgrade to `Mode: S2S Translate`, custom CanvasKit-safe `_DocTogglePill` on Docs, scenario-named presets on Studio, and 1-row symmetrical Home Trust Strip (**16/16** Eval Harness Gates, **108/108** Flutter tests).

@@ -42,27 +42,27 @@ const List<String> _kStudioTones = <String>['Natural', 'Polite', 'Expressive', '
 const List<Map<String, String>> _kStudioSampleScripts = <Map<String, String>>[
   {
     'code': 'hi',
-    'name': 'Hindi',
+    'name': 'OPD · हिन्दी',
     'text': 'नमस्ते, VaaniSetu अपनी खुद की स्पीच और डॉक्यूमेंट AI तकनीक पर चलता है।',
   },
   {
     'code': 'ta',
-    'name': 'Tamil',
+    'name': 'Logistics · தமிழ்',
     'text': 'வணக்கம், உங்கள் மருத்துவமனை டோக்கன் எண் பதினான்கு உறுதிசெய்யப்பட்டது.',
   },
   {
     'code': 'te',
-    'name': 'Telugu',
+    'name': 'Railway · తెలుగు',
     'text': 'నమస్తే, మీ రైల్వే టికెట్ మరియు అపాయింట్‌మెంట్ వివరాలు పంపబడ్డాయి.',
   },
   {
     'code': 'bn',
-    'name': 'Bengali',
+    'name': 'Banking · বাংলা',
     'text': 'নমস্কার, আপনার অ্যাপয়েন্টমেন্ট আগামীকাল সকাল দশটায় নিশ্চিত হয়েছে।',
   },
   {
     'code': 'en',
-    'name': 'English',
+    'name': 'Support · EN',
     'text': 'Welcome to VaaniSetu sovereign voice studio running across 22 Indian languages.',
   },
 ];
@@ -955,15 +955,23 @@ class _ContentStudioScreenState extends State<ContentStudioScreen>
           }).toList(),
         ),
         const SizedBox(height: 12),
+        Text(
+          'Text to Speak in ${activeLangInfo['label']}',
+          style: TextStyle(
+            fontSize: 12.5,
+            fontWeight: FontWeight.w600,
+            color: scheme.onSurface.withValues(alpha: 0.82),
+          ),
+        ),
+        const SizedBox(height: 6),
         TextField(
           key: const Key('studio_tts_script_input'),
           controller: _ttsTextCtrl,
           maxLines: 4,
-          decoration: InputDecoration(
-            labelText: 'Text to Speak in ${activeLangInfo['label']}',
-            floatingLabelBehavior: FloatingLabelBehavior.always,
-            contentPadding: const EdgeInsets.fromLTRB(16, 18, 16, 16),
-            border: const OutlineInputBorder(),
+          decoration: const InputDecoration(
+            hintText: 'Enter script in selected Indian language or English...',
+            contentPadding: EdgeInsets.all(14),
+            border: OutlineInputBorder(),
           ),
         ),
         const SizedBox(height: 12),

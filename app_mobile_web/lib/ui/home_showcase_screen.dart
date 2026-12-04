@@ -289,15 +289,15 @@ class _HomeShowcaseScreenState extends State<HomeShowcaseScreen> {
                 const SizedBox(height: 18),
                 // Enterprise Trust Strip
                 const Wrap(
-                  spacing: 10,
+                  spacing: 8,
                   runSpacing: 8,
                   alignment: WrapAlignment.center,
                   children: <Widget>[
-                    _TrustPill(icon: Icons.verified_user_rounded, text: '100% Own Models (0 Proxies)'),
-                    _TrustPill(icon: Icons.memory_rounded, text: 'DPDP Act · 0 B Stored on Disk'),
-                    _TrustPill(icon: Icons.translate_rounded, text: '22 Scheduled Languages + English'),
-                    _TrustPill(icon: Icons.gavel_rounded, text: 'MIT / Apache-2.0 Commercial Clean'),
-                    _TrustPill(icon: Icons.phone_locked_rounded, text: 'TRAI 09:00–21:00 IST DND'),
+                    _TrustPill(icon: Icons.verified_user_rounded, text: '100% Own Models'),
+                    _TrustPill(icon: Icons.memory_rounded, text: 'DPDP · 0 B Disk'),
+                    _TrustPill(icon: Icons.translate_rounded, text: '22 Indian Langs + EN'),
+                    _TrustPill(icon: Icons.gavel_rounded, text: 'MIT / Apache-2.0'),
+                    _TrustPill(icon: Icons.phone_locked_rounded, text: 'TRAI DND Guard'),
                   ],
                 ),
 
@@ -614,7 +614,7 @@ class _HomeShowcaseScreenState extends State<HomeShowcaseScreen> {
       children: <Widget>[
         Chip(
           avatar: Icon(Icons.bolt_rounded, size: 16, color: scheme.secondary),
-          label: const Text('v1.8 · 100% Own Models · DPDP Safe'),
+          label: const Text('v1.9 · 100% Own Models · DPDP Safe'),
         ),
         const SizedBox(height: 14),
         Text(
@@ -711,7 +711,7 @@ class _TrustPill extends StatelessWidget {
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
       decoration: BoxDecoration(
         color: scheme.surfaceContainerLowest,
         borderRadius: BorderRadius.circular(24),

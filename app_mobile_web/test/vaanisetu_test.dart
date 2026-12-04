@@ -3987,6 +3987,153 @@ void main() {
     expect(find.byKey(const Key('doc_translate_toggle')), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
+
+  test('103. AppSettingsStore schema v2 migrates legacy transcribe once and preserves user switch',
+      () async {
+    SharedPreferences.setMockInitialValues(<String, Object>{
+      'vaanisetu.asr_mode': 'transcribe',
+    });
+    final store = AppSettingsStore(useSharedPreferences: true);
+    await store.load();
+    expect(store.value.asrMode, AsrOutputMode.translate);
+
+    // Subsequent explicit user change to transcribe under schema v2 must be preserved
+    await store.update(store.value.copyWith(asrMode: AsrOutputMode.transcribe));
+    final storeReloaded = AppSettingsStore(useSharedPreferences: true);
+    await storeReloaded.load();
+    expect(storeReloaded.value.asrMode, AsrOutputMode.transcribe);
+  });
+
+  testWidgets('104. VoiceAgentStudio shows Template/Custom Draft & deletes custom draft cleanly',
+      (tester) async {
+    tester.view.physicalSize = const Size(1280, 960);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    final store = AppSettingsStore(
+      useSharedPreferences: false,
+      initialSettings: const AppSettings(),
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: VoiceAgentStudioScreen(
+          targetMatch: resolver.resolve('Lucknow'),
+          settingsStore: store,
+          audioBridge: _SpyWebAudioBridge(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Template'), findsNWidgets(4));
+    expect(find.byKey(const Key('delete_agent_agent_hospital_opd')), findsNothing);
+
+    final deletedUrls = <Uri>[];
+    final mockClient = MockClient((req) async {
+      deletedUrls.add(req.url);
+      expect(req.method, 'DELETE');
+      return http.Response('{"deleted": true, "agent_id": "agent_custom_1"}', 200);
+    });
+    await PlatformStudioClient.deleteAgent(
+      'https://api.vaanisetu.example',
+      'agent_custom_1',
+      client: mockClient,
+    );
+    expect(deletedUrls.single.path, '/api/v1/agents/agent_custom_1');
+  });
+
+  testWidgets('105. TranslatorScreen hides barge_in_stop_button while idle & renders 3D Orb cleanly',
+      (tester) async {
+    final store = AppSettingsStore(useSharedPreferences: false);
+    await tester.pumpWidget(
+      VaaniSetuApp(
+        initialTabIndex: 1,
+        resolver: resolver,
+        initialPacks: bundledPacks,
+        settingsStore: store,
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('barge_in_stop_button')), findsNothing);
+    expect(find.byKey(const Key('acoustic_orb_3d_widget')), findsOneWidget);
+    expect(find.byKey(const Key('hold_to_talk_orb')), findsOneWidget);
+  });
+
+  testWidgets('106. DocumentAiScreen replaces FilterChip on doc_translate_toggle cleanly',
+      (tester) async {
+    final store = AppSettingsStore(useSharedPreferences: false);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: DocumentAiScreen(
+          targetMatch: resolver.resolve('Kanpur'),
+          settingsStore: store,
+          offlinePrivacyOnly: false,
+          onOpenHometownPicker: () {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('doc_translate_toggle')), findsOneWidget);
+    expect(find.byKey(const Key('doc_pii_toggle')), findsOneWidget);
+    expect(
+      find.descendant(
+        of: find.byKey(const Key('doc_translate_toggle')),
+        matching: find.byType(FilterChip),
+      ),
+      findsNothing,
+    );
+  });
+
+  testWidgets('107. ContentStudioScreen scenario presets update language dropdown & script text',
+      (tester) async {
+    tester.view.physicalSize = const Size(1280, 960);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    final store = AppSettingsStore(useSharedPreferences: false);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ContentStudioScreen(
+          targetMatch: resolver.resolve('Lucknow'),
+          settingsStore: store,
+          audioBridge: _SpyWebAudioBridge(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('OPD · हिन्दी'), findsOneWidget);
+    expect(find.text('Logistics · தமிழ்'), findsOneWidget);
+    await tester.ensureVisible(find.byKey(const Key('studio_sample_ta')));
+    await tester.tap(find.byKey(const Key('studio_sample_ta')));
+    await tester.pumpAndSettle();
+    final tf = tester.widget<TextField>(find.byKey(const Key('studio_tts_script_input')));
+    expect(tf.controller!.text, contains('மருத்துவமனை'));
+  });
+
+  testWidgets('108. Multi-viewport final RC audit across 4 viewports passes with 0 overflow',
+      (tester) async {
+    for (final vp in const <Size>[
+      Size(1440, 900),
+      Size(1280, 720),
+      Size(768, 1024),
+      Size(390, 844),
+    ]) {
+      tester.view.physicalSize = vp;
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      for (final tabIdx in const <int>[0, 1, 2, 3]) {
+        await tester.pumpWidget(
+          VaaniSetuApp(
+            key: ValueKey<String>('rc_${vp.width}_$tabIdx'),
+            initialTabIndex: tabIdx,
+            resolver: resolver,
+            initialPacks: bundledPacks,
+            settingsStore: AppSettingsStore(useSharedPreferences: false),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull, reason: 'Overflow at $vp tab $tabIdx');
+      }
+    }
+  });
 }
 
 class _SpyOsShareBridge implements OsShareBridge {

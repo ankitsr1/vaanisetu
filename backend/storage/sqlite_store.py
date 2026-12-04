@@ -178,6 +178,52 @@ class VaaniStateStore:
             finally:
                 self._close_if_disk(conn)
 
+    def delete_agent(self, agent_id: str) -> bool:
+        """Delete a custom voice agent and its telemetry rows from SQLite."""
+        with self._lock:
+            conn = self._connect()
+            try:
+                cur = conn.execute("DELETE FROM agents WHERE agent_id = ?", (agent_id,))
+                conn.execute("DELETE FROM agent_insights WHERE agent_id = ?", (agent_id,))
+                conn.commit()
+                return cur.rowcount > 0
+            finally:
+                self._close_if_disk(conn)
+
+    def deduplicate_agents(
+        self, protected_ids: set[str] | frozenset[str] = frozenset()
+    ) -> int:
+        """Remove duplicate custom drafts while keeping newest row per signature."""
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    "SELECT agent_id, payload_json FROM agents ORDER BY updated_at DESC"
+                ).fetchall()
+                seen_sigs: set[tuple[str, str, str]] = set()
+                dup_ids: list[str] = []
+                for row in rows:
+                    aid = str(row["agent_id"])
+                    if aid in protected_ids:
+                        continue
+                    payload = json.loads(row["payload_json"])
+                    name = " ".join(str(payload.get("name", "")).lower().split())
+                    prompt = " ".join(str(payload.get("system_prompt", "")).lower().split())
+                    lang = str(payload.get("default_language", "hi")).strip().lower()
+                    sig = (name, prompt, lang)
+                    if sig in seen_sigs:
+                        dup_ids.append(aid)
+                    else:
+                        seen_sigs.add(sig)
+                for did in dup_ids:
+                    conn.execute("DELETE FROM agents WHERE agent_id = ?", (did,))
+                    conn.execute("DELETE FROM agent_insights WHERE agent_id = ?", (did,))
+                if dup_ids:
+                    conn.commit()
+                return len(dup_ids)
+            finally:
+                self._close_if_disk(conn)
+
     def append_insight(self, agent_id: str, execution: dict[str, Any]) -> None:
         ex_id = str(execution.get("execution_id") or "")
         if not ex_id:

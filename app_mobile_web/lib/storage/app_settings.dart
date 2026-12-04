@@ -108,6 +108,8 @@ class AppSettingsStore extends ChangeNotifier {
   static const String _keyTelemetryHud = 'vaanisetu.show_telemetry_hud';
   static const String _keyBackendSource = 'vaanisetu.backend_source';
   static const String _keyAsrMode = 'vaanisetu.asr_mode';
+  static const String _keyPrefsSchemaVersion = 'vaanisetu.prefs_schema_version';
+  static const int _currentPrefsSchemaVersion = 2;
   static const String _keyVoicePersona = 'vaanisetu.voice_persona';
   static const String _keyPitch = 'vaanisetu.voice_pitch';
   static const String _keyPace = 'vaanisetu.voice_pace';
@@ -199,6 +201,7 @@ class AppSettingsStore extends ChangeNotifier {
     double? storedPitch;
     double? storedPace;
     String? storedVisuals3d;
+    int storedSchemaVersion = _currentPrefsSchemaVersion;
 
     if (useSharedPreferences) {
       try {
@@ -217,10 +220,19 @@ class AppSettingsStore extends ChangeNotifier {
         storedHud = prefs.getBool(_keyTelemetryHud);
         storedBackendSource = prefs.getString(_keyBackendSource);
         storedAsrMode = prefs.getString(_keyAsrMode);
+        storedSchemaVersion = prefs.getInt(_keyPrefsSchemaVersion) ?? 1;
         storedVoicePersona = prefs.getString(_keyVoicePersona);
         storedPitch = prefs.getDouble(_keyPitch);
         storedPace = prefs.getDouble(_keyPace);
         storedVisuals3d = prefs.getString(_keyVisuals3d);
+        if (storedSchemaVersion < _currentPrefsSchemaVersion) {
+          if (storedAsrMode == null || storedAsrMode.trim().toLowerCase() == 'transcribe') {
+            storedAsrMode = AsrOutputMode.translate.apiValue;
+            await prefs.setString(_keyAsrMode, storedAsrMode);
+          }
+          await prefs.setInt(_keyPrefsSchemaVersion, _currentPrefsSchemaVersion);
+          storedSchemaVersion = _currentPrefsSchemaVersion;
+        }
       } catch (_) {
         // Safe fallback in headless/sandbox environments without SharedPreferences plugin
       }
@@ -438,6 +450,7 @@ class AppSettingsStore extends ChangeNotifier {
       await prefs.setString(_keyDomain, _settings.domain.apiValue);
       await prefs.setBool(_keyTelemetryHud, _settings.showTelemetryHud);
       await prefs.setString(_keyAsrMode, _settings.asrMode.apiValue);
+      await prefs.setInt(_keyPrefsSchemaVersion, _currentPrefsSchemaVersion);
       await prefs.setString(_keyVoicePersona, _settings.voicePersona);
       await prefs.setDouble(_keyPitch, _settings.pitch);
       await prefs.setDouble(_keyPace, _settings.pace);
@@ -472,6 +485,7 @@ class AppSettingsStore extends ChangeNotifier {
             body: jsonEncode(<String, dynamic>{
               'default_output_lang': _settings.selectedTargetQuery,
               'asr_mode': _settings.asrMode.apiValue,
+              'prefs_schema_version': _currentPrefsSchemaVersion,
               'voice_persona': _settings.voicePersona,
               'pitch': (_settings.pitch - 1.0).clamp(-0.5, 0.5),
               'pace': _settings.pace.clamp(0.75, 1.35),

@@ -1,6 +1,6 @@
 {
   "name": "vaanisetu-mcp",
-  "version": "1.8.0",
+  "version": "1.9.0",
   "description": "Zero-dependency MCP server & CLI exposing VaaniSetu 22-language Speech-to-Speech, Voice-Note, and DPDP Document AI tools.",
   "type": "module",
   "license": "Apache-2.0",
