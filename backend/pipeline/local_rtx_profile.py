@@ -13,6 +13,7 @@ import time
 import urllib.request
 from collections import OrderedDict
 from collections.abc import Iterator
+from contextlib import nullcontext
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
@@ -377,7 +378,12 @@ class MithiFlashStreamingTTS(BaseTTS):
                 f"Language {tgt_lang!r} is in Beta for TTS and not yet in Mithi v1 Flash; "
                 f"supported languages: {sorted(MITHI_SUPPORTED_LANGS)}"
             )
-        import torch  # noqa: PLC0415
+        try:
+            import torch  # noqa: PLC0415
+
+            inference_ctx: Any = torch.inference_mode
+        except ImportError:
+            inference_ctx = nullcontext
 
         with self._lock:
             tts = self._ensure_loaded()
@@ -391,7 +397,7 @@ class MithiFlashStreamingTTS(BaseTTS):
             if pcm16 is not None:
                 self._pcm_cache.move_to_end(cache_key)
             else:
-                with self._lock, torch.inference_mode():
+                with self._lock, inference_ctx():
                     audio = np.asarray(
                         tts.synthesize(clause, lang=code, voice=voice),
                         dtype=np.float32,
