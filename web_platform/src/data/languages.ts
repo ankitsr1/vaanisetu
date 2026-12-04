@@ -86,6 +86,19 @@ const PIN2_MAP: Record<string, string> = {
   '78': 'as', '79': 'mni', '80': 'hi', '82': 'hi', '83': 'hi', '84': 'mai', '85': 'mai',
 };
 
+const LANGUAGE_MAP: ReadonlyMap<string, LanguageMeta> = new Map(
+  LANGUAGES_23.flatMap((lang) => [
+    [lang.code.toLowerCase(), lang],
+    [lang.name.toLowerCase(), lang],
+    [lang.nativeName, lang],
+    [lang.floresCode.toLowerCase(), lang],
+  ]),
+);
+
+const HOMETOWN_CITY_MAP: ReadonlyMap<string, HometownPreset> = new Map(
+  HOMETOWN_PRESETS.map((preset) => [preset.city.toLowerCase(), preset]),
+);
+
 export function resolveHometownOrPin(query: string): { lang: string; label: string } | null {
   const clean = query.trim();
   if (!clean) return null;
@@ -100,10 +113,15 @@ export function resolveHometownOrPin(query: string): { lang: string; label: stri
     }
   }
   const lower = clean.toLowerCase();
+  const exactCity = HOMETOWN_CITY_MAP.get(lower);
+  if (exactCity) return { lang: exactCity.lang, label: exactCity.city };
+  const exactLang = LANGUAGE_MAP.get(lower) ?? LANGUAGE_MAP.get(clean);
+  if (exactLang) return { lang: exactLang.code, label: exactLang.sampleCity };
+
   const cityHit = HOMETOWN_PRESETS.find((h) => h.city.toLowerCase().includes(lower));
   if (cityHit) return { lang: cityHit.lang, label: cityHit.city };
   const langHit = LANGUAGES_23.find(
-    (l) => l.code === lower || l.name.toLowerCase().includes(lower) || l.nativeName.includes(clean),
+    (l) => l.name.toLowerCase().includes(lower) || l.nativeName.includes(clean),
   );
   if (langHit) return { lang: langHit.code, label: langHit.sampleCity };
   return null;
@@ -111,7 +129,7 @@ export function resolveHometownOrPin(query: string): { lang: string; label: stri
 
 export function getLanguageMeta(code: string): LanguageMeta {
   const norm = code.trim().toLowerCase();
-  return LANGUAGES_23.find((l) => l.code === norm) ?? LANGUAGES_23[0];
+  return LANGUAGE_MAP.get(norm) ?? LANGUAGES_23[0];
 }
 
 export interface UseCasePlaybook {

@@ -1,62 +1,69 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { Copy } from 'lucide-react';
 import { usePlatform } from '../context/PlatformContext';
 
-const SNIPPETS: Record<'mcp' | 'python' | 'ts' | 'curl', { label: string; code: string }> = {
-  mcp: {
-    label: 'vaanisetu-mcp (10 Tools)',
-    code: `// Add VaaniSetu Sovereign 10-Tool MCP to Antigravity, Claude Desktop, or Cursor
+export const SdkQuickstart: React.FC = () => {
+  const { toast, backendHttp, backendWs } = usePlatform();
+  const [tab, setTab] = useState<'mcp' | 'python' | 'ts' | 'curl'>('mcp');
+
+  const apiBase = backendHttp || 'https://api.vaanisetu.quantummindnetwork.com';
+  const wsBase = backendWs || 'wss://api.vaanisetu.quantummindnetwork.com';
+
+  const snippets = useMemo<Record<'mcp' | 'python' | 'ts' | 'curl', { label: string; code: string }>>(
+    () => ({
+      mcp: {
+        label: 'vaanisetu-mcp (10 Tools)',
+        code: `// Add VaaniSetu Sovereign 10-Tool MCP to Antigravity, Claude Desktop, or Cursor
+// Local dev GPU server: http://127.0.0.1:8000 | Live Cloud/Tunnel: ${apiBase}
 {
   "mcpServers": {
     "vaanisetu": {
       "command": "npx",
       "args": ["-y", "vaanisetu-mcp"],
       "env": {
-        "VAANISETU_API_URL": "https://vaanisetu.pages.dev"
+        "VAANISETU_API_URL": "${apiBase}"
       }
     }
   }
 }`,
-  },
-  python: {
-    label: 'Python (5-Pillar Doc AI)',
-    code: `import httpx
+      },
+      python: {
+        label: 'Python (5-Pillar Doc AI)',
+        code: `import httpx
 
 # RAM-Only Document AI · 0 B Disk · Auto DPDP PII Redaction + [x0,y0,x1,y1] BBoxes
 with open("hospital_opd.pdf", "rb") as f:
     resp = httpx.post(
-        "http://127.0.0.1:8000/v1/documents/process",
+        "${apiBase}/v1/documents/process",
         files={"file": ("hospital_opd.pdf", f, "application/pdf")},
         data={"target_lang": "ta", "redact_pii": "true", "domain": "medical"},
     )
 print(resp.json()["translated_markdown"])`,
-  },
-  ts: {
-    label: 'TypeScript (Live S2S WS)',
-    code: `// Bidirectional Own-Model Speech-to-Speech WebSocket (22 Languages + Auto-LID)
-const ws = new WebSocket("ws://127.0.0.1:8000/v1/s2s/stream?target_lang=ta&asr_mode=translate");
+      },
+      ts: {
+        label: 'TypeScript (Live S2S WS)',
+        code: `// Bidirectional Own-Model Speech-to-Speech WebSocket (22 Languages + Auto-LID)
+const ws = new WebSocket("${wsBase}/v1/s2s/stream?target_lang=ta&asr_mode=translate");
 ws.binaryType = "arraybuffer";
 ws.onmessage = (ev) => {
   if (typeof ev.data === "string") console.log("Stage telemetry:", JSON.parse(ev.data));
   else playPcm24kChunk(ev.data); // 24 kHz streaming Mithi TTS audio
 };`,
-  },
-  curl: {
-    label: 'cURL (Voice Agent Auto-Build)',
-    code: `# Create & deduplicate a TRAI-guarded Voice Agent backed by SQLite WAL
-curl -X POST http://127.0.0.1:8000/api/v1/agents/auto-build \\
+      },
+      curl: {
+        label: 'cURL (Voice Agent Auto-Build)',
+        code: `# Create & deduplicate a TRAI-guarded Voice Agent backed by SQLite WAL
+curl -X POST ${apiBase}/api/v1/agents/auto-build \\
   -H "Content-Type: application/json" \\
   -d '{"description":"Lucknow hospital OPD booking desk in Hindi and Tamil","language":"hi","domain":"medical"}'`,
-  },
-};
-
-export const SdkQuickstart: React.FC = () => {
-  const { toast } = usePlatform();
-  const [tab, setTab] = useState<'mcp' | 'python' | 'ts' | 'curl'>('mcp');
+      },
+    }),
+    [apiBase, wsBase],
+  );
 
   const copyCode = () => {
-    void navigator.clipboard?.writeText(SNIPPETS[tab].code);
-    toast(`Copied ${SNIPPETS[tab].label} snippet`);
+    void navigator.clipboard?.writeText(snippets[tab].code);
+    toast(`Copied ${snippets[tab].label} snippet`);
   };
 
   return (
@@ -69,7 +76,7 @@ export const SdkQuickstart: React.FC = () => {
         style={{ background: 'rgba(255,255,255,0.04)', borderColor: 'rgba(148,163,184,0.16)' }}
       >
         <div className="flex flex-wrap gap-1.5">
-          {(Object.keys(SNIPPETS) as Array<keyof typeof SNIPPETS>).map((key) => (
+          {(Object.keys(snippets) as Array<keyof typeof snippets>).map((key) => (
             <button
               key={key}
               type="button"
@@ -80,7 +87,7 @@ export const SdkQuickstart: React.FC = () => {
                 color: '#FFFFFF',
               }}
             >
-              {SNIPPETS[key].label}
+              {snippets[key].label}
             </button>
           ))}
         </div>
@@ -95,7 +102,7 @@ export const SdkQuickstart: React.FC = () => {
         </button>
       </div>
       <pre className="font-mono-tabular overflow-x-auto p-5 text-xs leading-relaxed text-slate-200">
-        {SNIPPETS[tab].code}
+        {snippets[tab].code}
       </pre>
     </div>
   );

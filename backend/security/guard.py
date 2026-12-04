@@ -19,8 +19,12 @@ DEFAULT_ALLOWED_ORIGINS: tuple[str, ...] = (
     "http://localhost",
     "http://127.0.0.1",
 )
-MAX_WS_BINARY_FRAME_BYTES = 65_536  # 64 KiB cap prevents large-frame memory DoS
+MAX_WS_BINARY_FRAME_BYTES = 262_144  # 256 KiB cap prevents large-frame memory DoS
+MAX_WS_TEXT_FRAME_BYTES = 65_536  # 64 KiB JSON control frame cap
+MAX_JSON_BODY_BYTES = 1 * 1024 * 1024  # 1 MiB JSON request cap (Memory-DoS guard)
+MAX_UPLOAD_BODY_BYTES = 16 * 1024 * 1024  # 16 MiB multipart cap (15 MiB payload + headers)
 MAX_CONCURRENT_WS_SESSIONS_DEFAULT = 32
+MAX_WS_PER_IP_DEFAULT = 4
 DEFAULT_WS_IDLE_TIMEOUT_SEC = 90.0
 DEFAULT_WS_MAX_SESSION_SEC = 300.0
 DEFAULT_WARMUP_PER_MIN_LIMIT = 4
@@ -60,28 +64,48 @@ class SlidingWindowRateLimiter:
 
 
 class SessionAdmissionGuard:
-    """Bound concurrent active WebSocket sessions to prevent GPU/CPU exhaustion."""
+    """Bound global and per-IP concurrent WebSocket sessions to prevent exhaustion."""
 
-    def __init__(self, *, max_sessions: int = MAX_CONCURRENT_WS_SESSIONS_DEFAULT) -> None:
+    def __init__(
+        self,
+        *,
+        max_sessions: int = MAX_CONCURRENT_WS_SESSIONS_DEFAULT,
+        max_per_ip: int = MAX_WS_PER_IP_DEFAULT,
+    ) -> None:
         self.max_sessions = max_sessions
+        self.max_per_ip = max_per_ip
         self._lock = threading.Lock()
         self._active = 0
+        self._per_ip: dict[str, int] = defaultdict(int)
 
     @property
     def active_count(self) -> int:
         with self._lock:
             return self._active
 
-    def try_acquire(self) -> bool:
+    def active_for_ip(self, client_ip: str) -> int:
+        with self._lock:
+            return self._per_ip.get(client_ip, 0)
+
+    def try_acquire(self, client_ip: str = "global") -> bool:
         with self._lock:
             if self._active >= self.max_sessions:
                 return False
+            ip_count = self._per_ip.get(client_ip, 0)
+            if client_ip != "global" and ip_count >= self.max_per_ip:
+                return False
             self._active += 1
+            self._per_ip[client_ip] = ip_count + 1
             return True
 
-    def release(self) -> None:
+    def release(self, client_ip: str = "global") -> None:
         with self._lock:
             self._active = max(0, self._active - 1)
+            cur = self._per_ip.get(client_ip, 0)
+            if cur <= 1:
+                self._per_ip.pop(client_ip, None)
+            else:
+                self._per_ip[client_ip] = cur - 1
 
 
 class SecurityPolicy:

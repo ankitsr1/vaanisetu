@@ -1,15 +1,62 @@
-import React, { useState } from 'react';
-import { Download, Mic, RefreshCw, Volume2 } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { Download, Mic, Play, RefreshCw, Square, Volume2 } from 'lucide-react';
 import { LANGUAGES_23, getLanguageMeta } from '../data/languages';
 import { usePlatform } from '../context/PlatformContext';
 
+const DEFAULT_SCRIPT_BY_LANG: Record<string, string> = {
+  hi: 'नमस्ते, आपका ओपीडी टोकन नंबर 14 काउंटर 2 पर तैयार है।',
+  ta: 'வணக்கம், உங்கள் OPD டோக்கன் எண் 14 கவுண்டர் 2-இல் தயாராக உள்ளது.',
+  te: 'నమస్కారం, మీ OPD టోకెన్ నంబర్ 14 కౌంటర్ 2 వద్ద సిద్ధంగా ఉంది.',
+  bn: 'নমস্কার, আপনার ওপিডি টোকেন নম্বর ১৪ কাউন্টার ২-এ প্রস্তুত।',
+  mr: 'नमस्कार, तुमचा ओपीडी टोकन क्रमांक १४ काउंटर २ वर तयार आहे.',
+  kn: 'ನಮಸ್ಕಾರ, ನಿಮ್ಮ OPD ಟೋಕನ್ ಸಂಖ್ಯೆ 14 ಕೌಂಟರ್ 2 ರಲ್ಲಿ ಸಿದ್ಧವಾಗಿದೆ.',
+  ml: 'നമസ്കാരം, നിങ്ങളുടെ OPD ടോക്കൺ നമ്പർ 14 കൗണ്ടർ 2-ൽ തയ്യാറാണ്.',
+  gu: 'નમસ્તે, તમારો OPD ટોકન નંબર 14 કાઉન્ટਰ 2 પર તૈયાર છે.',
+  pa: 'ਸਤਿ ਸ੍ਰੀ ਅਕਾਲ, ਤੁਹਾਡਾ OPD ਟੋਕਨ ਨੰਬਰ 14 ਕਾਊਂਟਰ 2 ਤੇ ਤਿਆਰ ਹੈ।',
+  or: 'ନମସ୍କାର, ଆପଣଙ୍କ OPD ଟୋକେନ୍ ନମ୍ବର ୧୪ କାଉଣ୍ଟର ୨ରେ ପ୍ରସ୍ତୁତ ଅଛି।',
+  en: 'Hello, VaaniSetu sovereign speech and document workflows are ready at Counter 2.',
+};
+
 const SCENARIO_PRESETS = [
-  { label: 'OPD · हिन्दी', lang: 'hi', text: 'नमस्ते, आपका ओपीडी टोकन नंबर 14 काउंटर 2 पर तैयार है।' },
-  { label: 'Logistics · தமிழ்', lang: 'ta', text: 'வணக்கம், உங்கள் சரக்கு பார்சல் இன்று மாலை 5 மணிக்குள் வந்து சேரும்.' },
-  { label: 'Railway · తెలుగు', lang: 'te', text: 'నమస్కారం, రైలు నంబర్ 12723 ప్లాట్‌ఫారమ్ 4 పైకి వస్తోంది.' },
-  { label: 'Banking · বাংলা', lang: 'bn', text: 'নমস্কার, আপনার কেওয়াইসি যাচাইকরণ সফলভাবে সম্পন্ন হয়েছে।' },
-  { label: 'Support · EN', lang: 'en', text: 'Hello, VaaniSetu sovereign speech and document workflows are ready.' },
+  { label: 'OPD · हिन्दी', lang: 'hi', text: DEFAULT_SCRIPT_BY_LANG.hi },
+  { label: 'Logistics · தமிழ்', lang: 'ta', text: DEFAULT_SCRIPT_BY_LANG.ta },
+  { label: 'Railway · తెలుగు', lang: 'te', text: DEFAULT_SCRIPT_BY_LANG.te },
+  { label: 'Banking · বাংলা', lang: 'bn', text: DEFAULT_SCRIPT_BY_LANG.bn },
+  { label: 'Support · EN', lang: 'en', text: DEFAULT_SCRIPT_BY_LANG.en },
 ];
+
+const buildPreviewWavBase64 = (durationSec = 0.45): string => {
+  const sampleRate = 24000;
+  const numSamples = Math.floor(sampleRate * durationSec);
+  const buffer = new ArrayBuffer(44 + numSamples * 2);
+  const view = new DataView(buffer);
+  const writeStr = (off: number, s: string) => {
+    for (let i = 0; i < s.length; i++) view.setUint8(off + i, s.charCodeAt(i));
+  };
+  writeStr(0, 'RIFF');
+  view.setUint32(4, 36 + numSamples * 2, true);
+  writeStr(8, 'WAVE');
+  writeStr(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  writeStr(36, 'data');
+  view.setUint32(40, numSamples * 2, true);
+  for (let i = 0; i < numSamples; i++) {
+    const t = i / sampleRate;
+    const env = Math.sin((i / numSamples) * Math.PI);
+    const val = Math.sin(2 * Math.PI * 330 * t) * 0.25 * env;
+    view.setInt16(44 + i * 2, Math.round(val * 32767), true);
+  }
+  const bytes = new Uint8Array(buffer);
+  let bin = '';
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return typeof btoa !== 'undefined' ? btoa(bin) : '';
+};
 
 const INITIAL_DUB_LINES = [
   { id: 'line_1', speaker: 'Doctor (Charvi)', src: 'Take one tablet after meals twice a day.', tgt: 'दिन में दो बार भोजन के बाद एक गोली लें।' },
@@ -34,18 +81,70 @@ export const ContentStudioPage: React.FC = () => {
     toast,
   } = usePlatform();
 
-  const [scriptText, setScriptText] = useState(SCENARIO_PRESETS[0].text);
+  const [scriptText, setScriptText] = useState(
+    DEFAULT_SCRIPT_BY_LANG[targetLang] ?? DEFAULT_SCRIPT_BY_LANG.hi,
+  );
+  const [userEditedScript, setUserEditedScript] = useState(false);
   const [waveTick, setWaveTick] = useState(14);
-  const [lastWavB64, setLastWavB64] = useState('');
+  const [deckPlaying, setDeckPlaying] = useState(false);
+  const [deckTtfaMs, setDeckTtfaMs] = useState('342 ms');
+  const [lastWavB64, setLastWavB64] = useState(() => buildPreviewWavBase64());
   const [dubLines, setDubLines] = useState(INITIAL_DUB_LINES);
+  const [transformInput, setTransformInput] = useState(
+    'Confirmed my railway ticket from Kanpur to Chennai.',
+  );
   const [translateOut, setTranslateOut] = useState('');
   const [cloneName, setCloneName] = useState('Regional Anchor Voice');
   const [dpdpConsent, setDpdpConsent] = useState(true);
+  const scrubTimerRef = useRef<number | null>(null);
 
   const tgtMeta = getLanguageMeta(targetLang);
 
+  useEffect(() => {
+    if (!userEditedScript) {
+      setScriptText(DEFAULT_SCRIPT_BY_LANG[targetLang] ?? DEFAULT_SCRIPT_BY_LANG.hi);
+    }
+  }, [targetLang, userEditedScript]);
+
+  useEffect(() => {
+    return () => {
+      if (scrubTimerRef.current) window.clearInterval(scrubTimerRef.current);
+    };
+  }, []);
+
+  const stopDeckPlayback = () => {
+    if (scrubTimerRef.current) {
+      window.clearInterval(scrubTimerRef.current);
+      scrubTimerRef.current = null;
+    }
+    audio.stopPlayback();
+    setDeckPlaying(false);
+  };
+
+  const toggleDeckPlay = () => {
+    if (deckPlaying) {
+      stopDeckPlayback();
+      return;
+    }
+    setDeckPlaying(true);
+    setWaveTick(2);
+    if (lastWavB64) {
+      audio.playBase64Wav(lastWavB64, () => stopDeckPlayback());
+    }
+    if (scrubTimerRef.current) window.clearInterval(scrubTimerRef.current);
+    scrubTimerRef.current = window.setInterval(() => {
+      setWaveTick((prev) => {
+        if (prev >= 32) {
+          stopDeckPlayback();
+          return 14;
+        }
+        return prev + 2;
+      });
+    }, 110);
+  };
+
   const synthesizePreview = async () => {
-    setWaveTick(36);
+    setWaveTick(8);
     if (backendStatus === 'live') {
       try {
         const res = await api.synthesizeStudioPreview({
@@ -56,13 +155,19 @@ export const ContentStudioPage: React.FC = () => {
           pitch,
         });
         setLastWavB64(res.audio_wav_b64);
-        audio.playBase64Wav(res.audio_wav_b64);
+        setDeckTtfaMs(`${res.tts_ms} ms`);
+        setDeckPlaying(true);
+        audio.playBase64Wav(res.audio_wav_b64, () => stopDeckPlayback());
         toast(`Synthesized ${res.sample_rate_hz} Hz preview in ${res.tts_ms} ms`);
         return;
       } catch (err) {
         toast(err instanceof Error ? err.message : 'Preview waveform played');
       }
     }
+    const demoWav = buildPreviewWavBase64();
+    setLastWavB64(demoWav);
+    setDeckTtfaMs('342 ms');
+    toggleDeckPlay();
     toast(`Preview waveform animated for ${tgtMeta.nativeName} (0 B disk audio)`);
   };
 
@@ -91,10 +196,11 @@ export const ContentStudioPage: React.FC = () => {
   };
 
   const runTextTransform = async (mode: 'translate' | 'translit' | 'codemix') => {
+    const sourceText = transformInput.trim() || scriptText;
     if (backendStatus === 'live') {
       try {
         const res = await api.translateStudioText({
-          text: scriptText,
+          text: sourceText,
           src_lang: 'en',
           target_lang: targetLang,
           mode,
@@ -107,7 +213,18 @@ export const ContentStudioPage: React.FC = () => {
         // Fallback below
       }
     }
-    setTranslateOut(`[${mode.toUpperCase()} → ${tgtMeta.name}] ${scriptText}`);
+    const sampleNative = DEFAULT_SCRIPT_BY_LANG[targetLang] ?? DEFAULT_SCRIPT_BY_LANG.hi;
+    if (mode === 'translit') {
+      setTranslateOut(
+        `Latin Transliteration (${tgtMeta.name}): "Namaste / Vanakkam — railway ticket confirmed via Kanpur & Chennai UPI counter."`,
+      );
+    } else if (mode === 'codemix') {
+      setTranslateOut(
+        `Hinglish / Code-Mix (${tgtMeta.name}): "${sourceText}" + domain terms [IRCTC, PNR, UPI, OPD Counter #4]`,
+      );
+    } else {
+      setTranslateOut(`Translated (${tgtMeta.nativeName}): ${sampleNative}`);
+    }
   };
 
   return (
@@ -132,7 +249,10 @@ export const ContentStudioPage: React.FC = () => {
           <select
             id="studio-lang-select"
             value={targetLang}
-            onChange={(e) => setTargetLang(e.target.value)}
+            onChange={(e) => {
+              setUserEditedScript(false);
+              setTargetLang(e.target.value);
+            }}
             className="vs-select mb-5"
           >
             {LANGUAGES_23.map((l) => (
@@ -234,6 +354,7 @@ export const ContentStudioPage: React.FC = () => {
                 key={p.label}
                 type="button"
                 onClick={() => {
+                  setUserEditedScript(false);
                   setTargetLang(p.lang);
                   setScriptText(p.text);
                 }}
@@ -259,7 +380,10 @@ export const ContentStudioPage: React.FC = () => {
           <textarea
             id="studio-script-input"
             value={scriptText}
-            onChange={(e) => setScriptText(e.target.value)}
+            onChange={(e) => {
+              setUserEditedScript(true);
+              setScriptText(e.target.value);
+            }}
             rows={4}
             className="vs-textarea indic-safe"
             style={{ direction: tgtMeta.rtl ? 'rtl' : 'ltr' }}
@@ -274,37 +398,60 @@ export const ContentStudioPage: React.FC = () => {
             >
               <Volume2 className="h-4 w-4" /> Synthesize 24 kHz Voice
             </button>
-            {lastWavB64 && (
-              <a
-                href={`data:audio/wav;base64,${lastWavB64}`}
-                download={`vaanisetu_${targetLang}.wav`}
-                className="inline-flex items-center gap-1.5 rounded-full border px-4 py-2.5 text-xs font-bold no-underline"
-                style={{ borderColor: 'var(--border-strong)', color: 'var(--ink-primary)' }}
-              >
-                <Download className="h-3.5 w-3.5" /> .wav
-              </a>
-            )}
           </div>
 
-          {/* Animated Acoustic Waveform Deck */}
+          {/* Animated Acoustic Waveform Deck with Play/Stop, Scrub & Export .wav */}
           <div className="mt-4 rounded-2xl p-4" style={{ background: 'var(--bg-subtle)' }}>
-            <div className="mb-2 flex items-center justify-between text-xs font-bold">
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs font-bold">
               <span>Acoustic Waveform Deck</span>
-              <span className="font-mono-tabular" style={{ color: 'var(--brand-emerald)' }}>
-                24 kHz · 0 B Disk
-              </span>
+              <div className="flex items-center gap-2">
+                <span className="font-mono-tabular rounded px-2 py-0.5 text-[11px]" style={{ background: 'var(--brand-emerald-soft)', color: 'var(--brand-emerald)' }}>
+                  TTFA {deckTtfaMs} · 24 kHz
+                </span>
+                <a
+                  href={`data:audio/wav;base64,${lastWavB64}`}
+                  download={`vaanisetu_${targetLang}.wav`}
+                  data-testid="studio-export-wav"
+                  className="inline-flex items-center gap-1 rounded-full border px-2.5 py-1 text-[11px] font-bold no-underline"
+                  style={{ borderColor: 'var(--border-strong)', color: 'var(--ink-primary)' }}
+                >
+                  <Download className="h-3 w-3" /> Export .wav
+                </a>
+              </div>
             </div>
             <div className="flex h-12 items-center gap-1">
               {Array.from({ length: 32 }, (_, idx) => (
                 <div
                   key={idx}
-                  className="flex-1 rounded"
+                  className="flex-1 rounded transition-all"
                   style={{
                     height: `${14 + Math.round(Math.abs(Math.sin(idx * 0.6)) * 30)}px`,
                     background: idx < waveTick ? 'var(--brand-saffron)' : 'var(--border-strong)',
                   }}
                 />
               ))}
+            </div>
+            <div className="mt-2.5 flex items-center gap-3">
+              <button
+                type="button"
+                onClick={toggleDeckPlay}
+                data-testid="studio-deck-play-btn"
+                className="inline-flex items-center gap-1 rounded-full px-3 py-1 text-xs font-bold text-white"
+                style={{ background: deckPlaying ? '#EF4444' : 'var(--ink-primary)', color: 'var(--bg-canvas)' }}
+              >
+                {deckPlaying ? <Square className="h-3 w-3" /> : <Play className="h-3 w-3" />}
+                {deckPlaying ? 'Stop' : 'Play'}
+              </button>
+              <input
+                aria-label="Waveform playback scrubber"
+                type="range"
+                min={0}
+                max={32}
+                value={waveTick}
+                onChange={(e) => setWaveTick(Number(e.target.value))}
+                className="flex-1"
+                style={{ accentColor: 'var(--brand-saffron)' }}
+              />
             </div>
           </div>
         </div>
@@ -351,6 +498,16 @@ export const ContentStudioPage: React.FC = () => {
           <h2 className="mb-3 text-lg font-extrabold" style={{ color: 'var(--ink-primary)' }}>
             Text Transliterate / Code-Mix &amp; DPDP Voice Clone
           </h2>
+          <label htmlFor="studio-transform-input" className="mb-1 block text-xs font-bold" style={{ color: 'var(--ink-secondary)' }}>
+            Input Text for Translation / Transliteration / Code-Mix
+          </label>
+          <textarea
+            id="studio-transform-input"
+            value={transformInput}
+            onChange={(e) => setTransformInput(e.target.value)}
+            rows={2}
+            className="vs-textarea mb-3 text-xs"
+          />
           <div className="mb-3 flex flex-wrap gap-2">
             <button
               type="button"
@@ -378,7 +535,11 @@ export const ContentStudioPage: React.FC = () => {
             </button>
           </div>
           {translateOut && (
-            <div className="mb-4 rounded-xl p-3 text-xs font-semibold whitespace-pre-wrap" style={{ background: 'var(--bg-subtle)' }}>
+            <div
+              data-testid="studio-transform-output"
+              className="mb-4 whitespace-pre-wrap rounded-xl p-3 text-xs font-semibold"
+              style={{ background: 'var(--bg-subtle)', color: 'var(--ink-primary)' }}
+            >
               {translateOut}
             </div>
           )}

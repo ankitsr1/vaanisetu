@@ -1,6 +1,6 @@
 [project]
 name = "vaanisetu-s2s"
-version = "2.0.0"
+version = "2.1.0"
 description = "VaaniSetu (वाणीसेतु · वाणीसेतुः) — Real-time & offline speech-to-speech translator across 22 Indian languages + English (© 2026 Quantum Mind Network)."
 readme = "README.md"
 license = { file = "LICENSE" }

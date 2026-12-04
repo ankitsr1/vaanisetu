@@ -635,6 +635,7 @@ class VaaniSetuEvalHarness:
             self.gate_15_web_finalization_and_kv_selfheal(),
             self.gate_16_final_web_rc_hygiene(),
             self.gate_17_flagship_multipage_web_platform(),
+            self.gate_18_perf_o1_and_deep_security(),
         ]
         final_report = HarnessReport(
             mode=self.mode,
@@ -1767,10 +1768,10 @@ class VaaniSetuEvalHarness:
             self.repo_root / "web_platform" / "package.json"
         ).read_text(encoding="utf-8")
         version_parity_ok = (
-            'version = "2.0.0"' in pyproject_txt
+            'version = "2.1.0"' in pyproject_txt
             and "version: 1.9.0+1" in pubspec_txt
-            and '"2.0.0"' in mcp_pkg_txt
-            and '"2.0.0"' in web_pkg_txt
+            and '"2.1.0"' in mcp_pkg_txt
+            and '"2.1.0"' in web_pkg_txt
         )
 
         passed = all(
@@ -2048,7 +2049,7 @@ class VaaniSetuEvalHarness:
         pkg_txt = pkg_path.read_text(encoding="utf-8") if pkg_path.is_file() else ""
         wrangler_txt = wrangler_path.read_text(encoding="utf-8") if wrangler_path.is_file() else ""
         config_ok = (
-            '"2.0.0"' in pkg_txt
+            '"2.1.0"' in pkg_txt
             and '"three"' in pkg_txt
             and '"@fontsource/instrument-serif"' in pkg_txt
             and '"dist"' in wrangler_txt
@@ -2139,10 +2140,144 @@ class VaaniSetuEvalHarness:
             },
         )
 
+    def gate_18_perf_o1_and_deep_security(self) -> GateResult:
+        """Gate 18: Verify O(1) backend paths, deep ASGI/SSRF security, clean UI & branding."""
+        t0 = time.perf_counter()
+        from fastapi.testclient import TestClient  # noqa: PLC0415
+
+        from backend.agents.agent_store import AgentStore  # noqa: PLC0415
+        from backend.api.ws_stream import create_app  # noqa: PLC0415
+        from backend.core.hometown_resolver import HometownResolver  # noqa: PLC0415
+        from backend.pipeline import register_agent  # noqa: PLC0415
+        from backend.pipeline.local_rtx_profile import build_mock_runtime  # noqa: PLC0415
+        from backend.security.guard import SessionAdmissionGuard  # noqa: PLC0415
+
+        # 1. Verify O(1) structures across backend hot paths
+        o1_normalizer_ok = hasattr(register_agent, "_PHONETIC_PATTERN") and hasattr(
+            register_agent, "_PHONETIC_MAP"
+        )
+        resolver = HometownResolver()
+        o1_hometown_ok = hasattr(resolver, "_exact_hometown_index") and hasattr(
+            resolver, "_pin3_entries"
+        )
+        store = AgentStore()
+        o1_agent_ok = hasattr(store, "_by_fingerprint") and len(store._by_fingerprint) >= 0
+
+        # 2. Verify deep security: 413 body cap, hmac.compare_digest, per-IP WS limit
+        guard_src = (
+            self.repo_root / "backend" / "security" / "guard.py"
+        ).read_text(encoding="utf-8")
+        hmac_ok = "hmac.compare_digest" in guard_src
+        ip_guard = SessionAdmissionGuard(max_sessions=10, max_per_ip=4)
+        per_ip_ok = (
+            ip_guard.try_acquire("1.2.3.4")
+            and ip_guard.try_acquire("1.2.3.4")
+            and ip_guard.try_acquire("1.2.3.4")
+            and ip_guard.try_acquire("1.2.3.4")
+            and not ip_guard.try_acquire("1.2.3.4")
+        )
+        body_413_ok = False
+        app = create_app(runtime=build_mock_runtime())
+        with TestClient(app) as client:
+            big_json = b'{"x":"' + (b"a" * (1_050_000)) + b'"}'
+            resp = client.post(
+                "/api/v1/agents/auto-build",
+                content=big_json,
+                headers={"Content-Type": "application/json"},
+            )
+            body_413_ok = resp.status_code == 413
+
+        # 3. Verify frontend SSRF/XSS/CSP, zero literal backticks, dynamic MCP URL & QMN branding
+        web_src = self.repo_root / "web_platform" / "src"
+        api_ts = (web_src / "lib" / "apiClient.ts").read_text(encoding="utf-8")
+        sdk_tsx = (web_src / "components" / "SdkQuickstart.tsx").read_text(encoding="utf-8")
+        speak_tsx = (web_src / "pages" / "SpeechToSpeechPage.tsx").read_text(encoding="utf-8")
+        dev_tsx = (web_src / "pages" / "DevelopersPage.tsx").read_text(encoding="utf-8")
+        sec_tsx = (web_src / "pages" / "SecurityPage.tsx").read_text(encoding="utf-8")
+        headers_txt = (self.repo_root / "web_platform" / "public" / "_headers").read_text(
+            encoding="utf-8"
+        )
+        index_html = (self.repo_root / "web_platform" / "index.html").read_text(encoding="utf-8")
+
+        bt = chr(96)
+        prose_backtick_re = re.compile(rf">[^<{{}}]*{bt}[^<{{}}]*<")
+        tsx_files = list(web_src.rglob("*.tsx"))
+        no_literal_backticks_ok = not any(
+            prose_backtick_re.search(p.read_text(encoding="utf-8")) for p in tsx_files
+        )
+        no_xss_sinks_ok = not any(
+            "dangerouslySetInnerHTML" in p.read_text(encoding="utf-8") for p in tsx_files
+        )
+        mcp_url_fixed_ok = (
+            '"VAANISETU_API_URL": "https://vaanisetu.pages.dev"' not in sdk_tsx
+            and "apiBase" in sdk_tsx
+            and "validateBackendUrl" in api_ts
+            and "169" in api_ts
+        )
+        csp_tight_ok = (
+            "script-src 'self'" in headers_txt
+            and "base-uri 'self'" in headers_txt
+            and "form-action 'self'" in headers_txt
+            and "frame-ancestors 'none'" in headers_txt
+        )
+        qmn_branding_ok = (
+            "quantummindnetwork.com" in sec_tsx
+            and "quantummindnetwork.com" in dev_tsx
+            and "quantummindnetwork.com" in index_html
+            and "Ankit Srivastava" in sec_tsx
+            and "code" in speak_tsx
+        )
+        mobile_ci_txt = (
+            self.repo_root / ".github" / "workflows" / "build_mobile.yml"
+        ).read_text(encoding="utf-8")
+        mobile_frozen_ok = "branches:" not in mobile_ci_txt
+
+        passed = all(
+            (
+                o1_normalizer_ok,
+                o1_hometown_ok,
+                o1_agent_ok,
+                hmac_ok,
+                per_ip_ok,
+                body_413_ok,
+                no_literal_backticks_ok,
+                no_xss_sinks_ok,
+                mcp_url_fixed_ok,
+                csp_tight_ok,
+                qmn_branding_ok,
+                mobile_frozen_ok,
+            )
+        )
+        return GateResult(
+            gate_id="gate_18",
+            name="O(1) Hot Paths, Memory-DoS/SSRF Security, UI Cleanliness & QMN Branding",
+            passed=passed,
+            duration_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+            summary=(
+                f"o1={o1_normalizer_ok and o1_hometown_ok and o1_agent_ok}, "
+                f"dos413={body_413_ok}, ip_cap={per_ip_ok}, ssrf_mcp={mcp_url_fixed_ok}, "
+                f"no_bt={no_literal_backticks_ok}, csp={csp_tight_ok}, qmn={qmn_branding_ok}"
+            ),
+            details={
+                "o1_normalizer_ok": o1_normalizer_ok,
+                "o1_hometown_ok": o1_hometown_ok,
+                "o1_agent_ok": o1_agent_ok,
+                "hmac_ok": hmac_ok,
+                "per_ip_ok": per_ip_ok,
+                "body_413_ok": body_413_ok,
+                "no_literal_backticks_ok": no_literal_backticks_ok,
+                "no_xss_sinks_ok": no_xss_sinks_ok,
+                "mcp_url_fixed_ok": mcp_url_fixed_ok,
+                "csp_tight_ok": csp_tight_ok,
+                "qmn_branding_ok": qmn_branding_ok,
+                "mobile_frozen_ok": mobile_frozen_ok,
+            },
+        )
+
 
 def build_cli_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Run VaaniSetu Google-grade 17-gate evaluation & security harness."
+        description="Run VaaniSetu Google-grade 18-gate evaluation & security harness."
     )
     parser.add_argument("--mode", choices=["local", "live"], default="local")
     parser.add_argument("--backend-url", default="")

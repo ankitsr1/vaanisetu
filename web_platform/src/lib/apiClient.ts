@@ -57,6 +57,50 @@ export function isEphemeralTunnel(url: string): boolean {
   return url.toLowerCase().includes('.trycloudflare.com');
 }
 
+function isBlockedPrivateIp(host: string): boolean {
+  const h = host.toLowerCase().replace(/^\[|\]$/g, '');
+  if (h === '0.0.0.0' || h === '::1' || h === '::' || h.startsWith('fe80:')) return true;
+  const parts = h.split('.').map((p) => Number(p));
+  if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
+    return false;
+  }
+  const [a, b] = parts;
+  if (a === 10 || a === 127 || a === 0) return true;
+  if (a === 169 && b === 254) return true; // Cloud instance metadata SSRF block
+  if (a === 192 && b === 168) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  return false;
+}
+
+export function validateBackendUrl(raw: string): string | null {
+  const cleaned = raw.trim().replace(/^"|"$/g, '');
+  if (!cleaned) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(cleaned);
+  } catch {
+    return null;
+  }
+  if (parsed.username || parsed.password) return null;
+  const proto = parsed.protocol.toLowerCase();
+  const host = parsed.hostname.toLowerCase();
+  const isLocalHost = host === 'localhost' || host === '127.0.0.1';
+  const runningLocal =
+    typeof window === 'undefined' ||
+    window.location.hostname === 'localhost' ||
+    window.location.hostname === '127.0.0.1';
+
+  if (proto === 'https:' || proto === 'wss:') {
+    if (isBlockedPrivateIp(host) && !isLocalHost) return null;
+    if (isLocalHost && !runningLocal) return null;
+    return parsed.toString().replace(/\/+$/, '');
+  }
+  if ((proto === 'http:' || proto === 'ws:') && isLocalHost && runningLocal) {
+    return parsed.toString().replace(/\/+$/, '');
+  }
+  return null;
+}
+
 export function getClientId(): string {
   try {
     let id = localStorage.getItem(STORAGE_KEYS.clientId);
@@ -126,11 +170,12 @@ export async function probeHealth(
 
 export async function discoverBackendFromKV(signal?: AbortSignal): Promise<ResolvedBackend | null> {
   if (typeof window === 'undefined' || signal?.aborted) return null;
-  // 1. Check explicit ?backend= query override
+  // 1. Check explicit ?backend= query override (strict SSRF & scheme validation)
   let queryOverride = '';
   try {
     const params = new URLSearchParams(window.location.search);
-    queryOverride = (params.get('backend') || '').trim();
+    const rawQuery = (params.get('backend') || '').trim();
+    queryOverride = validateBackendUrl(rawQuery) || '';
   } catch {
     queryOverride = '';
   }
@@ -152,11 +197,15 @@ export async function discoverBackendFromKV(signal?: AbortSignal): Promise<Resol
   // 2. Try Cloudflare KV runtime-config.json first whenever stored override is ephemeral or empty
   let cachedOverride = '';
   try {
-    cachedOverride = (
+    const rawCached = (
       localStorage.getItem(STORAGE_KEYS.backendWsOverride) ||
       localStorage.getItem(STORAGE_KEYS.legacyFlutterBackend) ||
       ''
     ).replace(/^"|"$/g, '');
+    cachedOverride = validateBackendUrl(rawCached) || '';
+    if (rawCached && !cachedOverride) {
+      clearStaleBackendOverride();
+    }
   } catch {
     cachedOverride = '';
   }
@@ -185,7 +234,7 @@ export async function discoverBackendFromKV(signal?: AbortSignal): Promise<Resol
     if (signal?.aborted) return null;
     if (kvResp.ok) {
       const cfg = (await kvResp.json()) as RuntimeConfigJson;
-      const kvUrl = (cfg.backend_ws_url || cfg.backendUrl || '').trim();
+      const kvUrl = validateBackendUrl(cfg.backend_ws_url || cfg.backendUrl || '') || '';
       if (kvUrl) {
         const health = await probeHealth(kvUrl, signal);
         if (signal?.aborted) return null;

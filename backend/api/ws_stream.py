@@ -16,7 +16,7 @@ from typing import Any
 
 from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 
 from backend.agents.agent_store import AgentStore
 from backend.agents.telephony import CampaignManager
@@ -50,6 +50,10 @@ from backend.security.guard import (
     DEFAULT_WARMUP_PER_MIN_LIMIT,
     DEFAULT_WS_MAX_SESSION_SEC,
     DEFAULT_WS_STARTS_PER_HOUR_LIMIT,
+    MAX_JSON_BODY_BYTES,
+    MAX_UPLOAD_BODY_BYTES,
+    MAX_WS_BINARY_FRAME_BYTES,
+    MAX_WS_TEXT_FRAME_BYTES,
     SecurityPolicy,
     SessionAdmissionGuard,
     SlidingWindowRateLimiter,
@@ -146,7 +150,8 @@ class S2SSessionHandler:
         initial_cache_bypass: bool = False,
         tone_adapter: RegisterToneAdapter | None = None,
         gateway: InferenceGateway | None = None,
-        max_binary_frame_bytes: int = 65_536,
+        max_binary_frame_bytes: int = MAX_WS_BINARY_FRAME_BYTES,
+        max_text_frame_bytes: int = MAX_WS_TEXT_FRAME_BYTES,
         idle_timeout_sec: float | None = None,
         max_session_sec: float | None = None,
         gpu_semaphore: asyncio.Semaphore | None = None,
@@ -164,6 +169,7 @@ class S2SSessionHandler:
         self.cache_bypass = bool(initial_cache_bypass)
         self.gateway = gateway
         self.max_binary_frame_bytes = max_binary_frame_bytes
+        self.max_text_frame_bytes = max_text_frame_bytes
         self.idle_timeout_sec = (
             DEFAULT_WS_IDLE_TIMEOUT_SEC if idle_timeout_sec is None else idle_timeout_sec
         )
@@ -290,7 +296,7 @@ class S2SSessionHandler:
             loop = asyncio.get_running_loop()
             chunk_queue: asyncio.Queue[TTSChunk | BaseException | None] = asyncio.Queue()
 
-            if len(src_clauses) >= 2 and len(mt_input.strip()) > 28:
+            if len(src_clauses) >= 2 and len(mt_input.strip()) >= 20:
                 # Overlap Clause 0 MT -> immediate TTS while trailing clauses translate.
                 import queue as std_queue  # noqa: PLC0415
 
@@ -565,6 +571,12 @@ class S2SSessionHandler:
                 raw_text = msg.get("text")
                 if not raw_text:
                     continue
+                if len(raw_text.encode("utf-8")) > self.max_text_frame_bytes:
+                    await self._send_json(
+                        {"type": "error", "detail": "Control frame exceeds 64 KiB limit"}
+                    )
+                    await self.ws.close(code=1009)
+                    break
                 try:
                     cmd = json.loads(raw_text)
                 except json.JSONDecodeError:
@@ -629,6 +641,71 @@ class S2SSessionHandler:
             await worker
 
 
+class _PayloadTooLargeError(Exception):
+    """Raised when streaming HTTP body exceeds byte cap."""
+
+
+class BodySizeLimitMiddleware:
+    """ASGI memory-DoS guard capping JSON (1 MiB) and multipart uploads (16 MiB)."""
+
+    def __init__(
+        self,
+        app_asgi: Any,
+        *,
+        max_json_bytes: int = MAX_JSON_BODY_BYTES,
+        max_upload_bytes: int = MAX_UPLOAD_BODY_BYTES,
+    ) -> None:
+        self.app = app_asgi
+        self.max_json_bytes = max_json_bytes
+        self.max_upload_bytes = max_upload_bytes
+
+    async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
+        if scope.get("type") != "http" or scope.get("method", "GET") not in {
+            "POST",
+            "PUT",
+            "PATCH",
+        }:
+            await self.app(scope, receive, send)
+            return
+
+        headers = {k.lower(): v for k, v in scope.get("headers", [])}
+        ctype = headers.get(b"content-type", b"").decode("latin1").lower()
+        limit = self.max_upload_bytes if "multipart/form-data" in ctype else self.max_json_bytes
+        raw_cl = headers.get(b"content-length")
+        if raw_cl is not None:
+            try:
+                if int(raw_cl.decode("ascii")) > limit:
+                    resp = JSONResponse(
+                        {"detail": f"Request payload exceeds {limit // (1024 * 1024)} MiB limit"},
+                        status_code=413,
+                    )
+                    await resp(scope, receive, send)
+                    return
+            except ValueError:
+                pass
+
+        received = 0
+
+        async def _guarded_receive() -> dict[str, Any]:
+            nonlocal received
+            message = await receive()
+            if message.get("type") == "http.request":
+                body = message.get("body", b"")
+                received += len(body)
+                if received > limit:
+                    raise _PayloadTooLargeError()
+            return message
+
+        try:
+            await self.app(scope, _guarded_receive, send)
+        except _PayloadTooLargeError:
+            resp = JSONResponse(
+                {"detail": f"Request payload exceeds {limit // (1024 * 1024)} MiB limit"},
+                status_code=413,
+            )
+            await resp(scope, receive, send)
+
+
 def create_app(
     *,
     runtime: PipelineRuntime | None = None,
@@ -669,6 +746,7 @@ def create_app(
         shared_sec.ws_max_session_sec if max_session_sec is None else max_session_sec
     )
 
+    app.add_middleware(BodySizeLimitMiddleware)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=list(shared_sec.allowed_origins),
@@ -679,6 +757,10 @@ def create_app(
         allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
         allow_headers=["Authorization", "Content-Type", "X-API-Key", "X-VaaniSetu-Client-Id"],
     )
+
+    @app.exception_handler(Exception)
+    async def _sanitized_unhandled_exception(_req: Request, _exc: Exception) -> JSONResponse:
+        return JSONResponse({"detail": "Internal server error"}, status_code=500)
 
     def _get_runtime() -> PipelineRuntime:
         if state_holder["runtime"] is None:
@@ -700,7 +782,7 @@ def create_app(
         return {
             "status": "ok",
             "version": "1.0.0",
-            "platform_version": "2.0.0",
+            "platform_version": "2.1.0",
             "brand": "VaaniSetu (वाणीसेतु · वाणीसेतुः)",
             "canonical_url": "https://vaanisetu.pages.dev",
             "organization": "Quantum Mind Network",
@@ -773,7 +855,7 @@ def create_app(
             "models_loaded": True,
             "runtime_ready": rt is not None,
             "version": "1.0.0",
-            "platform_version": "2.0.0",
+            "platform_version": "2.1.0",
             "brand": "VaaniSetu (वाणीसेतु · वाणीसेतुः)",
             "warm_ms": warm_ms,
             "vram": model_registry.snapshot()["vram"],
@@ -904,8 +986,11 @@ def create_app(
                 reason="Rate limit: max WebSocket sessions per hour reached",
             )
             return
-        if not shared_guard.try_acquire():
-            await websocket.close(code=1013, reason="Server busy: max concurrent WS sessions")
+        if not shared_guard.try_acquire(client_ip):
+            await websocket.close(
+                code=1008,
+                reason="Server busy: max concurrent WebSocket sessions per IP reached",
+            )
             return
 
         await websocket.accept()
@@ -945,6 +1030,6 @@ def create_app(
             )
             await handler.run()
         finally:
-            shared_guard.release()
+            shared_guard.release(client_ip)
 
     return app

@@ -18,7 +18,17 @@ export const Footer: React.FC = () => {
             </div>
             <p className="mt-2 max-w-xs text-sm" style={{ color: 'var(--ink-muted)' }}>
               India’s offline-first, 100% sovereign Speech-to-Speech, 5-Pillar Document AI, Content Studio, and
-              TRAI-guarded Voice Agent platform across all 22 scheduled Indian languages + English.
+              TRAI-guarded Voice Agent platform by{' '}
+              <a
+                href="https://www.quantummindnetwork.com"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="font-semibold hover:underline"
+                style={{ color: 'var(--ink-primary)' }}
+              >
+                Quantum Mind Network
+              </a>{' '}
+              — Quantum Computing, Sovereign AI, ML, DL, NLP &amp; GenAI Research Lab.
             </p>
           </div>
 
@@ -121,7 +131,7 @@ export const Footer: React.FC = () => {
           style={{ borderColor: 'var(--border-hairline)', color: 'var(--ink-muted)' }}
         >
           <span>© 2026 Quantum Mind Network · Principal Architect: Ankit Srivastava</span>
-          <span className="font-mono-tabular">100% Own Models · MIT &amp; Apache-2.0 Commercial Track · v2.0.0-web</span>
+          <span className="font-mono-tabular">100% Own Models · MIT &amp; Apache-2.0 Commercial Track · v2.1.0-web</span>
         </div>
       </div>
     </footer>

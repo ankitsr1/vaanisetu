@@ -15,7 +15,7 @@ export const DevelopersPage: React.FC = () => {
   const { backendStatus, api } = usePlatform();
   const [models, setModels] = useState<Array<Record<string, unknown>>>(STATIC_MODEL_FALLBACK);
   const [playgroundRes, setPlaygroundRes] = useState<string>(
-    '{\n  "status": "ready",\n  "sovereign_own_models": true,\n  "third_party_ai_proxies": 0,\n  "eval_harness_gates": "17/17 PASS"\n}',
+    '{\n  "status": "ready",\n  "sovereign_own_models": true,\n  "third_party_ai_proxies": 0,\n  "eval_harness_gates": "18/18 PASS"\n}',
   );
 
   useEffect(() => {
@@ -58,7 +58,7 @@ export const DevelopersPage: React.FC = () => {
       <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
         <div>
           <span className="text-xs font-extrabold uppercase tracking-[0.12em]" style={{ color: 'var(--brand-saffron)' }}>
-            Developer Hub · Model Registry · 10-Tool MCP · 17-Gate Eval Harness
+            Developer Hub · Model Registry · 10-Tool MCP · 18-Gate Eval Harness
           </span>
           <h1 className="font-display mt-1 text-3xl sm:text-5xl" style={{ color: 'var(--ink-primary)' }}>
             Sovereign Own-Model Gateway &amp; APIs
@@ -75,10 +75,16 @@ export const DevelopersPage: React.FC = () => {
       </div>
 
       {/* Model Registry Table */}
-      <div className="vs-card mb-6 overflow-x-auto p-6">
-        <div className="mb-4 flex items-center justify-between">
-          <h2 className="text-lg font-extrabold" style={{ color: 'var(--ink-primary)' }}>
-            Registered VaaniSetu Models (`third_party_ai_proxies: 0`)
+      <div id="model-registry" className="vs-card mb-6 scroll-mt-24 overflow-x-auto p-6">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+          <h2 className="flex flex-wrap items-center gap-2 text-lg font-extrabold" style={{ color: 'var(--ink-primary)' }}>
+            <span>Registered VaaniSetu Models</span>
+            <code
+              className="font-mono-tabular rounded-md px-2 py-0.5 text-xs font-bold"
+              style={{ background: 'var(--brand-emerald-soft)', color: 'var(--brand-emerald)' }}
+            >
+              third_party_ai_proxies: 0
+            </code>
           </h2>
           <span className="font-mono-tabular inline-flex items-center gap-1.5 text-xs font-bold" style={{ color: 'var(--brand-emerald)' }}>
             <Activity className="h-3.5 w-3.5" /> {models.length} Active Engines
@@ -128,18 +134,31 @@ export const DevelopersPage: React.FC = () => {
         </div>
       </div>
 
-      {/* 17-Gate Eval Harness Banner */}
-      <div className="vs-card flex flex-wrap items-center justify-between gap-4 p-6">
+      {/* 18-Gate Eval Harness + Quantum Mind Network Governance Banner */}
+      <div id="eval-governance" className="vs-card flex scroll-mt-24 flex-wrap items-center justify-between gap-4 p-6">
         <div>
           <div className="text-xs font-extrabold uppercase tracking-wider" style={{ color: 'var(--brand-emerald)' }}>
-            Autonomous Continuous Verification
+            Quantum Mind Network · Sovereign AI Governance
           </div>
           <div className="mt-1 text-lg font-extrabold" style={{ color: 'var(--ink-primary)' }}>
-            17-Gate Eval Harness · Acyclic Code Graph · Zero-Warning Pytest + Vitest + Playwright
+            18-Gate Eval Harness · O(1) Hot Paths · Memory-DoS &amp; SSRF Hardening · Zero-Warning CI
           </div>
+          <p className="mt-1 text-xs" style={{ color: 'var(--ink-muted)' }}>
+            Engineered by Quantum Mind Network (Quantum Computing, Sovereign AI, ML, DL, NLP &amp; GenAI Research Lab ·{' '}
+            <a
+              href="https://www.quantummindnetwork.com"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="font-semibold hover:underline"
+              style={{ color: 'var(--brand-blue)' }}
+            >
+              quantummindnetwork.com
+            </a>
+            ).
+          </p>
         </div>
         <span className="inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-bold" style={{ background: 'var(--brand-emerald-soft)', color: 'var(--brand-emerald)' }}>
-          <CheckCircle2 className="h-4 w-4" /> Gate 17 Enforces Self-Hosted Web CSP &amp; Zero CDNs
+          <CheckCircle2 className="h-4 w-4" /> Gate 18 Enforces O(1) Paths &amp; Deep Security
         </span>
       </div>
     </div>

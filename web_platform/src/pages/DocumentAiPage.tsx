@@ -297,7 +297,7 @@ export const DocumentAiPage: React.FC = () => {
       </div>
 
       {/* 12 Ready-to-Use Indian Workflow Templates */}
-      <div className="mb-6 flex gap-2 overflow-x-auto pb-1">
+      <div className="scrollbar-none mb-6 flex gap-2 overflow-x-auto pb-1">
         {TEMPLATES_12.map((tpl) => (
           <button
             key={tpl}
@@ -451,13 +451,14 @@ export const DocumentAiPage: React.FC = () => {
                         {Math.round(f.confidence * 100)}%
                       </span>
                     </div>
-                    <input
+                    <textarea
                       aria-label={`Edit ${f.label}`}
                       value={f.value}
+                      rows={2}
                       onChange={(e) =>
                         setFields((prev) => prev.map((x) => (x.id === f.id ? { ...x, value: e.target.value } : x)))
                       }
-                      className="mt-1 w-full bg-transparent text-xs font-bold focus:outline-none"
+                      className="mt-1 w-full resize-none whitespace-normal break-words bg-transparent text-xs font-bold leading-snug focus:outline-none"
                       style={{ color: 'var(--ink-primary)' }}
                     />
                     {f.checksumBadge && (
@@ -484,8 +485,8 @@ export const DocumentAiPage: React.FC = () => {
                 aria-label="Editable document output"
                 value={translateDoc ? translatedMd : extractedMd}
                 onChange={(e) => (translateDoc ? setTranslatedMd(e.target.value) : setExtractedMd(e.target.value))}
-                rows={4}
-                className="indic-safe w-full resize-y bg-transparent text-sm focus:outline-none"
+                rows={5}
+                className="indic-safe scrollbar-sleek min-h-[160px] max-h-[340px] w-full resize-y bg-transparent text-sm focus:outline-none"
                 style={{ color: 'var(--ink-primary)', direction: tgtMeta.rtl ? 'rtl' : 'ltr' }}
               />
             </div>

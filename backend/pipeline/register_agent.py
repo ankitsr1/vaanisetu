@@ -18,25 +18,35 @@ INDIAN_DOMAIN_GLOSSARY: dict[str, str] = {
     "otp": "OTP",
 }
 
-_INDIAN_PHONETIC_REPLACEMENTS: tuple[tuple[re.Pattern[str], str], ...] = (
-    (re.compile(r"\b(?:knpo|knpoor|kanpoor|kanpor|kanpu|kanpr|kanpur)\b", re.IGNORECASE), "Kanpur"),
-    (re.compile(r"\b(?:chenai|chennay|chinai|chennai)\b", re.IGNORECASE), "Chennai"),
-    (re.compile(r"\b(?:banglore|bangaluru|bengalooru|bengaluru)\b", re.IGNORECASE), "Bengaluru"),
-    (re.compile(r"\b(?:hydrabad|haidarabad|hyderabad)\b", re.IGNORECASE), "Hyderabad"),
-    (re.compile(r"\b(?:luckno|lakhnow|lucknow)\b", re.IGNORECASE), "Lucknow"),
-    (re.compile(r"\b(?:kolkatta|calcuta|kolkata)\b", re.IGNORECASE), "Kolkata"),
-    (re.compile(r"\b(?:madrai|madura|madurai)\b", re.IGNORECASE), "Madurai"),
-    (re.compile(r"\b(?:varansi|benaras|varanasi)\b", re.IGNORECASE), "Varanasi"),
-    (re.compile(r"\b(?:mumbay|mumbai)\b", re.IGNORECASE), "Mumbai"),
-    (re.compile(r"\b(?:adhar|adhaar|aadhar|aadhaar)\b", re.IGNORECASE), "Aadhaar"),
-    (re.compile(r"\b(?:gstin)\b", re.IGNORECASE), "GSTIN"),
-    (re.compile(r"\b(?:irctc)\b", re.IGNORECASE), "IRCTC"),
-    (re.compile(r"\b(?:upi)\b", re.IGNORECASE), "UPI"),
-    (re.compile(r"\b(?:pnr)\b", re.IGNORECASE), "PNR"),
-    (re.compile(r"\b(?:opd)\b", re.IGNORECASE), "OPD"),
-    (re.compile(r"\b(?:kyc)\b", re.IGNORECASE), "KYC"),
-    (re.compile(r"\b(?:emi)\b", re.IGNORECASE), "EMI"),
+_PHONETIC_VARIANT_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("Kanpur", ("knpo", "knpoor", "kanpoor", "kanpor", "kanpu", "kanpr", "kanpur")),
+    ("Chennai", ("chenai", "chennay", "chinai", "chennai")),
+    ("Bengaluru", ("banglore", "bangaluru", "bengalooru", "bengaluru")),
+    ("Hyderabad", ("hydrabad", "haidarabad", "hyderabad")),
+    ("Lucknow", ("luckno", "lakhnow", "lucknow")),
+    ("Kolkata", ("kolkatta", "calcuta", "kolkata")),
+    ("Madurai", ("madrai", "madura", "madurai")),
+    ("Varanasi", ("varansi", "benaras", "varanasi")),
+    ("Mumbai", ("mumbay", "mumbai")),
+    ("Aadhaar", ("adhar", "adhaar", "aadhar", "aadhaar")),
+    ("GSTIN", ("gstin",)),
+    ("IRCTC", ("irctc",)),
+    ("UPI", ("upi",)),
+    ("PNR", ("pnr",)),
+    ("OPD", ("opd",)),
+    ("KYC", ("kyc",)),
+    ("EMI", ("emi",)),
 )
+_PHONETIC_MAP: dict[str, str] = {
+    variant: canonical
+    for canonical, variants in _PHONETIC_VARIANT_GROUPS
+    for variant in variants
+}
+_PHONETIC_PATTERN: re.Pattern[str] = re.compile(
+    r"\b(?:" + "|".join(sorted(_PHONETIC_MAP, key=len, reverse=True)) + r")\b",
+    re.IGNORECASE,
+)
+_LATIN_TOKEN_RE: re.Pattern[str] = re.compile(r"[A-Za-z]{3,}")
 
 
 def normalize_indian_asr_text(
@@ -44,17 +54,14 @@ def normalize_indian_asr_text(
     detected_lang: str = "en",
     domain: str = "general",
 ) -> str:
-    """Fix common Indian city & domain phonetic ASR slips cleanly in < 0.5 ms."""
+    """Fix common Indian city & domain phonetic ASR slips in a single O(L) pass."""
     _ = domain
     cleaned = text.strip()
     if not cleaned:
         return ""
-    if detected_lang.strip().lower() != "en" and not re.search(r"[A-Za-z]{3,}", cleaned):
+    if detected_lang.strip().lower() != "en" and not _LATIN_TOKEN_RE.search(cleaned):
         return cleaned
-    out = cleaned
-    for pattern, canonical in _INDIAN_PHONETIC_REPLACEMENTS:
-        out = pattern.sub(canonical, out)
-    return out
+    return _PHONETIC_PATTERN.sub(lambda m: _PHONETIC_MAP[m.group(0).lower()], cleaned)
 
 DOMAIN_GLOSSARIES: dict[str, dict[str, str]] = {
     "general": INDIAN_DOMAIN_GLOSSARY,

@@ -172,3 +172,34 @@ html[data-theme="dark"] {
     scroll-behavior: auto !important;
   }
 }
+
+/* Sleek non-intrusive scrollbars replacing heavy native Windows arrows */
+.scrollbar-none {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.scrollbar-none::-webkit-scrollbar {
+  display: none;
+}
+
+.scrollbar-sleek {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.35) transparent;
+}
+.scrollbar-sleek::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.scrollbar-sleek::-webkit-scrollbar-track {
+  background: transparent;
+}
+.scrollbar-sleek::-webkit-scrollbar-thumb {
+  background-color: rgba(148, 163, 184, 0.38);
+  border-radius: 9999px;
+}
+
+/* Prevent sticky navbar from clipping jumped section titles */
+section[id],
+h2[id] {
+  scroll-margin-top: 96px;
+}

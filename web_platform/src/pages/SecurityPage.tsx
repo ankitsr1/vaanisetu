@@ -49,5 +49,44 @@ export const SecurityPage: React.FC = () => (
         </div>
       ))}
     </div>
+
+    <div
+      id="quantum-mind-network"
+      className="vs-card mt-8 flex scroll-mt-24 flex-wrap items-center justify-between gap-6 p-7"
+    >
+      <div className="max-w-3xl">
+        <div className="text-xs font-extrabold uppercase tracking-[0.12em]" style={{ color: 'var(--brand-blue)' }}>
+          Sovereign Research &amp; Security Engineering Lab
+        </div>
+        <h2 className="mt-1 text-2xl font-extrabold" style={{ color: 'var(--ink-primary)' }}>
+          Quantum Mind Network — Quantum Computing, Sovereign AI, ML, DL, NLP &amp; GenAI
+        </h2>
+        <p className="mt-2 text-sm leading-relaxed" style={{ color: 'var(--ink-secondary)' }}>
+          VaaniSetu (वाणीसेतु) is architected by <strong>Ankit Srivastava</strong> and engineered by{' '}
+          <strong>Quantum Mind Network</strong> under strict SSRF/XSS/Memory-DoS controls, constant-time API
+          authentication (<code className="font-mono-tabular">hmac.compare_digest</code>), strict{' '}
+          <code className="font-mono-tabular">script-src &apos;self&apos;</code> CSP, and zero external telemetry
+          exfiltration.
+        </p>
+      </div>
+      <div className="flex flex-col gap-2">
+        <a
+          href="https://www.quantummindnetwork.com"
+          target="_blank"
+          rel="noopener noreferrer"
+          className="inline-flex items-center justify-center rounded-full px-5 py-2.5 text-xs font-bold text-white no-underline"
+          style={{ background: 'var(--brand-saffron)' }}
+        >
+          Visit quantummindnetwork.com →
+        </a>
+        <a
+          href="mailto:ankit.srivastava@quantummindnetwork.com"
+          className="font-mono-tabular text-center text-xs font-semibold no-underline hover:underline"
+          style={{ color: 'var(--ink-muted)' }}
+        >
+          ankit.srivastava@quantummindnetwork.com
+        </a>
+      </div>
+    </div>
   </div>
 );

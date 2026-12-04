@@ -156,13 +156,32 @@ class HometownResolver:
             )
             for item in raw["hometowns"]
         )
+        # Pre-built O(1) lookup tables so exact PIN, city, alias, and language queries never scan.
+        self._pin3_entries: dict[tuple[str, str], HometownEntry] = {}
+        self._pin2_entries: dict[str, HometownEntry] = {}
+        self._exact_hometown_index: dict[str, HometownEntry] = {}
+        for entry in self._hometowns:
+            for pfx in entry.pin_prefixes:
+                self._pin3_entries.setdefault((pfx, entry.lang), entry)
+                if len(pfx) >= 2:
+                    self._pin2_entries.setdefault(pfx[:2], entry)
+            for weight, label in (
+                (1.0, entry.city),
+                *[(0.97, alias) for alias in entry.aliases],
+                (0.92, entry.district),
+                (0.90, entry.state),
+            ):
+                _ = weight
+                nk = _norm(label)
+                if nk:
+                    self._exact_hometown_index.setdefault(nk, entry)
 
     def list_languages(self) -> list[LanguageInfo]:
         """Return all 23 supported languages ordered consistently."""
         return list(self._languages.values())
 
     def get_language(self, code_or_name: str) -> LanguageInfo:
-        """Resolve an explicit ISO code, name, or FLORES tag."""
+        """Resolve an explicit ISO code, name, or FLORES tag in O(1)."""
         info = self._lang_lookup.get(_norm(code_or_name))
         if info is None:
             supported = ", ".join(sorted(self._languages))
@@ -170,7 +189,7 @@ class HometownResolver:
         return info
 
     def resolve_pin(self, pin_query: str) -> HometownMatch:
-        """Resolve a 2-digit, 3-digit, or 6-digit Indian PIN code."""
+        """Resolve a 2-digit, 3-digit, or 6-digit Indian PIN code in O(1)."""
         digits = pin_query.strip()
         if not _PIN_RE.match(digits):
             raise ValueError(f"Invalid Indian PIN query {pin_query!r}")
@@ -187,19 +206,9 @@ class HometownResolver:
         if lang_code is None:
             raise ValueError(f"No Indian region language mapped for PIN {pin_query!r}")
 
-        matched_entry = next(
-            (h for h in self._hometowns if digits[:3] in h.pin_prefixes and h.lang == lang_code),
-            None,
-        )
+        matched_entry = self._pin3_entries.get((digits[:3], lang_code))
         if matched_entry is None and prefix_used is not None:
-            matched_entry = next(
-                (
-                    h
-                    for h in self._hometowns
-                    if any(p.startswith(prefix_used) for p in h.pin_prefixes)
-                ),
-                None,
-            )
+            matched_entry = self._pin2_entries.get(prefix_used[:2])
 
         return HometownMatch(
             language=self._languages[lang_code],
@@ -290,12 +299,26 @@ class HometownResolver:
         return results[:limit]
 
     def resolve(self, query: str) -> HometownMatch:
-        """Resolve a user-supplied hometown, city, state, PIN, or language string."""
+        """Resolve an Indian hometown, city, state, PIN, or language in O(1) exact time."""
         cleaned = _norm(query)
         if not cleaned:
             raise ValueError("Hometown or target language query cannot be empty")
         if _PIN_RE.match(cleaned):
             return self.resolve_pin(cleaned)
+
+        exact_lang = self._lang_lookup.get(cleaned)
+        if exact_lang is not None:
+            return HometownMatch(language=exact_lang, matched_by="language", score=1.0)
+
+        exact_entry = self._exact_hometown_index.get(cleaned)
+        if exact_entry is not None:
+            return HometownMatch(
+                language=self._languages[exact_entry.lang],
+                matched_by="exact",
+                score=1.0,
+                hometown=exact_entry,
+                pin_prefix=exact_entry.pin_prefixes[0] if exact_entry.pin_prefixes else None,
+            )
 
         matches = self.search(query, limit=5)
         if not matches:

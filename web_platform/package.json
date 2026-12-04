@@ -1,7 +1,7 @@
 {
   "name": "vaanisetu-web-platform",
   "private": true,
-  "version": "2.0.0",
+  "version": "2.1.0",
   "type": "module",
   "description": "VaaniSetu (वाणीसेतु · वाणीसेतुः) — Native Multi-Page React + TypeScript + Tailwind + Three.js WebGL Platform on 100% Own Models",
   "scripts": {

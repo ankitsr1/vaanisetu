@@ -423,7 +423,7 @@ class IndicConformerSherpaASR(BaseASR):
         _ = voiced_duration_sec
         requested = (lang or "").strip().lower()
         floats = (
-            np.frombuffer(pcm16_bytes, dtype="<i2").astype(np.float32) / 32768.0
+            np.frombuffer(pcm16_bytes, dtype="<i2").astype(np.float32) * np.float32(1.0 / 32768.0)
         ).tolist()
 
         if requested and requested != "auto":
@@ -486,6 +486,7 @@ class MithiFlashStreamingTTS(BaseTTS):
         self.device = device
         self._lock = threading.Lock()
         self._tts: Any = None
+        self._cuda_stream: Any = None
         self._sr = DEFAULT_SAMPLE_RATE
         self._pcm_cache: OrderedDict[tuple[str, str, str], bytes] = OrderedDict()
 
@@ -516,16 +517,23 @@ class MithiFlashStreamingTTS(BaseTTS):
             dev = "cuda" if torch.cuda.is_available() else "cpu"
         self._tts = mithi_tts.Mithi(str(mithi_dir), device=dev)
         self._sr = int(getattr(mithi_tts, "SR", DEFAULT_SAMPLE_RATE))
-        # Pre-warm CUDA JIT graphs across hi/ta/te in RAM so live unseen turn 1 avoids cold compile.
+        self._cuda_stream = torch.cuda.Stream() if dev == "cuda" else None
+        # Pre-warm CUDA JIT graphs across hi/ta/te clauses to avoid cold turn-1 compile.
+        stream_ctx = (
+            torch.cuda.stream(self._cuda_stream)
+            if self._cuda_stream is not None
+            else nullcontext()
+        )
         for warm_lang, warm_text in (
             ("hi", "नमस्ते"),
-            ("hi", "कानपुर से चेन्नई"),
-            ("ta", "வணக்கம், தயவுசெய்து உதவுங்கள்"),
+            ("hi", "कानपुर से चेन्नई के लिए"),
+            ("ta", "வணக்கம்"),
+            ("ta", "தயவுசெய்து உதவுங்கள்"),
             ("te", "నమస్తే"),
-            ("te", "నమస్తే, దయచేసి సహాయం చేయండి"),
+            ("te", "దయచేసి సహాయం చేయండి"),
         ):
             try:
-                with torch.inference_mode():
+                with stream_ctx, torch.inference_mode():
                     _ = self._tts.synthesize(warm_text, lang=warm_lang, voice="charvi")
             except Exception:  # noqa: BLE001
                 pass
@@ -557,10 +565,20 @@ class MithiFlashStreamingTTS(BaseTTS):
             tts = self._ensure_loaded()
         voice = "satvik" if speaker.strip().lower() == "male" or code == "en" else "charvi"
         clauses = (
-            split_streaming_clauses(text, first_max_chars=12, next_max_chars=44)
+            split_streaming_clauses(text, first_max_chars=14, next_max_chars=48)
             or split_clauses(text)
             or [text]
         )
+        cuda_stream = getattr(self, "_cuda_stream", None)
+        try:
+            import torch as _torch  # noqa: PLC0415
+
+            stream_ctx: Any = (
+                _torch.cuda.stream(cuda_stream) if cuda_stream is not None else nullcontext()
+            )
+        except ImportError:
+            stream_ctx = nullcontext()
+
         for c_idx, clause in enumerate(clauses):
             if cancel_event is not None and cancel_event.is_set():
                 return
@@ -569,10 +587,12 @@ class MithiFlashStreamingTTS(BaseTTS):
             if pcm16 is not None:
                 self._pcm_cache.move_to_end(cache_key)
             else:
-                with self._lock, inference_ctx():
-                    audio = np.asarray(
-                        tts.synthesize(clause, lang=code, voice=voice),
-                        dtype=np.float32,
+                with self._lock, stream_ctx, inference_ctx():
+                    raw_audio = tts.synthesize(clause, lang=code, voice=voice)
+                    audio = (
+                        raw_audio
+                        if isinstance(raw_audio, np.ndarray) and raw_audio.dtype == np.float32
+                        else np.asarray(raw_audio, dtype=np.float32)
                     )
                 pcm16 = floats_to_pcm16_bytes(audio)
                 if pcm16 and not cache_bypass and len(cache_key[2]) <= 96:

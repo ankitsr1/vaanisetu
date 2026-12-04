@@ -36,11 +36,14 @@ _VERHOEFF_P: tuple[tuple[int, ...], ...] = (
 
 _VERHOEFF_INV: tuple[int, ...] = (0, 4, 3, 2, 1, 5, 6, 7, 8, 9)
 
+_DIGIT_STRIP_TRANS = str.maketrans("", "", " \t\r\n-")
 _GSTIN_CHARS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+_GSTIN_CHAR_INDEX: dict[str, int] = {ch: idx for idx, ch in enumerate(_GSTIN_CHARS)}
 _PAN_FORMAT_RE = re.compile(r"\b([A-Z]{3}[PCHFATBLJG][A-Z][0-9]{4}[A-Z])\b")
 _GSTIN_FORMAT_RE = re.compile(
     r"\b([0-3][0-9][A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z])\b"
 )
+_GSTIN_CANDIDATE_RE = re.compile(r"\b[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][0-9A-Z]{3}\b")
 _AADHAAR_CANDIDATE_RE = re.compile(r"\b(\d{4}[\s-]?\d{4}[\s-]?\d{4})\b")
 
 _MONEY_RE = r"(?:(?:INR|Rs\.?|₹)\s*)?([0-9][0-9,]*(?:\.[0-9]{1,2})?)"
@@ -57,7 +60,7 @@ _TOTAL_RE = re.compile(
 
 def compute_verhoeff_check_digit(partial_digits: str) -> str:
     """Compute the trailing Verhoeff check digit for a numeric string."""
-    digits = re.sub(r"[\s-]", "", partial_digits)
+    digits = partial_digits.translate(_DIGIT_STRIP_TRANS)
     if not digits.isdigit():
         raise ValueError("Verhoeff input must contain digits only")
     c = 0
@@ -68,7 +71,7 @@ def compute_verhoeff_check_digit(partial_digits: str) -> str:
 
 def is_valid_verhoeff_id(raw_id: str) -> bool:
     """Verify a 12-digit Indian National ID (Aadhaar) with Verhoeff mod-10 dihedral checksum."""
-    digits = re.sub(r"[\s-]", "", raw_id)
+    digits = raw_id.translate(_DIGIT_STRIP_TRANS)
     if len(digits) != 12 or not digits.isdigit():
         return False
     if digits[0] in {"0", "1"}:
@@ -94,7 +97,7 @@ def compute_gstin_check_char(prefix_14: str) -> str:
     total = 0
     mod = len(_GSTIN_CHARS)
     for ch in cleaned:
-        code_point = _GSTIN_CHARS.find(ch)
+        code_point = _GSTIN_CHAR_INDEX.get(ch, -1)
         if code_point < 0:
             raise ValueError(f"Invalid GSTIN character: {ch!r}")
         digit = code_point * factor
@@ -200,9 +203,9 @@ def run_indian_validation_suite(
         )
         break
 
-    gst_candidates = re.findall(r"\b[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][0-9A-Z]{3}\b", upper)
-    if gst_candidates:
-        gstin = gst_candidates[0]
+    gst_match = _GSTIN_CANDIDATE_RE.search(upper)
+    if gst_match:
+        gstin = gst_match.group(0)
         gst_ok = is_valid_gstin(gstin)
         checks.append(
             {
@@ -214,7 +217,7 @@ def run_indian_validation_suite(
         )
 
     for match in _AADHAAR_CANDIDATE_RE.finditer(raw_text):
-        digits = re.sub(r"[\s-]", "", match.group(1))
+        digits = match.group(1).translate(_DIGIT_STRIP_TRANS)
         valid = is_valid_verhoeff_id(digits)
         checks.append(
             {

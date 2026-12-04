@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { CheckCircle2, Cpu, Download, Search, ShieldCheck, X } from 'lucide-react';
+import { getLanguageMeta } from '../data/languages';
 
 interface PackItem {
   pack_id: string;
@@ -12,6 +13,23 @@ interface PackItem {
   license: string;
   attribution: string;
   download_url: string;
+}
+
+function formatPackHeadline(pack: PackItem): string {
+  const id = pack.pack_id.toLowerCase();
+  if (id.includes('mt-ct2-indic-indic')) return 'Direct 22×22 Indian Translation (INT8)';
+  if (id.includes('mt-ct2-en-indic')) return 'English → 22 Indian Languages Translation';
+  if (id.includes('mt-ct2-indic-en')) return '22 Indian Languages → English Translation';
+  if (id.includes('mithi')) return 'Offline Neural Voice · Mithi v1 Flash (24 kHz)';
+  if (id.includes('indic-speak') || pack.role === 'tts') {
+    const lang = getLanguageMeta(pack.languages[0] || 'hi');
+    return `Offline Neural Voice · ${lang.name} (${lang.nativeName})`;
+  }
+  if (pack.role === 'asr') {
+    const lang = getLanguageMeta(pack.languages[0] || 'hi');
+    return `Offline Speech Recognition · ${lang.name} (${lang.nativeName})`;
+  }
+  return pack.pack_id;
 }
 
 export const EdgePacksPage: React.FC = () => {
@@ -173,9 +191,12 @@ export const EdgePacksPage: React.FC = () => {
                   {(pack.size_bytes / (1024 * 1024)).toFixed(1)} MB
                 </span>
               </div>
-              <h3 className="text-sm font-extrabold" style={{ color: 'var(--ink-primary)' }}>
-                {pack.pack_id}
+              <h3 className="text-base font-extrabold leading-snug" style={{ color: 'var(--ink-primary)' }}>
+                {formatPackHeadline(pack)}
               </h3>
+              <div className="font-mono-tabular mt-0.5 text-[11px]" style={{ color: 'var(--ink-muted)' }}>
+                {pack.pack_id}
+              </div>
               <p className="mt-1.5 text-xs" style={{ color: 'var(--ink-secondary)' }}>
                 {pack.attribution}
               </p>

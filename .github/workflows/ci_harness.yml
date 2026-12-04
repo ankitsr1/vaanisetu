@@ -1,4 +1,4 @@
-name: VaaniSetu CI & 17-Gate Eval Harness
+name: VaaniSetu CI & 18-Gate Eval Harness
 
 on:
   push:
@@ -9,7 +9,7 @@ on:
 
 jobs:
   python-harness:
-    name: Python Lint, Zero-Warning Pytest, Web Platform & 17-Gate Harness
+    name: Python Lint, Zero-Warning Pytest, Web Platform & 18-Gate Harness
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -46,7 +46,7 @@ jobs:
       - name: Run Full Pytest Suite
         run: python -m pytest -q -W default
 
-      - name: Execute VaaniSetu 17-Gate Local Eval Harness
+      - name: Execute VaaniSetu 18-Gate Local Eval Harness
         run: python -m harness.vaanisetu_eval_harness --mode local
 
       - name: Upload Eval Harness Scorecard

@@ -229,7 +229,7 @@ export const HomePage: React.FC = () => {
                 color: 'var(--brand-blue)',
               }}
             >
-              v2.0 · 100% Own Models · Live Cloud + Airplane-Mode Offline Edge · 0 B Audio Stored
+              v2.1 · 100% Own Models · Live Cloud + Airplane-Mode Offline Edge · 0 B Audio Stored
             </span>
           </div>
 
@@ -292,11 +292,11 @@ export const HomePage: React.FC = () => {
           </div>
         </div>
 
-        {/* Full-Bleed Borderless 3D WebGL Kinetic Stage + Floating Voice Capsule */}
-        <div className="relative my-6 flex h-[280px] w-full items-center justify-center overflow-hidden">
+        {/* Full-Bleed Borderless Kinetic Acoustic Waves + Floating Voice Capsule */}
+        <div className="relative my-6 flex h-[240px] w-full items-center justify-center overflow-hidden">
           <div className="pointer-events-none absolute inset-0">
             <Suspense fallback={<div className="h-full w-full" />}>
-              <AcousticBridgeCanvas waveState={waveState} height={280} variant="hero-wave" />
+              <AcousticBridgeCanvas waveState={waveState} height={240} variant="hero" />
             </Suspense>
           </div>
 
@@ -453,7 +453,7 @@ export const HomePage: React.FC = () => {
       </section>
 
       {/* 3. Verified Real Audio Samples Strip */}
-      <section className="mx-auto max-w-[1260px] px-4 py-8 sm:px-6">
+      <section id="samples" className="mx-auto max-w-[1260px] scroll-mt-24 px-4 py-14 sm:px-6">
         <div className="mx-auto mb-8 max-w-2xl text-center">
           <span className="text-xs font-extrabold uppercase tracking-[0.12em]" style={{ color: 'var(--brand-saffron)' }}>
             Verified Real Audio Samples
@@ -501,7 +501,7 @@ export const HomePage: React.FC = () => {
       </section>
 
       {/* 4. Industry Use-Case Switcher */}
-      <section className="mx-auto max-w-[1260px] px-4 py-10 sm:px-6">
+      <section id="use-cases" className="mx-auto max-w-[1260px] scroll-mt-24 px-4 py-14 sm:px-6">
         <div className="mx-auto mb-7 max-w-2xl text-center">
           <span className="text-xs font-extrabold uppercase tracking-[0.12em]" style={{ color: 'var(--brand-saffron)' }}>
             Built for Real Bharat
@@ -584,7 +584,7 @@ export const HomePage: React.FC = () => {
       </section>
 
       {/* 5. Interactive Cost Savings Calculator */}
-      <section className="mx-auto max-w-[1260px] px-4 py-10 sm:px-6">
+      <section id="savings-calculator" className="mx-auto max-w-[1260px] scroll-mt-24 px-4 py-14 sm:px-6">
         <div className="mx-auto mb-8 max-w-2xl text-center">
           <span className="text-xs font-extrabold uppercase tracking-[0.12em]" style={{ color: 'var(--brand-saffron)' }}>
             Zero-COGS Hybrid Economics
@@ -597,7 +597,7 @@ export const HomePage: React.FC = () => {
       </section>
 
       {/* 6. Developer SDK & MCP Quickstart */}
-      <section className="mx-auto max-w-[1260px] px-4 py-8 sm:px-6">
+      <section id="sdk-quickstart" className="mx-auto max-w-[1260px] scroll-mt-24 px-4 py-14 sm:px-6">
         <div className="mx-auto mb-7 max-w-2xl text-center">
           <span className="text-xs font-extrabold uppercase tracking-[0.12em]" style={{ color: 'var(--brand-saffron)' }}>
             Built for AI Engineers

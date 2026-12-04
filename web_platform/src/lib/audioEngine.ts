@@ -137,7 +137,7 @@ export class WebAudioEngine {
   playBase64Wav(b64: string, onEnded?: () => void): HTMLAudioElement {
     const audio = new Audio(`data:audio/wav;base64,${b64}`);
     audio.onended = () => onEnded?.();
-    void audio.play().catch(() => onEnded?.());
+    void Promise.resolve(audio.play()).catch(() => onEnded?.());
     return audio;
   }
 }

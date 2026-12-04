@@ -269,9 +269,29 @@ class AgentStore:
         self._lock = threading.Lock()
         self._state_store = state_store
         self._agents: dict[str, dict[str, Any]] = {}
+        self._by_fingerprint: dict[tuple[str, str, str], str] = {}
         self._insights: dict[str, list[dict[str, Any]]] = {}
         self._seed_defaults()
         self._hydrate_from_store()
+
+    @staticmethod
+    def _fingerprint(name: str, system_prompt: str, language: str) -> tuple[str, str, str]:
+        return (
+            " ".join(name.lower().split()),
+            " ".join(system_prompt.lower().split()),
+            language.strip().lower() or "hi",
+        )
+
+    def _index_agent_locked(self, record: dict[str, Any]) -> None:
+        aid = record["agent_id"]
+        if aid in SEEDED_TEMPLATE_IDS:
+            return
+        fp = self._fingerprint(
+            str(record.get("name", "")),
+            str(record.get("system_prompt", "")),
+            str(record.get("default_language", "hi")),
+        )
+        self._by_fingerprint[fp] = aid
 
     def _hydrate_from_store(self) -> None:
         if self._state_store is None:
@@ -280,6 +300,7 @@ class AgentStore:
         for saved in self._state_store.list_agents():
             aid = saved["agent_id"]
             self._agents[aid] = saved
+            self._index_agent_locked(saved)
             self._insights.setdefault(aid, [])
         for aid in list(self._agents.keys()):
             saved_rows = self._state_store.list_insights(aid, limit=100)
@@ -366,9 +387,16 @@ class AgentStore:
         if agent_id in SEEDED_TEMPLATE_IDS:
             raise ValueError("Built-in template blueprints cannot be deleted")
         with self._lock:
-            if agent_id not in self._agents:
+            removed = self._agents.pop(agent_id, None)
+            if removed is None:
                 raise KeyError(agent_id)
-            del self._agents[agent_id]
+            fp = self._fingerprint(
+                str(removed.get("name", "")),
+                str(removed.get("system_prompt", "")),
+                str(removed.get("default_language", "hi")),
+            )
+            if self._by_fingerprint.get(fp) == agent_id:
+                del self._by_fingerprint[fp]
             self._insights.pop(agent_id, None)
         if self._state_store is not None:
             self._state_store.delete_agent(agent_id)
@@ -419,6 +447,7 @@ class AgentStore:
         }
         with self._lock:
             self._agents[aid] = record
+            self._index_agent_locked(record)
             self._insights.setdefault(aid, [])
         if self._state_store is not None:
             self._state_store.save_agent(record)
@@ -430,11 +459,19 @@ class AgentStore:
             a = self._agents.get(agent_id)
             if a is None:
                 raise KeyError(agent_id)
+            old_fp = self._fingerprint(
+                str(a.get("name", "")),
+                str(a.get("system_prompt", "")),
+                str(a.get("default_language", "hi")),
+            )
             for key in ("name", "domain", "default_language", "hometown", "voice_persona"):
                 if key in patch and patch[key] is not None:
                     a[key] = str(patch[key]).strip()
             if "system_prompt" in patch and patch["system_prompt"] is not None:
                 a["system_prompt"] = str(patch["system_prompt"]).strip()
+            if self._by_fingerprint.get(old_fp) == agent_id:
+                del self._by_fingerprint[old_fp]
+            self._index_agent_locked(a)
             if "guardrails" in patch and patch["guardrails"] is not None:
                 a["guardrails"] = GuardrailsConfig.model_validate(patch["guardrails"]).model_dump()
             if "graph" in patch and patch["graph"] is not None:
@@ -508,21 +545,10 @@ class AgentStore:
             "Follow TRAI disclosures and concise 2-sentence turns."
         )
         if not force_duplicate:
-            norm_title = " ".join(short_title.lower().split())
-            norm_prompt = " ".join(expected_prompt.lower().split())
-            norm_lang = language.strip().lower()
-            existing_id: str | None = None
+            fp = self._fingerprint(short_title, expected_prompt, language)
             with self._lock:
-                for aid, existing in self._agents.items():
-                    if aid in SEEDED_TEMPLATE_IDS:
-                        continue
-                    ex_title = " ".join(str(existing.get("name", "")).lower().split())
-                    ex_prompt = " ".join(str(existing.get("system_prompt", "")).lower().split())
-                    ex_lang = str(existing.get("default_language", "hi")).strip().lower()
-                    if ex_title == norm_title and ex_prompt == norm_prompt and ex_lang == norm_lang:
-                        existing_id = aid
-                        break
-            if existing_id is not None:
+                existing_id = self._by_fingerprint.get(fp)
+            if existing_id is not None and existing_id in self._agents:
                 return self.update_agent(
                     existing_id,
                     {"voice_persona": voice_persona, "domain": detected_domain},

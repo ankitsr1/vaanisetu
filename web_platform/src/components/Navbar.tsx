@@ -51,7 +51,7 @@ const PRODUCT_MENU = [
   {
     to: '/developers',
     title: 'Own-Model Hub & MCP',
-    desc: 'Live Model Registry · 10-Tool npx vaanisetu-mcp · 17-Gate Harness',
+    desc: 'Live Model Registry · 10-Tool npx vaanisetu-mcp · 18-Gate Harness',
     Icon: Sparkles,
   },
 ];
@@ -84,7 +84,17 @@ export const Navbar: React.FC = () => {
         }}
       >
         <span>
-          ✦ VaaniSetu Sovereign Stack v2.0 · 100% Own Models · All 22 Scheduled Indian Languages + English{' '}
+          ✦ VaaniSetu Sovereign Stack v2.1 · Built by{' '}
+          <a
+            href="https://www.quantummindnetwork.com"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="font-bold underline-offset-2 hover:underline"
+            style={{ color: 'var(--ink-primary)' }}
+          >
+            Quantum Mind Network
+          </a>{' '}
+          · 22 Scheduled Indian Languages + English{' '}
         </span>
         <Link
           to="/products/speech-to-speech"

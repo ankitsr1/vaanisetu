@@ -23,6 +23,8 @@ if (!window.matchMedia) {
 }
 
 window.scrollTo = () => {};
+HTMLMediaElement.prototype.play = () => Promise.resolve();
+HTMLMediaElement.prototype.pause = () => {};
 
 // Provide clean Canvas 2D mock for JSDOM unit tests
 HTMLCanvasElement.prototype.getContext = (() => ({

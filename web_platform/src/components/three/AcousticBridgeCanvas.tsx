@@ -2,287 +2,358 @@ import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { WaveState, usePlatform } from '../../context/PlatformContext';
 
+export type AcousticVisualState = WaveState;
+
 interface AcousticBridgeCanvasProps {
+  variant?: 'hero' | 'orb' | 'hero-wave' | 'orb-only';
   waveState?: WaveState;
+  visualState?: AcousticVisualState;
+  audioLevel?: number;
+  enable3D?: boolean;
   height?: number;
-  variant?: 'hero-wave' | 'orb-only';
+  className?: string;
 }
 
-const AcousticBridgeCanvas: React.FC<AcousticBridgeCanvasProps> = ({
-  waveState = 'idle',
+const VERTEX_SHADER = `
+  uniform float uTime;
+  uniform float uAudio;
+  uniform float uState;
+  varying vec3 vNormal;
+  varying vec3 vWorldPos;
+  varying float vDisp;
+
+  float waveField(vec3 p, float t) {
+    float n1 = sin(p.x * 2.6 + t * 1.4) * cos(p.y * 2.4 - t * 1.1) * sin(p.z * 2.8 + t * 0.9);
+    float n2 = sin(p.x * 5.2 - t * 2.1 + p.z * 3.1) * 0.35;
+    return n1 + n2;
+  }
+
+  void main() {
+    float energy = 0.055 + uAudio * 0.22 + (uState > 0.5 ? 0.06 : 0.0);
+    float disp = waveField(normal, uTime) * energy;
+    vDisp = disp;
+    vec3 displaced = position + normal * disp;
+    vec4 worldPosition = modelMatrix * vec4(displaced, 1.0);
+    vWorldPos = worldPosition.xyz;
+    vNormal = normalize(mat3(modelMatrix) * normal);
+    gl_Position = projectionMatrix * viewMatrix * worldPosition;
+  }
+`;
+
+const FRAGMENT_SHADER = `
+  uniform float uTime;
+  uniform float uAudio;
+  uniform float uState;
+  uniform float uDark;
+  varying vec3 vNormal;
+  varying vec3 vWorldPos;
+  varying float vDisp;
+
+  void main() {
+    vec3 viewDir = normalize(cameraPosition - vWorldPos);
+    float fresnel = pow(1.0 - max(dot(normalize(vNormal), viewDir), 0.0), 2.5);
+
+    vec3 indigo  = vec3(0.08, 0.16, 0.38);
+    vec3 saffron = vec3(0.95, 0.40, 0.10);
+    vec3 emerald = vec3(0.06, 0.72, 0.51);
+    vec3 cobalt  = vec3(0.22, 0.46, 0.96);
+
+    float mixA = clamp(0.5 + vDisp * 3.2 + sin(uTime * 0.8) * 0.15, 0.0, 1.0);
+    vec3 baseCol = mix(indigo, cobalt, mixA);
+
+    if (uState > 2.5) {
+      baseCol = mix(baseCol, emerald, 0.48 + uAudio * 0.35);
+    } else if (uState > 1.5) {
+      baseCol = mix(baseCol, saffron, 0.44 + 0.24 * sin(uTime * 2.2));
+    } else if (uState > 0.5) {
+      baseCol = mix(baseCol, saffron, 0.58 + uAudio * 0.35);
+    } else {
+      baseCol = mix(baseCol, saffron, smoothstep(0.32, 0.95, mixA) * 0.52);
+    }
+
+    vec3 rimColor = mix(saffron, emerald, 0.5 + 0.5 * sin(uTime * 0.7));
+    vec3 finalCol = baseCol + rimColor * fresnel * (1.18 + uAudio * 0.85);
+    float alpha = mix(0.88, 0.98, fresnel);
+    gl_FragColor = vec4(finalCol, alpha);
+  }
+`;
+
+const STATE_NUM: Record<WaveState, number> = {
+  idle: 0,
+  listening: 1,
+  translating: 2,
+  speaking: 3,
+};
+
+export const AcousticBridgeCanvas: React.FC<AcousticBridgeCanvasProps> = ({
+  variant = 'hero',
+  waveState,
+  visualState,
+  audioLevel,
+  enable3D,
   height = 280,
-  variant = 'hero-wave',
+  className = '',
 }) => {
-  const { use3D, audio, theme } = usePlatform();
-  const mountRef = useRef<HTMLDivElement | null>(null);
-  const wave2dRef = useRef<HTMLCanvasElement | null>(null);
+  const { use3D, audio, theme, waveState: ctxWaveState } = usePlatform();
   const [webglFailed, setWebglFailed] = useState(false);
 
-  const effective3D = use3D && !webglFailed;
+  const resolvedState: WaveState = visualState ?? waveState ?? ctxWaveState ?? 'idle';
+  const resolvedVariant: 'hero' | 'orb' =
+    variant === 'orb' || variant === 'orb-only' ? 'orb' : 'hero';
+  const resolved3D = (enable3D ?? use3D) && !webglFailed;
 
-  // Lightweight Canvas 2D fallback (Lite mode or test/headless software fallback)
+  const containerRef = useRef<HTMLDivElement>(null);
+  const stateRef = useRef({ resolvedState, audioLevel, resolved3D, theme });
+  stateRef.current = { resolvedState, audioLevel, resolved3D, theme };
+
+  // HERO VARIANT: Lush, borderless multi-band kinetic waves behind floating capsule (0 occluded spheres)
   useEffect(() => {
-    if (effective3D) return;
-    const canvas = wave2dRef.current;
-    if (!canvas) return;
+    if (resolvedVariant !== 'hero') return;
+    const host = containerRef.current;
+    if (!host) return;
+
+    const canvas = document.createElement('canvas');
+    canvas.style.width = '100%';
+    canvas.style.height = '100%';
+    canvas.style.display = 'block';
+    canvas.dataset.testid = resolved3D ? 'vaanisetu-hero-wave-canvas' : 'vaanisetu-2d-canvas';
+    host.replaceChildren(canvas);
+
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
+    const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
     let rafId = 0;
     let phase = 0;
-    let level = 0.14;
+    let smoothLevel = 0.14;
 
     const resize = () => {
-      const rect = canvas.getBoundingClientRect();
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      canvas.width = Math.max(1, rect.width * dpr);
-      canvas.height = Math.max(1, rect.height * dpr);
+      const rect = host.getBoundingClientRect();
+      const w = Math.max(300, rect.width || widthFallback());
+      const h = Math.max(120, rect.height || height);
+      canvas.width = Math.max(1, Math.floor(w * dpr));
+      canvas.height = Math.max(1, Math.floor(h * dpr));
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     };
-    resize();
-    window.addEventListener('resize', resize);
+    const widthFallback = () => (typeof window !== 'undefined' ? window.innerWidth : 1200);
 
-    const draw = () => {
-      rafId = requestAnimationFrame(draw);
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(resize) : null;
+    ro?.observe(host);
+    window.addEventListener('resize', resize);
+    resize();
+
+    const ribbons = [
+      { amp: 48, freq: 0.0044, off: 0.0, w3d: 26, wLite: 9, alpha: 0.88, stops: ['#F26419', '#FB923C', '#EC4899', '#2563EB'] },
+      { amp: 38, freq: 0.0058, off: 1.5, w3d: 18, wLite: 6, alpha: 0.74, stops: ['#10B981', '#38BDF8', '#6366F1', '#F26419'] },
+      { amp: 28, freq: 0.0072, off: 3.1, w3d: 12, wLite: 4, alpha: 0.56, stops: ['#6366F1', '#F59E0B', '#10B981', '#EC4899'] },
+    ];
+
+    const render = () => {
+      rafId = requestAnimationFrame(render);
       if (document.hidden) return;
-      const w = canvas.clientWidth;
-      const h = canvas.clientHeight;
+      const rect = host.getBoundingClientRect();
+      const w = Math.max(300, rect.width || widthFallback());
+      const h = Math.max(120, rect.height || height);
+
+      const { resolvedState: vs, audioLevel: propLvl, resolved3D: is3d } = stateRef.current;
+      const liveEnergy = propLvl ?? audio.readNormalizedEnergy();
+      const targetLevel =
+        vs === 'listening'
+          ? Math.max(0.32, liveEnergy)
+          : vs === 'speaking'
+            ? 0.58
+            : vs === 'translating'
+              ? 0.42
+              : Math.max(0.14, liveEnergy * 0.4);
+      smoothLevel += (targetLevel - smoothLevel) * 0.14;
+
       ctx.clearRect(0, 0, w, h);
 
-      const liveE = audio.readNormalizedEnergy();
-      const target =
-        waveState === 'listening'
-          ? Math.max(0.28, liveE)
-          : waveState === 'speaking'
-            ? 0.56
-            : waveState === 'translating'
-              ? 0.4
-              : 0.14;
-      level += (target - level) * 0.14;
-      phase += waveState === 'idle' ? 0.016 : 0.042;
+      const speed = reducedMotion ? 0.004 : is3d ? (vs === 'listening' ? 0.05 : 0.02) : 0.009;
+      phase += speed;
+      const boost = 1 + Math.min(1, smoothLevel) * (vs === 'idle' ? 0.75 : 1.75);
 
-      const ribbons = [
-        { amp: 40, freq: 0.0055, off: 0, colors: ['#F26419', '#FB923C', '#EC4899'], lw: 9, alpha: 0.85 },
-        { amp: 32, freq: 0.007, off: 1.5, colors: ['#10B981', '#38BDF8', '#2563EB'], lw: 6, alpha: 0.72 },
-        { amp: 24, freq: 0.0085, off: 3.1, colors: ['#6366F1', '#F26419', '#FBBF24'], lw: 4, alpha: 0.52 },
-      ];
+      for (const r of ribbons) {
+        const grad = ctx.createLinearGradient(0, 0, w, 0);
+        grad.addColorStop(0.0, r.stops[0]);
+        grad.addColorStop(0.35, r.stops[1]);
+        grad.addColorStop(0.7, r.stops[2]);
+        grad.addColorStop(1.0, r.stops[3]);
 
-      ribbons.forEach((r) => {
-        const g = ctx.createLinearGradient(0, 0, w, 0);
-        g.addColorStop(0, r.colors[0]);
-        g.addColorStop(0.5, r.colors[1]);
-        g.addColorStop(1, r.colors[2]);
         ctx.beginPath();
-        const boost = 1 + level * 1.8;
-        for (let x = 0; x <= w; x += 6) {
-          const env = Math.sin((x / Math.max(1, w)) * Math.PI);
+        for (let x = 0; x <= w; x += 8) {
+          const env = Math.sin((x / w) * Math.PI);
           const y =
-            h * 0.5 +
+            h * 0.52 +
             Math.sin(x * r.freq + phase + r.off) * r.amp * env * boost +
-            Math.cos(x * r.freq * 0.5 - phase * 0.6) * 12 * env;
+            Math.cos(x * r.freq * 0.55 - phase * 0.65) * 14 * env;
           if (x === 0) ctx.moveTo(x, y);
           else ctx.lineTo(x, y);
         }
-        ctx.strokeStyle = g;
-        ctx.lineWidth = r.lw;
+        ctx.strokeStyle = grad;
+        ctx.lineWidth = is3d ? r.w3d : r.wLite;
         ctx.globalAlpha = r.alpha;
         ctx.lineCap = 'round';
         ctx.stroke();
-      });
+      }
       ctx.globalAlpha = 1;
     };
-    draw();
+    render();
 
     return () => {
       cancelAnimationFrame(rafId);
+      ro?.disconnect();
       window.removeEventListener('resize', resize);
     };
-  }, [effective3D, audio, waveState]);
+  }, [resolvedVariant, resolved3D, audio, height]);
 
-  // Self-hosted Three.js WebGL Volumetric Acoustic Ribbon + Orb
+  // ORB VARIANT: High-subdivision Fresnel Liquid-Glass Plasma Orb + 22-node linguistic constellation
   useEffect(() => {
-    if (!effective3D) return;
-    const container = mountRef.current;
-    if (!container) return;
+    if (resolvedVariant !== 'orb') return;
+    const host = containerRef.current;
+    if (!host) return;
 
-    let renderer: THREE.WebGLRenderer;
+    const mountLiteOrb = () => {
+      const orbDiv = document.createElement('div');
+      orbDiv.dataset.testid = 'vaanisetu-2d-canvas';
+      orbDiv.className =
+        'mx-auto h-36 w-36 rounded-full bg-gradient-to-tr from-[#14244B] via-[#F26419] to-[#10B981] opacity-95 shadow-2xl animate-pulse';
+      host.replaceChildren(orbDiv);
+    };
+
+    const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    if (!resolved3D || reducedMotion) {
+      mountLiteOrb();
+      return;
+    }
+
+    let renderer: THREE.WebGLRenderer | null = null;
     try {
       renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true, powerPreference: 'high-performance' });
     } catch {
       setWebglFailed(true);
+      mountLiteOrb();
       return;
     }
 
-    const width = Math.max(300, container.clientWidth);
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    renderer.setPixelRatio(dpr);
-    renderer.setSize(width, height);
-    renderer.domElement.style.width = '100%';
-    renderer.domElement.style.height = '100%';
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     renderer.domElement.dataset.testid = 'vaanisetu-webgl-canvas';
-    container.innerHTML = '';
-    container.appendChild(renderer.domElement);
+    host.replaceChildren(renderer.domElement);
 
     const scene = new THREE.Scene();
-    const camera = new THREE.PerspectiveCamera(42, width / height, 0.1, 100);
-    camera.position.set(0, 0.25, variant === 'orb-only' ? 4.2 : 5.4);
+    const camera = new THREE.PerspectiveCamera(36, 1, 0.1, 40);
+    camera.position.z = 4.35;
 
-    const ambientLight = new THREE.AmbientLight(0xffffff, theme === 'dark' ? 1.15 : 1.35);
-    scene.add(ambientLight);
-    const saffronLight = new THREE.PointLight(0xf26419, 3.2, 20);
-    saffronLight.position.set(-2.5, 1.8, 3.2);
-    scene.add(saffronLight);
-    const indigoLight = new THREE.PointLight(0x2563eb, 2.8, 20);
-    indigoLight.position.set(2.5, -1.2, 3.2);
-    scene.add(indigoLight);
+    const uniforms = {
+      uTime: { value: 0 },
+      uAudio: { value: 0.14 },
+      uState: { value: 0 },
+      uDark: { value: 0 },
+    };
 
-    // Central Iridescent Liquid-Glass Acoustic Sphere
-    const orbGeo = new THREE.IcosahedronGeometry(variant === 'orb-only' ? 1.05 : 0.76, 4);
-    const basePositions = Float32Array.from(orbGeo.attributes.position.array);
-    const orbMat = new THREE.MeshPhysicalMaterial({
-      color: theme === 'dark' ? 0x1e3a8a : 0x2563eb,
-      emissive: 0xf26419,
-      emissiveIntensity: 0.34,
-      roughness: 0.18,
-      metalness: 0.25,
-      transmission: 0.35,
-      clearcoat: 1.0,
-      clearcoatRoughness: 0.12,
+    const orbGeo = new THREE.SphereGeometry(0.98, 64, 64);
+    const orbMat = new THREE.ShaderMaterial({
+      vertexShader: VERTEX_SHADER,
+      fragmentShader: FRAGMENT_SHADER,
+      uniforms,
+      transparent: true,
     });
-    const orbMesh = new THREE.Mesh(orbGeo, orbMat);
-    scene.add(orbMesh);
+    const orb = new THREE.Mesh(orbGeo, orbMat);
+    scene.add(orb);
 
-    // Golden Orbital Bridge Ring
-    const ringGeo = new THREE.TorusGeometry(variant === 'orb-only' ? 1.48 : 1.12, 0.025, 16, 96);
-    const ringMat = new THREE.MeshBasicMaterial({ color: 0xf59e0b, transparent: true, opacity: 0.72 });
-    const ringMesh = new THREE.Mesh(ringGeo, ringMat);
-    ringMesh.rotation.x = Math.PI * 0.36;
-    scene.add(ringMesh);
-
-    // Flowing Multi-Strand Spatial Ribbons (Hero-Wave Variant)
-    const ribbonLines: Array<{ line: THREE.Line; pts: THREE.Vector3[]; phase: number; amp: number }> = [];
-    if (variant === 'hero-wave') {
-      const palette = [0xf26419, 0x10b981, 0x3b82f6];
-      palette.forEach((hex, idx) => {
-        const pts = Array.from({ length: 72 }, (_, i) => new THREE.Vector3((i / 71 - 0.5) * 11.5, 0, -0.4 * idx));
-        const geo = new THREE.BufferGeometry().setFromPoints(pts);
-        const mat = new THREE.LineBasicMaterial({ color: hex, transparent: true, opacity: 0.78 - idx * 0.12 });
-        const line = new THREE.Line(geo, mat);
-        scene.add(line);
-        ribbonLines.push({ line, pts, phase: idx * 1.45, amp: 0.62 - idx * 0.1 });
-      });
+    const count = 22;
+    const positions = new Float32Array(count * 3);
+    for (let i = 0; i < count; i++) {
+      const a = (i / count) * Math.PI * 2;
+      positions[i * 3] = Math.cos(a) * 1.48;
+      positions[i * 3 + 1] = Math.sin(a * 2) * 0.22;
+      positions[i * 3 + 2] = Math.sin(a) * 1.48;
     }
+    const ptsGeo = new THREE.BufferGeometry();
+    ptsGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    const ptsMat = new THREE.PointsMaterial({ color: 0xf26419, size: 0.068, transparent: true, opacity: 0.9 });
+    const ringPoints = new THREE.Points(ptsGeo, ptsMat);
+    ringPoints.rotation.x = 0.32;
+    scene.add(ringPoints);
 
-    let lost = false;
-    const handleLost = (e: Event) => {
-      e.preventDefault();
-      lost = true;
+    const resize = () => {
+      if (!renderer) return;
+      const rect = host.getBoundingClientRect();
+      const s = Math.max(150, Math.min(rect.width || height, rect.height || height));
+      renderer.setSize(s, s, false);
+      renderer.domElement.style.width = `${s}px`;
+      renderer.domElement.style.height = `${s}px`;
+      renderer.domElement.style.margin = '0 auto';
+      renderer.domElement.style.display = 'block';
     };
-    const handleRestored = () => {
-      lost = false;
-    };
-    renderer.domElement.addEventListener('webglcontextlost', handleLost);
-    renderer.domElement.addEventListener('webglcontextrestored', handleRestored);
-
-    const onResize = () => {
-      if (!container) return;
-      const w = Math.max(300, container.clientWidth);
-      camera.aspect = w / height;
-      camera.updateProjectionMatrix();
-      renderer.setSize(w, height);
-    };
-    window.addEventListener('resize', onResize);
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(resize) : null;
+    ro?.observe(host);
+    window.addEventListener('resize', resize);
+    resize();
 
     let rafId = 0;
-    let t = 0;
-    let smoothLevel = 0.15;
-
+    let lost = false;
+    const clock = new THREE.Clock();
     const animate = () => {
       rafId = requestAnimationFrame(animate);
-      if (lost || document.hidden) return;
-
-      const energy = audio.readNormalizedEnergy();
+      if (lost || document.hidden || !renderer) return;
+      const dt = Math.min(clock.getDelta(), 0.05);
+      const { resolvedState: vs, audioLevel: propLvl, theme: curTheme } = stateRef.current;
+      const liveEnergy = propLvl ?? audio.readNormalizedEnergy();
       const targetLevel =
-        waveState === 'listening'
-          ? Math.max(0.32, energy)
-          : waveState === 'speaking'
+        vs === 'listening'
+          ? Math.max(0.32, liveEnergy)
+          : vs === 'speaking'
             ? 0.62
-            : waveState === 'translating'
+            : vs === 'translating'
               ? 0.44
               : 0.14;
-      smoothLevel += (targetLevel - smoothLevel) * 0.14;
-      t += waveState === 'idle' ? 0.018 : 0.045;
 
-      // Color shift across states
-      if (waveState === 'listening') {
-        orbMat.emissive.setHex(0xf26419);
-      } else if (waveState === 'speaking') {
-        orbMat.emissive.setHex(0x10b981);
-      } else if (waveState === 'translating') {
-        orbMat.emissive.setHex(0x6366f1);
-      } else {
-        orbMat.emissive.setHex(0xf26419);
-      }
-      orbMat.emissiveIntensity = 0.25 + smoothLevel * 0.85;
+      uniforms.uTime.value += dt;
+      uniforms.uAudio.value += (targetLevel - uniforms.uAudio.value) * 0.16;
+      uniforms.uState.value = STATE_NUM[vs];
+      uniforms.uDark.value = curTheme === 'dark' ? 1 : 0;
 
-      const posAttr = orbGeo.attributes.position;
-      for (let i = 0; i < posAttr.count; i++) {
-        const bx = basePositions[i * 3];
-        const by = basePositions[i * 3 + 1];
-        const bz = basePositions[i * 3 + 2];
-        const wave = 1 + Math.sin(bx * 3.1 + t * 1.8) * Math.cos(by * 3.1 + t) * (0.045 + smoothLevel * 0.14);
-        posAttr.setXYZ(i, bx * wave, by * wave, bz * wave);
-      }
-      posAttr.needsUpdate = true;
-      orbMesh.rotation.y += 0.008 + smoothLevel * 0.02;
-      ringMesh.rotation.z += 0.012 + smoothLevel * 0.025;
-
-      ribbonLines.forEach((rb, rIdx) => {
-        const pos = rb.line.geometry.attributes.position;
-        for (let i = 0; i < rb.pts.length; i++) {
-          const x = (i / (rb.pts.length - 1) - 0.5) * 11.5;
-          const env = Math.sin((i / (rb.pts.length - 1)) * Math.PI);
-          const y =
-            Math.sin(x * 1.15 + t * 1.4 + rb.phase) * rb.amp * env * (1 + smoothLevel * 1.45) +
-            Math.cos(x * 0.65 - t * 0.9 + rIdx) * 0.14 * env;
-          pos.setY(i, y);
-        }
-        pos.needsUpdate = true;
-      });
-
+      orb.rotation.y += dt * 0.3;
+      ringPoints.rotation.y -= dt * 0.38;
       renderer.render(scene, camera);
     };
     animate();
 
+    const onLost = (e: Event) => {
+      e.preventDefault();
+      lost = true;
+      cancelAnimationFrame(rafId);
+    };
+    const onRestored = () => {
+      lost = false;
+      animate();
+    };
+    renderer.domElement.addEventListener('webglcontextlost', onLost, false);
+    renderer.domElement.addEventListener('webglcontextrestored', onRestored, false);
+
     return () => {
       cancelAnimationFrame(rafId);
-      window.removeEventListener('resize', onResize);
-      renderer.domElement.removeEventListener('webglcontextlost', handleLost);
-      renderer.domElement.removeEventListener('webglcontextrestored', handleRestored);
+      ro?.disconnect();
+      window.removeEventListener('resize', resize);
+      renderer?.domElement.removeEventListener('webglcontextlost', onLost);
+      renderer?.domElement.removeEventListener('webglcontextrestored', onRestored);
       orbGeo.dispose();
       orbMat.dispose();
-      ringGeo.dispose();
-      ringMat.dispose();
-      ribbonLines.forEach((r) => {
-        r.line.geometry.dispose();
-        (r.line.material as THREE.Material).dispose();
-      });
-      renderer.dispose();
+      ptsGeo.dispose();
+      ptsMat.dispose();
+      renderer?.dispose();
     };
-  }, [effective3D, height, variant, audio, waveState, theme]);
+  }, [resolvedVariant, resolved3D, audio, height]);
 
   return (
     <div
-      className="relative w-full overflow-hidden"
+      ref={containerRef}
+      className={`relative flex w-full items-center justify-center overflow-hidden ${className}`.trim()}
       style={{ height: `${height}px` }}
-      aria-label={`VaaniSetu 3D acoustic bridge (${effective3D ? 'WebGL' : 'Lite 2D'})`}
-    >
-      {effective3D ? (
-        <div ref={mountRef} className="h-full w-full" />
-      ) : (
-        <canvas ref={wave2dRef} className="h-full w-full" data-testid="vaanisetu-2d-canvas" />
-      )}
-    </div>
+      aria-label={`VaaniSetu 3D acoustic bridge (${resolved3D ? 'WebGL' : 'Lite 2D'})`}
+    />
   );
 };
 

@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useRef, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import { ArrowLeftRight, FileAudio, MapPin, Mic, Square, Zap } from 'lucide-react';
 import { HOMETOWN_PRESETS, LANGUAGES_23, getLanguageMeta, resolveHometownOrPin } from '../data/languages';
 import { usePlatform } from '../context/PlatformContext';
@@ -13,6 +13,20 @@ interface TurnEntry {
   tgtText: string;
   meta: string;
 }
+
+const SEED_SAMPLE_BY_LANG: Record<string, string> = {
+  hi: 'कानपुर से चेन्नई के लिए मेरे रेलवे टिकट की पुष्टि की',
+  ta: 'கான்பூரிலிருந்து சென்னைக்கான எனது ரயில் டிக்கெட் உறுதிசெய்யப்பட்டது',
+  te: 'కాన్పూర్ నుండి చెన్నైకి నా రైలు టికెట్ నిర్ధారించబడింది',
+  bn: 'কানপুর থেকে চেন্নাই যাওয়ার আমার রেলের টিকিট নিশ্চিত হয়েছে',
+  mr: 'कानपूर ते चेन्नई माझ्या रेल्वे तिकिटाची पुष्टी झाली',
+  kn: 'ಕಾನ್ಪುರದಿಂದ ಚೆನ್ನೈಗೆ ನನ್ನ ರೈಲು ಟಿಕೆಟ್ ದೃಢೀಕರಿಸಲಾಗಿದೆ',
+  ml: 'കാൺപൂരിൽ നിന്ന് ചെന്നൈയിലേക്കുള്ള എന്റെ റെയിൽവേ ടിക്കറ്റ് സ്ഥിരീകരിച്ചു',
+  gu: 'કાનપુરથી ચેન્નાઈની મારી રેલવે ટિકિટની પુષ્ટિ થઈ',
+  pa: 'ਕਾਨਪੁਰ ਤੋਂ ਚੇਨਈ ਲਈ ਮੇਰੀ ਰੇਲਵੇ ਟਿਕਟ ਦੀ ਪੁਸ਼ਟੀ ਹੋਈ',
+  or: 'କାନପୁରରୁ ଚେନ୍ନାଇ ପାଇଁ ମୋର ରେଳ ଟିକେଟ୍ ନିଶ୍ଚିତ ହୋଇଛି',
+  en: 'Confirmed my railway ticket from Kanpur to Chennai',
+};
 
 const EMERGENCY_OPD_PHRASES = [
   { label: 'OPD Registration', text: 'Where is the OPD registration counter?' },
@@ -52,13 +66,28 @@ export const SpeechToSpeechPage: React.FC = () => {
       srcLang: 'en',
       tgtLang: targetLang,
       srcText: 'confirmed my railway ticket from Kanpur to Chennai',
-      tgtText: 'कानपुर से चेन्नई के लिए मेरे रेलवे टिकट की पुष्टि की',
-      meta: 'Auto-LID EN → HI · Indian Phonetic Normalizer · 0 B Stored',
+      tgtText: SEED_SAMPLE_BY_LANG[targetLang] ?? SEED_SAMPLE_BY_LANG.hi,
+      meta: `Auto-LID EN → ${targetLang.toUpperCase()} · Indian Phonetic Normalizer · 0 B Stored`,
     },
   ]);
   const wsRef = useRef<WebSocket | null>(null);
 
   const tgtMeta = getLanguageMeta(targetLang);
+
+  useEffect(() => {
+    setFeed((prev) =>
+      prev.map((entry) =>
+        entry.id === 'seed_1'
+          ? {
+              ...entry,
+              tgtLang: targetLang,
+              tgtText: SEED_SAMPLE_BY_LANG[targetLang] ?? `(${tgtMeta.nativeName}) Confirmed my railway ticket from Kanpur to Chennai`,
+              meta: `Auto-LID EN → ${targetLang.toUpperCase()} · Indian Phonetic Normalizer · 0 B Stored`,
+            }
+          : entry,
+      ),
+    );
+  }, [targetLang, tgtMeta.nativeName]);
 
   const applyPinOrCity = () => {
     const match = resolveHometownOrPin(pinQuery);
@@ -389,10 +418,10 @@ export const SpeechToSpeechPage: React.FC = () => {
             ))}
           </select>
 
-          {/* Borderless 3D Spatial Orb + Mic CTA */}
+          {/* Borderless 3D Fresnel Plasma Orb + Mic CTA */}
           <div className="relative overflow-hidden rounded-2xl p-4 text-center" style={{ background: 'var(--bg-subtle)' }}>
-            <Suspense fallback={<div style={{ height: 185 }} />}>
-              <AcousticBridgeCanvas waveState={waveState} height={185} variant="orb-only" />
+            <Suspense fallback={<div style={{ height: 195 }} />}>
+              <AcousticBridgeCanvas waveState={waveState} height={195} variant="orb" />
             </Suspense>
 
             <div className="mt-2 flex flex-wrap items-center justify-center gap-3">
@@ -511,12 +540,50 @@ export const SpeechToSpeechPage: React.FC = () => {
             </div>
           </div>
 
-          <div
-            className="mt-5 rounded-xl border p-3 text-xs"
-            style={{ borderColor: 'var(--border-hairline)', color: 'var(--ink-muted)' }}
-          >
-            Zero-latency deterministic Indian phonetic normalization active (`Kanpur`, `Chennai`, `Bengaluru`, `UPI`,
-            `IRCTC`, `Aadhaar`).
+          <div className="mt-5 grid gap-3">
+            {showWaterfall && (
+              <div
+                className="rounded-xl border p-3.5"
+                style={{ background: 'var(--bg-subtle)', borderColor: 'var(--border-hairline)' }}
+              >
+                <div className="mb-2 flex items-center justify-between text-[11px] font-extrabold uppercase tracking-wider" style={{ color: 'var(--ink-secondary)' }}>
+                  <span>Live Pipeline Telemetry Waterfall</span>
+                  <span className="font-mono-tabular" style={{ color: 'var(--brand-emerald)' }}>
+                    O(1) Glossaries · CUDA Stream
+                  </span>
+                </div>
+                <div className="grid grid-cols-3 gap-2 text-center text-xs">
+                  <div className="rounded-lg px-2 py-1.5" style={{ background: 'var(--bg-surface-solid)' }}>
+                    <div className="font-mono-tabular font-extrabold" style={{ color: 'var(--brand-saffron)' }}>{stageStats.asr}</div>
+                    <div className="text-[10px]" style={{ color: 'var(--ink-muted)' }}>Dual Auto-LID</div>
+                  </div>
+                  <div className="rounded-lg px-2 py-1.5" style={{ background: 'var(--bg-surface-solid)' }}>
+                    <div className="font-mono-tabular font-extrabold" style={{ color: 'var(--brand-blue)' }}>{stageStats.mt}</div>
+                    <div className="text-[10px]" style={{ color: 'var(--ink-muted)' }}>CT2 INT8 MT</div>
+                  </div>
+                  <div className="rounded-lg px-2 py-1.5" style={{ background: 'var(--bg-surface-solid)' }}>
+                    <div className="font-mono-tabular font-extrabold" style={{ color: 'var(--brand-emerald)' }}>{stageStats.tts}</div>
+                    <div className="text-[10px]" style={{ color: 'var(--ink-muted)' }}>24 kHz TTFA</div>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            <div
+              className="flex flex-wrap items-center gap-1.5 rounded-xl border p-3 text-xs"
+              style={{ borderColor: 'var(--border-hairline)', color: 'var(--ink-muted)' }}
+            >
+              <span>Single-pass O(L) phonetic normalization:</span>
+              {['Kanpur', 'Chennai', 'Bengaluru', 'UPI', 'IRCTC', 'Aadhaar'].map((tok) => (
+                <code
+                  key={tok}
+                  className="font-mono-tabular rounded px-1.5 py-0.5 text-[11px] font-bold"
+                  style={{ background: 'var(--brand-emerald-soft)', color: 'var(--brand-emerald)' }}
+                >
+                  {tok}
+                </code>
+              ))}
+            </div>
           </div>
         </div>
       </div>

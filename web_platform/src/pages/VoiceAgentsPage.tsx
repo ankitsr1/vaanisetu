@@ -307,13 +307,76 @@ export const VoiceAgentsPage: React.FC = () => {
                 </button>
               </div>
             </div>
+
+            {/* Selected Agent Blueprint Inspector (Eliminates left-column void) */}
+            {selectedAgent && (
+              <div
+                data-testid="agent-blueprint-inspector"
+                className="mt-2 rounded-2xl border p-4"
+                style={{ background: 'var(--bg-subtle)', borderColor: 'var(--border-hairline)' }}
+              >
+                <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <div className="text-[10px] font-extrabold uppercase tracking-wider" style={{ color: 'var(--brand-saffron)' }}>
+                      Selected Agent Inspector
+                    </div>
+                    <div className="text-sm font-extrabold" style={{ color: 'var(--ink-primary)' }}>
+                      {selectedAgent.name}
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    <span
+                      className="font-mono-tabular rounded px-2 py-0.5 text-[10px] font-bold uppercase"
+                      style={{ background: 'var(--brand-emerald-soft)', color: 'var(--brand-emerald)' }}
+                    >
+                      {selectedAgent.voice_persona} · {selectedAgent.default_language.toUpperCase()}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTab('calls');
+                        if (!callActive) toggleLiveCall();
+                      }}
+                      className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-bold text-white"
+                      style={{ background: 'var(--ink-primary)', color: 'var(--bg-canvas)' }}
+                    >
+                      <PhoneCall className="h-3 w-3" /> Test Call
+                    </button>
+                    {!selectedAgent.is_template && (
+                      <button
+                        type="button"
+                        onClick={() => void handleDelete(selectedAgent.agent_id)}
+                        className="inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-bold text-red-500"
+                        style={{ borderColor: 'rgba(239,68,68,0.3)' }}
+                      >
+                        <Trash2 className="h-3 w-3" /> Delete Draft
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <p className="text-xs leading-relaxed" style={{ color: 'var(--ink-secondary)' }}>
+                  {selectedAgent.system_prompt}
+                </p>
+                <div className="mt-2.5 flex flex-wrap gap-1.5 text-[10px] font-bold">
+                  <span className="rounded px-2 py-0.5" style={{ background: 'var(--bg-surface-solid)', color: 'var(--ink-primary)' }}>
+                    TRAI 09:00–21:00 IST DND ✓
+                  </span>
+                  <span className="rounded px-2 py-0.5" style={{ background: 'var(--bg-surface-solid)', color: 'var(--brand-emerald)' }}>
+                    AI Call Disclosure Required ✓
+                  </span>
+                  <span className="rounded px-2 py-0.5" style={{ background: 'var(--bg-surface-solid)', color: 'var(--brand-blue)' }}>
+                    0 B Raw Audio ✓
+                  </span>
+                </div>
+              </div>
+            )}
           </div>
 
           <div className="vs-card p-6">
             <h2 className="mb-3 text-lg font-extrabold" style={{ color: 'var(--ink-primary)' }}>
               Deduplicated Agent Roster ({agents.length})
             </h2>
-            <div className="grid max-h-[300px] gap-2.5 overflow-y-auto">
+            <div className="scrollbar-sleek grid max-h-[360px] gap-2.5 overflow-y-auto pr-1">
               {agents.map((a) => {
                 const isTempl = Boolean(a.is_template);
                 const isSel = a.agent_id === selectedAgent?.agent_id;

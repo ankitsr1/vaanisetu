@@ -4,6 +4,7 @@ import {
   STORAGE_KEYS,
   VaaniApiClient,
   discoverBackendFromKV,
+  probeHealth,
 } from '../lib/apiClient';
 import { WebAudioEngine } from '../lib/audioEngine';
 
@@ -107,6 +108,7 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const [waveState, setWaveState] = useState<WaveState>('idle');
   const [toastMessage, setToastMessage] = useState<string>('');
   const toastTimer = useRef<number | null>(null);
+  const warmRttTimer = useRef<number | null>(null);
   const mountedRef = useRef<boolean>(true);
   const kvAbortRef = useRef<AbortController | null>(null);
 
@@ -117,6 +119,10 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       if (toastTimer.current) {
         window.clearTimeout(toastTimer.current);
         toastTimer.current = null;
+      }
+      if (warmRttTimer.current) {
+        window.clearTimeout(warmRttTimer.current);
+        warmRttTimer.current = null;
       }
       if (kvAbortRef.current) {
         kvAbortRef.current.abort();
@@ -172,6 +178,17 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       }
       api.setHttpBase(resolved?.httpUrl || '');
       applyBackend(resolved);
+      if (resolved) {
+        if (warmRttTimer.current) window.clearTimeout(warmRttTimer.current);
+        warmRttTimer.current = window.setTimeout(() => {
+          if (!mountedRef.current || activeSignal.aborted || typeof window === 'undefined') return;
+          void probeHealth(resolved.httpUrl, activeSignal).then((warm) => {
+            if (warm.ok && mountedRef.current && !activeSignal.aborted && typeof window !== 'undefined') {
+              setRttMs(warm.rttMs);
+            }
+          });
+        }, 1200);
+      }
       if (manual) {
         toast(
           resolved

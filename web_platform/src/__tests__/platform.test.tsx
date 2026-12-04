@@ -3,7 +3,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { describe, expect, it, vi } from 'vitest';
 import { PlatformProvider } from '../context/PlatformContext';
 import { AppRoutes } from '../App';
-import { STORAGE_KEYS, discoverBackendFromKV } from '../lib/apiClient';
+import { STORAGE_KEYS, discoverBackendFromKV, validateBackendUrl } from '../lib/apiClient';
 import { resolveHometownOrPin } from '../data/languages';
 import { computeMonthlyCosts } from '../components/SavingsCalculator';
 
@@ -17,11 +17,12 @@ function renderAt(path: string) {
   );
 }
 
-describe('VaaniSetu Flagship Multi-Page Web Platform (v2.0.0-web)', () => {
-  it('renders flagship home with light/dark toggle, 3D toggle, trust strip & calculator', async () => {
+describe('VaaniSetu Flagship Multi-Page Web Platform (v2.1.0-web)', () => {
+  it('renders flagship home with light/dark toggle, 3D toggle, trust strip & Quantum Mind Network badge', async () => {
     const { unmount } = renderAt('/');
     expect(screen.getByText(/Built for All of India/i)).toBeInTheDocument();
     expect(screen.getByTestId('home-trust-strip')).toBeInTheDocument();
+    expect(screen.getAllByText(/Quantum Mind Network/i).length).toBeGreaterThanOrEqual(1);
 
     fireEvent.click(screen.getByTestId('toggle-theme-btn'));
     expect(document.documentElement.getAttribute('data-theme')).toBe('dark');
@@ -42,7 +43,7 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.0.0-web)', () => {
     unmount();
   });
 
-  it('computes Pricing Savings Calculator & resolves 6-digit PIN codes accurately', () => {
+  it('computes Pricing Savings Calculator & O(1) Indian PIN/city lookups accurately', () => {
     const res = computeMonthlyCosts(50000);
     expect(res.sarvam).toBe(175000);
     expect(res.bolna).toBe(276000);
@@ -75,8 +76,10 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.0.0-web)', () => {
     }
   });
 
-  it('supports Voice Agent Auto-Build and custom draft deletion while protecting templates', async () => {
-    renderAt('/products/voice-agents');
+  it('supports Voice Agent Auto-Build, Selected Inspector, and custom draft deletion', async () => {
+    const { unmount } = renderAt('/products/voice-agents');
+    expect(screen.getByTestId('agent-blueprint-inspector')).toBeInTheDocument();
+
     fireEvent.click(screen.getByRole('button', { name: /Auto-Build Agent/i }));
     await waitFor(() => {
       expect(screen.getAllByText(/Custom Draft/i).length).toBeGreaterThanOrEqual(1);
@@ -84,6 +87,7 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.0.0-web)', () => {
     const delBtn = screen.getByRole('button', { name: /Delete custom agent/i });
     fireEvent.click(delBtn);
     expect(screen.queryByRole('button', { name: /Delete custom agent/i })).not.toBeInTheDocument();
+    unmount();
   });
 
   it('self-heals stale trycloudflare tunnel via Cloudflare KV /runtime-config.json', async () => {
@@ -100,7 +104,7 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.0.0-web)', () => {
         );
       }
       if (url.includes('fresh-rtx-tunnel.trycloudflare.com/health')) {
-        return new Response(JSON.stringify({ status: 'ok', platform_version: '2.0.0' }), { status: 200 });
+        return new Response(JSON.stringify({ status: 'ok', platform_version: '2.1.0' }), { status: 200 });
       }
       return new Response('{}', { status: 404 });
     });
@@ -111,15 +115,65 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.0.0-web)', () => {
     fetchSpy.mockRestore();
   });
 
-  it('supports Document AI 5-pillar pills and Content Studio controls', () => {
-    renderAt('/products/document-ai');
+  it('rejects SSRF internal IPs, credentials, and javascript: schemes in validateBackendUrl', () => {
+    expect(validateBackendUrl('javascript:alert(1)')).toBeNull();
+    expect(validateBackendUrl('data:text/html,<script>alert(1)</script>')).toBeNull();
+    expect(validateBackendUrl('https://169.254.169.254/latest/meta-data')).toBeNull();
+    expect(validateBackendUrl('https://10.0.0.5:8000')).toBeNull();
+    expect(validateBackendUrl('https://user:pass@evil.example.com')).toBeNull();
+    expect(validateBackendUrl('wss://valid-tunnel.trycloudflare.com/')).toBe('wss://valid-tunnel.trycloudflare.com');
+  });
+
+  it('injects backend API URL (never static vaanisetu.pages.dev) in MCP quickstart snippet', async () => {
+    const { unmount } = renderAt('/developers');
+    const preBlocks = document.querySelectorAll('pre');
+    const mcpBlock = Array.from(preBlocks).find((el) => el.textContent?.includes('vaanisetu-mcp'));
+    expect(mcpBlock?.textContent).toContain('VAANISETU_API_URL');
+    expect(mcpBlock?.textContent).not.toContain('"VAANISETU_API_URL": "https://vaanisetu.pages.dev"');
+    unmount();
+  });
+
+  it('auto-syncs Speak sample transcript card cleanly to selected Tamil output language', async () => {
+    localStorage.setItem(STORAGE_KEYS.targetLang, 'ta');
+    const { unmount } = renderAt('/products/speech-to-speech');
+    expect(screen.getByText(/கான்பூரிலிருந்து சென்னைக்கான/i)).toBeInTheDocument();
+    expect(document.body.textContent).not.toContain('`Kanpur`');
+    unmount();
+  });
+
+  it('keeps Document AI extracted fields unclipped with readable wrapping & 5-pillar controls', async () => {
+    const { unmount } = renderAt('/products/document-ai');
     fireEvent.click(screen.getByRole('button', { name: 'Extract (Schema)' }));
     expect(screen.getByText(/Structured Result \(EXTRACT\)/i)).toBeInTheDocument();
+    const diagBox = screen.getByLabelText('Edit Clinical Diagnosis') as HTMLTextAreaElement;
+    expect(diagBox.tagName).toBe('TEXTAREA');
+    expect(diagBox.className).toContain('break-words');
     expect(screen.getByTestId('doc-pii-pill')).toBeInTheDocument();
     expect(screen.getByTestId('doc-translate-pill')).toBeInTheDocument();
+    unmount();
+  });
 
-    renderAt('/products/content-studio');
-    expect(screen.getByLabelText(/Output Voice Language/i)).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /OPD · हिन्दी/i })).toBeInTheDocument();
+  it('syncs Content Studio Tamil script, enables Waveform Play & .wav export, and runs Transliterate', async () => {
+    localStorage.setItem(STORAGE_KEYS.targetLang, 'ta');
+    const { unmount } = renderAt('/products/content-studio');
+    const scriptInput = screen.getByLabelText(/Text to Speak/i) as HTMLTextAreaElement;
+    expect(scriptInput.value).toContain('வணக்கம்');
+
+    expect(screen.getByTestId('studio-export-wav')).toHaveAttribute('download', 'vaanisetu_ta.wav');
+    const playBtn = screen.getByTestId('studio-deck-play-btn');
+    fireEvent.click(playBtn);
+    expect(screen.getByTestId('studio-deck-play-btn')).toHaveTextContent(/Stop/i);
+    fireEvent.click(playBtn);
+
+    fireEvent.click(screen.getByRole('button', { name: /Transliterate \(Latin\)/i }));
+    expect(screen.getByTestId('studio-transform-output').textContent).toContain('Latin Transliteration');
+    unmount();
+  });
+
+  it('displays Quantum Mind Network security trust center & human-readable Edge pack headings', async () => {
+    const { unmount } = renderAt('/security');
+    expect(screen.getByText(/Quantum Mind Network — Quantum Computing/i)).toBeInTheDocument();
+    expect(screen.getByText(/ankit\.srivastava@quantummindnetwork\.com/i)).toBeInTheDocument();
+    unmount();
   });
 });
