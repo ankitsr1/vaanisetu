@@ -7,12 +7,14 @@ with zero large model weights saved inside the repository workspace.
 from __future__ import annotations
 
 import os
+import re
 import tarfile
 import threading
 import time
 import urllib.request
 from collections import OrderedDict
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from dataclasses import dataclass
 from enum import StrEnum
@@ -54,6 +56,77 @@ MITHI_FLASH_REPO = "Oomni/mithi-v1-flash"
 MITHI_SUPPORTED_LANGS: frozenset[str] = frozenset(
     {"bn", "en", "gu", "hi", "kn", "ml", "mr", "or", "pa", "ta", "te"}
 )
+
+_EN_COMMON_WORDS: frozenset[str] = frozenset(
+    {
+        "a", "about", "account", "address", "am", "an", "and", "appointment", "are", "at",
+        "bank", "be", "been", "book", "booking", "bus", "but", "call", "can", "cancel",
+        "card", "check", "come", "confirm", "could", "did", "do", "doctor", "does", "english",
+        "evening", "find", "flight", "for", "from", "get", "give", "go", "good", "had", "has",
+        "have", "he", "hello", "help", "her", "hi", "hindi", "his", "hospital", "how", "i",
+        "in", "invoice", "is", "it", "know", "language", "make", "me", "medicine", "morning",
+        "much", "my", "name", "need", "no", "not", "number", "of", "on", "one", "or", "order",
+        "our", "payment", "please", "railway", "receipt", "report", "see", "send", "she",
+        "should", "show", "sorry", "speak", "station", "status", "take", "tamil", "tell",
+        "telugu", "thank", "thanks", "that", "the", "their", "these", "they", "this", "those",
+        "ticket", "to", "today", "tomorrow", "train", "translate", "two", "very", "voice",
+        "want", "was", "water", "we", "were", "what", "when", "where", "which", "who", "why",
+        "will", "with", "would", "yes", "you", "your",
+    }
+)
+_HI_CORE_WORDS: frozenset[str] = frozenset(
+    {
+        "है", "हैं", "हूँ", "हो", "था", "थी", "थे", "का", "की", "के", "को", "में", "से", "पर",
+        "ने", "भी", "ही", "नहीं", "हाँ", "कृपया", "नमस्ते", "धन्यवाद", "मुझे", "मेरा", "मेरी",
+        "मेरे", "आप", "आपका", "हम", "यह", "वह", "क्या", "कब", "कहाँ", "कैसे", "क्यों", "और",
+        "लेकिन", "या", "करना", "करें", "बोलिए", "बताइए", "चाहिए", "मदद", "दें", "दीजिए",
+    }
+)
+_DEVA_PHONETIC_EN_RE = re.compile(
+    r"(?:कन्फर्म|कैंसल|टिकट|माई|रेलवे|बुकिंग|फ्लाइट|फ़्लाइट|हॉस्पिटल|डॉक्टर|प्लीज|प्लीज़|"
+    r"थैंक|स्टेशन|नंबर|अकाउंट|पेमेंट|इनवॉइस|अपॉइंटमेंट|स्टेटस|हेलो|व्हाट|हाउ|वेयर|फ्रॉम)"
+)
+
+
+def select_dual_asr_hypothesis(
+    hi_text: str,
+    en_text: str,
+    *,
+    default_lang: str = "hi",
+) -> tuple[str, str, float]:
+    """Choose between Hindi (or default) and English CTC hypotheses cleanly."""
+    hi_clean = hi_text.strip()
+    en_clean = en_text.strip()
+    if not hi_clean and en_clean:
+        return "en", en_clean, 0.92
+    if not en_clean:
+        return default_lang, hi_clean, 0.95 if hi_clean else 0.0
+
+    hi_tokens = {tok.strip("।,.?!:;\"'()[]") for tok in hi_clean.split() if tok.strip()}
+    hi_core_hits = len(hi_tokens & _HI_CORE_WORDS)
+    hi_phonetic_hits = len(_DEVA_PHONETIC_EN_RE.findall(hi_clean))
+
+    en_words = re.findall(r"[A-Za-z]{1,}", en_clean.lower())
+    en_common_hits = sum(1 for w in en_words if w in _EN_COMMON_WORDS)
+    long_en = [w for w in en_words if len(w) >= 2]
+    en_vowel_ratio = (
+        sum(1 for w in long_en if re.search(r"[aeiouy]", w)) / len(long_en)
+        if long_en
+        else 0.0
+    )
+
+    en_score = (
+        (en_common_hits * 2.2)
+        + (hi_phonetic_hits * 1.5)
+        + (0.8 if len(long_en) >= 3 and en_vowel_ratio >= 0.85 else 0.0)
+        - (hi_core_hits * 2.5)
+    )
+    if (en_common_hits >= 2 and hi_core_hits == 0) or en_score >= 2.6:
+        conf = min(0.98, 0.88 + (0.02 * en_common_hits))
+        return "en", en_clean, round(conf, 4)
+
+    conf = min(0.98, 0.92 + (0.015 * min(4, hi_core_hits))) if hi_clean else 0.0
+    return default_lang, hi_clean, round(conf, 4)
 
 
 class RuntimeProfile(StrEnum):
@@ -203,6 +276,15 @@ class AutoDownloadCTranslate2MT(CTranslate2MT):
             ensure_ct2_pack(model_id, self.cache_dir)
             with self._lock:
                 self._ensure_loaded(model_id)
+        # Pre-compile CUDA CTranslate2 kernels on tiny dummy probes cleanly before turn 1
+        for sample_text, s_f, t_f in (
+            ("नमस्ते", "hin_Deva", "tam_Taml"),
+            ("Hello", "eng_Latn", "hin_Deva"),
+        ):
+            try:
+                self.translate(sample_text, s_f, t_f, cache_bypass=True)
+            except Exception:  # noqa: BLE001
+                pass
 
     def translate(
         self,
@@ -227,17 +309,27 @@ class IndicConformerSherpaASR(BaseASR):
         *,
         cache_dir: Path,
         default_lang: str = "hi",
-        num_threads: int = 2,
+        num_threads: int = 3,
     ) -> None:
         validate_model_license("MIT", SHERPA_INDICCONFORMER_REPO)
         self.cache_dir = cache_dir
         self.default_lang = default_lang.strip().lower() or "hi"
         self.num_threads = num_threads
         self._lock = threading.Lock()
+        self._lang_locks: dict[str, threading.Lock] = {}
         self._recognizers: dict[str, Any] = {}
+        self._executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="vaani-asr")
         self._hysteresis = LIDHysteresisTracker(
             LIDHysteresisConfig(default_fallback_lang=self.default_lang)
         )
+
+    def _lock_for(self, code: str) -> threading.Lock:
+        with self._lock:
+            lock = self._lang_locks.get(code)
+            if lock is None:
+                lock = threading.Lock()
+                self._lang_locks[code] = lock
+            return lock
 
     def _ensure_recognizer(self, lang: str) -> Any:
         code = (lang or self.default_lang).strip().lower()
@@ -249,12 +341,20 @@ class IndicConformerSherpaASR(BaseASR):
         token = os.environ.get("HF_TOKEN") or None
         local_dir = self.cache_dir / "indicconformer-sherpa-onnx"
         local_dir.mkdir(parents=True, exist_ok=True)
-        tokens_path = hf_hub_download(
-            SHERPA_INDICCONFORMER_REPO,
-            filename="tokens.txt",
-            local_dir=str(local_dir),
-            token=token,
-        )
+        try:
+            tokens_path = hf_hub_download(
+                SHERPA_INDICCONFORMER_REPO,
+                filename=f"{code}/tokens.txt",
+                local_dir=str(local_dir),
+                token=token,
+            )
+        except Exception:  # noqa: BLE001
+            tokens_path = hf_hub_download(
+                SHERPA_INDICCONFORMER_REPO,
+                filename="tokens.txt",
+                local_dir=str(local_dir),
+                token=token,
+            )
         model_path = hf_hub_download(
             SHERPA_INDICCONFORMER_REPO,
             filename=f"{code}/model.int8.onnx",
@@ -273,12 +373,31 @@ class IndicConformerSherpaASR(BaseASR):
     def _ensure_loaded(self) -> None:
         with self._lock:
             self._ensure_recognizer(self.default_lang)
+            if self.default_lang != "en":
+                try:
+                    self._ensure_recognizer("en")
+                except Exception:  # noqa: BLE001
+                    pass
 
     def warmup(self) -> None:
         self._ensure_loaded()
 
     def reset_session(self) -> None:
         self._hysteresis.reset()
+
+    def _decode_single_lang(
+        self,
+        lang_code: str,
+        floats: list[float],
+        sample_rate: int,
+    ) -> str:
+        with self._lock:
+            rec = self._ensure_recognizer(lang_code)
+        with self._lock_for(lang_code):
+            stream = rec.create_stream()
+            stream.accept_waveform(sample_rate, floats)
+            rec.decode_stream(stream)
+            return str(getattr(stream.result, "text", "")).strip()
 
     def transcribe_pcm16(
         self,
@@ -289,21 +408,52 @@ class IndicConformerSherpaASR(BaseASR):
         lang: str | None = None,
     ) -> ASRResult:
         t0 = time.perf_counter()
-        active_lang = (lang or self.default_lang).strip().lower()
-        with self._lock:
-            rec = self._ensure_recognizer(active_lang)
+        _ = voiced_duration_sec
+        requested = (lang or "").strip().lower()
         floats = (
             np.frombuffer(pcm16_bytes, dtype="<i2").astype(np.float32) / 32768.0
         ).tolist()
-        stream = rec.create_stream()
-        stream.accept_waveform(sample_rate, floats)
-        rec.decode_stream(stream)
-        text = str(getattr(stream.result, "text", "")).strip()
+
+        if requested and requested != "auto":
+            text = self._decode_single_lang(requested, floats, sample_rate)
+            elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+            return ASRResult(
+                text=text,
+                lang=requested,
+                confidence=0.95 if text else 0.0,
+                asr_ms=elapsed_ms,
+            )
+
+        if self.default_lang == "en":
+            en_text = self._decode_single_lang("en", floats, sample_rate)
+            elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+            return ASRResult(
+                text=en_text,
+                lang="en",
+                confidence=0.95 if en_text else 0.0,
+                asr_ms=elapsed_ms,
+            )
+
+        fut_primary = self._executor.submit(
+            self._decode_single_lang, self.default_lang, floats, sample_rate
+        )
+        fut_en = self._executor.submit(self._decode_single_lang, "en", floats, sample_rate)
+        hi_text = fut_primary.result()
+        try:
+            en_text = fut_en.result()
+        except Exception:  # noqa: BLE001
+            en_text = ""
+
+        chosen_lang, chosen_text, conf = select_dual_asr_hypothesis(
+            hi_text,
+            en_text,
+            default_lang=self.default_lang,
+        )
         elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
         return ASRResult(
-            text=text,
-            lang=active_lang,
-            confidence=0.95 if text else 0.0,
+            text=chosen_text,
+            lang=chosen_lang,
+            confidence=conf,
             asr_ms=elapsed_ms,
         )
 
@@ -355,7 +505,11 @@ class MithiFlashStreamingTTS(BaseTTS):
         self._tts = mithi_tts.Mithi(str(mithi_dir), device=dev)
         self._sr = int(getattr(mithi_tts, "SR", DEFAULT_SAMPLE_RATE))
         # Pre-warm CUDA JIT graphs across hi/ta/te in RAM so live unseen turn 1 avoids cold compile.
-        for warm_lang, warm_text in (("hi", "नमस्ते"), ("ta", "வணக்கம்"), ("te", "నమస్తే")):
+        for warm_lang, warm_text in (
+            ("hi", "नमस्ते"),
+            ("ta", "வணக்கம், தயவுசெய்து உதவுங்கள்"),
+            ("te", "నమస్తే"),
+        ):
             try:
                 with torch.inference_mode():
                     _ = self._tts.synthesize(warm_text, lang=warm_lang, voice="charvi")
@@ -388,7 +542,11 @@ class MithiFlashStreamingTTS(BaseTTS):
         with self._lock:
             tts = self._ensure_loaded()
         voice = "satvik" if speaker.strip().lower() == "male" or code == "en" else "charvi"
-        clauses = split_streaming_clauses(text) or split_clauses(text) or [text]
+        clauses = (
+            split_streaming_clauses(text, first_max_chars=12, next_max_chars=44)
+            or split_clauses(text)
+            or [text]
+        )
         for c_idx, clause in enumerate(clauses):
             if cancel_event is not None and cancel_event.is_set():
                 return

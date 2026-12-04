@@ -74,3 +74,11 @@
 - **Clean-Room `morluto/rea` (`rea-agents`) Competitive UX Grounding:** Audited `sarvam.ai`, `sarvam.ai/products/document-ai`, and `bolna.ai` DOM + HAR timing topologies strictly inside isolated `D:\rea_lab` (`D:\rea_lab\benchmarks\phase19_comparison.json`), pairing `Instrument Serif` editorial headlines with `JetBrains Mono` tabular telemetry and centered 1200px Bento grids while preserving zero-proxy sovereignty.
 - **Zero-Defect Visual Polish & 4-Tab Content/Dubbing Studio:** Replaced blank Insights screens with KPI summary cards + color-coded VAD/ASR/Planner/MT/TTS waterfall bars, eliminated AppBar pill clipping across narrow mobile/desktop viewports, moved WebGL Three.js locally to `vendor/three.min.js` under strict `script-src 'self'` CSP, and added per-block Dubbing regeneration (`/api/v1/studio/dub-line`) plus SQLite WAL metadata durability (`VaaniStateStore`, `0 B` audio on disk).
 - **14/14 Harness Gates & Sub-Second Streaming Pipeline:** Added multi-model CT2 LRU caching, `first_max_chars=16` Chunk-1 streaming, `cache_bypass=true` uncached RTX benchmarking, WebSocket call barge-in, and **Gates 13 & 14** (`14/14` passing).
+
+---
+
+## Phase 20 Update — Web Finalization (`v1.8.0-web`) · `15/15` Harness Gates
+
+- **Auto-Heal Cloudflare KV Resolution & Clean UX:** Automatic cache-busted retry on stale tunnel hosts + `Reconnect` controls across `Home`, `Speak`, `Docs`, `Agents`, and `Studio`.
+- **Dual-Hypothesis EN↔Indic Auto-LID & Overlapped Clause S2S:** Simultaneous `"hi"`/`"en"` CTC hypothesis selection eliminates phonetic Devanagari failures on English speech, while overlapped Clause 0 MT->TTS keeps uncached `hi -> ta` streaming sub-second on RTX 4060.
+- **Bundled OFL Fonts, GLSL Plasma 3D Orb & Full Studio/Agents Bento Polish:** Self-contained OFL `.ttf` typography + unclipped GLSL sphere orb + 22-language Content Studio `.wav` export deck + full-width Agents KPI & Extracted Slots JSON Bento (**15/15** Harness Gates).

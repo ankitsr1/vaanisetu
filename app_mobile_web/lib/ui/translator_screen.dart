@@ -365,7 +365,7 @@ class _TranslatorScreenState extends State<TranslatorScreen>
       setState(() => _inlineNotice = err.message);
     } catch (err) {
       if (!mounted) return;
-      setState(() => _inlineNotice = 'Could not read audio file: $err');
+      setState(() => _inlineNotice = AppSettingsStore.friendlyNetworkMessage(err));
     }
   }
 
@@ -465,7 +465,7 @@ class _TranslatorScreenState extends State<TranslatorScreen>
       setState(() {
         _translatingVoiceNote = false;
         _pipelineStage = _S2SPipelineStage.idle;
-        _inlineNotice = 'Voice-note translation unavailable ($err)';
+        _inlineNotice = AppSettingsStore.friendlyNetworkMessage(err);
       });
     }
   }
@@ -745,7 +745,7 @@ class _TranslatorScreenState extends State<TranslatorScreen>
       );
       return _liveWsClient;
     } catch (err) {
-      setState(() => _inlineNotice = 'Could not connect to server: $err');
+      setState(() => _inlineNotice = AppSettingsStore.friendlyNetworkMessage(err));
       return null;
     }
   }
@@ -2265,17 +2265,24 @@ class _TranslatorScreenState extends State<TranslatorScreen>
                                                 : null,
                                             child: Container(
                                               padding: const EdgeInsets.symmetric(
-                                                  horizontal: 6, vertical: 2),
+                                                  horizontal: 8, vertical: 3),
                                               decoration: BoxDecoration(
                                                 color: scheme.primary.withValues(alpha: 0.1),
                                                 borderRadius: BorderRadius.circular(14),
+                                                border: Border.all(
+                                                  color: scheme.primary.withValues(alpha: 0.25),
+                                                ),
                                               ),
                                               child: Text(
                                                 isCompactPhone
-                                                    ? settings.asrMode.label
+                                                    ? (settings.asrMode == AsrOutputMode.translate
+                                                        ? 'Translate'
+                                                        : settings.asrMode.label)
                                                     : 'Mode: ${settings.asrMode.label}',
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
                                                 style: TextStyle(
-                                                  fontSize: 10,
+                                                  fontSize: 10.5,
                                                   fontWeight: FontWeight.w700,
                                                   color: scheme.primary,
                                                 ),
@@ -2290,7 +2297,7 @@ class _TranslatorScreenState extends State<TranslatorScreen>
                                                 : null,
                                             child: Container(
                                               padding: const EdgeInsets.symmetric(
-                                                  horizontal: 6, vertical: 2),
+                                                  horizontal: 8, vertical: 3),
                                               decoration: BoxDecoration(
                                                 color: scheme.surfaceContainer,
                                                 borderRadius: BorderRadius.circular(14),
@@ -2300,8 +2307,10 @@ class _TranslatorScreenState extends State<TranslatorScreen>
                                               ),
                                               child: Text(
                                                 settings.visuals3dMode.label,
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
                                                 style: const TextStyle(
-                                                  fontSize: 10,
+                                                  fontSize: 10.5,
                                                   fontWeight: FontWeight.w700,
                                                 ),
                                               ),
@@ -2323,7 +2332,7 @@ class _TranslatorScreenState extends State<TranslatorScreen>
                                     ? (_micAmplitude > 0.35 ? _micAmplitude : 0.35)
                                     : (_player.isPlaying ? 0.54 : 0.14),
                                 liteMode: settings.visuals3dMode == Visuals3dMode.lite,
-                                size: isCompactPhone ? 64 : 84,
+                                size: isCompactPhone ? 68 : 88,
                               ),
                               SizedBox(width: isCompactPhone ? 8 : 12),
                               AnimatedBuilder(

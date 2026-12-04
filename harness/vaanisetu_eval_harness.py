@@ -630,6 +630,7 @@ class VaaniSetuEvalHarness:
             self.gate_12_studio_3d_and_seo(),
             self.gate_13_uncached_s2s_latency_and_vram(),
             self.gate_14_persistence_3d_and_stitch_design(),
+            self.gate_15_web_finalization_and_kv_selfheal(),
         ]
         final_report = HarnessReport(
             mode=self.mode,
@@ -1759,9 +1760,9 @@ class VaaniSetuEvalHarness:
             self.repo_root / "packages" / "vaanisetu-mcp" / "package.json"
         ).read_text(encoding="utf-8")
         version_parity_ok = (
-            'version = "1.7.0"' in pyproject_txt
-            and "version: 1.7.0+1" in pubspec_txt
-            and '"1.7.0"' in mcp_pkg_txt
+            'version = "1.8.0"' in pyproject_txt
+            and "version: 1.8.0+1" in pubspec_txt
+            and '"1.8.0"' in mcp_pkg_txt
         )
 
         passed = all(
@@ -1782,7 +1783,7 @@ class VaaniSetuEvalHarness:
             summary=(
                 f"sqlite_wal={sqlite_persist_ok}, dub_line={dub_line_ok}, "
                 f"three_local={three_self_hosted_ok}, strict_csp={strict_csp_ok}, "
-                f"stitch={stitch_fonts_ok}, version_1_7_0={version_parity_ok}"
+                f"stitch={stitch_fonts_ok}, version_1_8_0={version_parity_ok}"
             ),
             details={
                 "sqlite_persist_ok": sqlite_persist_ok,
@@ -1794,10 +1795,104 @@ class VaaniSetuEvalHarness:
             },
         )
 
+    def gate_15_web_finalization_and_kv_selfheal(self) -> GateResult:
+        """Gate 15: OFL fonts, GLSL 3D Orb, Auto-LID EN/HI, KV self-heal, & 1.8.0 UX polish."""
+        t0 = time.perf_counter()
+        from backend.pipeline.local_rtx_profile import select_dual_asr_hypothesis  # noqa: PLC0415
+
+        fonts_dir = self.repo_root / "app_mobile_web" / "assets" / "fonts"
+        fonts_ok = all(
+            (fonts_dir / fname).is_file() and (fonts_dir / fname).stat().st_size > 20_000
+            for fname in (
+                "InstrumentSerif-Regular.ttf",
+                "PlusJakartaSans-Regular.ttf",
+                "JetBrainsMono-Regular.ttf",
+            )
+        )
+        pubspec_txt = (
+            self.repo_root / "app_mobile_web" / "pubspec.yaml"
+        ).read_text(encoding="utf-8")
+        pubspec_fonts_ok = all(
+            fam in pubspec_txt
+            for fam in ("Instrument Serif", "Plus Jakarta Sans", "JetBrains Mono")
+        )
+
+        orb_js = (
+            self.repo_root / "app_mobile_web" / "web" / "vaanisetu_3d_orb.js"
+        ).read_text(encoding="utf-8")
+        glsl_orb_ok = (
+            "SphereGeometry" in orb_js
+            and "ShaderMaterial" in orb_js
+            and "PerspectiveCamera(36" in orb_js
+            and "cdn.jsdelivr.net" not in orb_js
+        )
+
+        lang_en, _txt_en, _ = select_dual_asr_hypothesis(
+            "कन्फर्म माई रेलवे टिकट फ्रॉम कानपुर टू चेन्नई",
+            "Confirm my railway ticket from Kanpur to Chennai",
+        )
+        lang_hi, _txt_hi, _ = select_dual_asr_hypothesis(
+            "नमस्ते, कृपया मुझे मदद चाहिए।",
+            "namaste kripaya mujhe madad chahiye",
+        )
+        auto_lid_ok = lang_en == "en" and lang_hi == "hi"
+
+        settings_txt = (
+            self.repo_root / "app_mobile_web" / "lib" / "storage" / "app_settings.dart"
+        ).read_text(encoding="utf-8")
+        doc_client_txt = (
+            self.repo_root / "app_mobile_web" / "lib" / "network" / "document_ai_client.dart"
+        ).read_text(encoding="utf-8")
+        studio_client_txt = (
+            self.repo_root / "app_mobile_web" / "lib" / "network" / "platform_studio_client.dart"
+        ).read_text(encoding="utf-8")
+        kv_self_heal_ok = (
+            "refreshActiveBackendFromKv" in settings_txt
+            and "friendlyNetworkMessage" in settings_txt
+            and "_tryRefreshBase" in doc_client_txt
+            and "_withKvSelfHeal" in studio_client_txt
+            and "AsrOutputMode.translate" in settings_txt
+        )
+
+        studio_txt = (
+            self.repo_root / "app_mobile_web" / "lib" / "ui" / "content_studio_screen.dart"
+        ).read_text(encoding="utf-8")
+        agents_txt = (
+            self.repo_root / "app_mobile_web" / "lib" / "ui" / "voice_agent_studio_screen.dart"
+        ).read_text(encoding="utf-8")
+        ui_polish_ok = (
+            "studio_voice_lang_dropdown" in studio_txt
+            and "studio_waveform_player_deck" in studio_txt
+            and "agents_kpi_desktop_row" in agents_txt
+            and "agents_extracted_slots_card" in agents_txt
+        )
+
+        passed = all(
+            (fonts_ok, pubspec_fonts_ok, glsl_orb_ok, auto_lid_ok, kv_self_heal_ok, ui_polish_ok)
+        )
+        return GateResult(
+            gate_id="gate_15",
+            name="Bundled OFL Fonts, GLSL 3D Orb, Auto-LID, KV Self-Heal & Web UX Polish",
+            passed=passed,
+            duration_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+            summary=(
+                f"fonts={fonts_ok and pubspec_fonts_ok}, glsl_orb={glsl_orb_ok}, "
+                f"auto_lid={auto_lid_ok}, kv_self_heal={kv_self_heal_ok}, ui_polish={ui_polish_ok}"
+            ),
+            details={
+                "fonts_ok": fonts_ok,
+                "pubspec_fonts_ok": pubspec_fonts_ok,
+                "glsl_orb_ok": glsl_orb_ok,
+                "auto_lid_ok": auto_lid_ok,
+                "kv_self_heal_ok": kv_self_heal_ok,
+                "ui_polish_ok": ui_polish_ok,
+            },
+        )
+
 
 def build_cli_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Run VaaniSetu Google-grade 14-gate evaluation & security harness."
+        description="Run VaaniSetu Google-grade 15-gate evaluation & security harness."
     )
     parser.add_argument("--mode", choices=["local", "live"], default="local")
     parser.add_argument("--backend-url", default="")

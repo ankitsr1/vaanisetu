@@ -2401,8 +2401,9 @@ void main() {
     await tester.tap(find.byKey(const Key('doc_upload_btn')));
     await tester.pumpAndSettle();
 
-    expect(find.textContaining('Quick Tunnel URL may have restarted'), findsOneWidget);
+    expect(find.textContaining('reconnecting'), findsOneWidget);
     expect(find.textContaining('ClientException'), findsNothing);
+    expect(find.textContaining('trycloudflare.com'), findsNothing);
     expect(find.textContaining('?#'), findsNothing);
   });
 
@@ -3434,10 +3435,10 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.byKey(const Key('acoustic_orb_3d_widget')), findsOneWidget);
-    expect(find.textContaining('Mode: Transcribe'), findsOneWidget);
+    expect(find.textContaining('Mode: S2S Translate'), findsOneWidget);
     await tester.tap(find.byKey(const Key('asr_mode_chip')));
     await tester.pumpAndSettle();
-    expect(store.value.asrMode, AsrOutputMode.translate);
+    expect(store.value.asrMode, AsrOutputMode.verbatim);
 
     expect(find.text('3D Orb'), findsOneWidget);
     await tester.tap(find.byKey(const Key('visuals_3d_chip')));
@@ -3888,6 +3889,103 @@ void main() {
     final indexHtml = File('web/index.html').readAsStringSync();
     expect(indexHtml.contains('Instrument+Serif'), isTrue);
     expect(indexHtml.contains('JetBrains+Mono'), isTrue);
+  });
+
+  test('97. friendlyNetworkMessage sanitizes ClientException and tunnel URLs', () {
+    final msg = AppSettingsStore.friendlyNetworkMessage(
+      Exception(
+        'ClientException: Failed to fetch, uri=https://filters-observed.trycloudflare.com/v1/health',
+      ),
+    );
+    expect(msg.contains('ClientException'), isFalse);
+    expect(msg.contains('trycloudflare.com'), isFalse);
+    expect(msg.contains('reconnecting'), isTrue);
+  });
+
+  test('98. AppSettings defaults to S2S Translate while fromApi unknown keeps transcribe', () {
+    const def = AppSettings();
+    expect(def.asrMode, AsrOutputMode.translate);
+    expect(AsrOutputMode.translate.label, 'S2S Translate');
+    expect(AsrOutputMode.fromApi('unknown'), AsrOutputMode.transcribe);
+  });
+
+  testWidgets('99. VoiceAgentStudioScreen Insights renders full-width KPI grid & Structured Slots JSON',
+      (tester) async {
+    final store = AppSettingsStore(useSharedPreferences: false);
+    tester.view.physicalSize = const Size(1280, 820);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: VoiceAgentStudioScreen(
+          targetMatch: resolver.resolve('Chennai'),
+          settingsStore: store,
+          audioBridge: _SpyWebAudioBridge(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Insights & A/B Verify'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('agents_kpi_desktop_row')), findsOneWidget);
+    expect(find.byKey(const Key('agents_extracted_slots_card')), findsOneWidget);
+    expect(find.text('Extracted Structured Slots JSON'), findsOneWidget);
+  });
+
+  testWidgets('100. ContentStudioScreen Voices tab renders 22+ lang dropdown, Tone pills & WAV deck',
+      (tester) async {
+    final store = AppSettingsStore(useSharedPreferences: false);
+    tester.view.physicalSize = const Size(1280, 820);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: ContentStudioScreen(
+          targetMatch: resolver.resolve('Lucknow'),
+          settingsStore: store,
+          audioBridge: _SpyWebAudioBridge(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('studio_voice_lang_dropdown')), findsOneWidget);
+    expect(find.byKey(const Key('studio_tone_natural')), findsOneWidget);
+    expect(find.byKey(const Key('studio_waveform_player_deck')), findsOneWidget);
+    expect(find.byKey(const Key('studio_export_wav_btn')), findsOneWidget);
+    expect(find.textContaining('Pitch +0%'), findsOneWidget);
+  });
+
+  test('101. Bundled OFL TTF fonts & next-gen GLSL Three.js orb verified on disk', () {
+    for (final f in const <String>[
+      'assets/fonts/InstrumentSerif-Regular.ttf',
+      'assets/fonts/PlusJakartaSans-Regular.ttf',
+      'assets/fonts/JetBrainsMono-Regular.ttf',
+    ]) {
+      expect(File(f).existsSync(), isTrue, reason: 'Missing $f');
+    }
+    final orbJs = File('web/vaanisetu_3d_orb.js').readAsStringSync();
+    expect(orbJs.contains('SphereGeometry'), isTrue);
+    expect(orbJs.contains('ShaderMaterial'), isTrue);
+    expect(orbJs.contains('PerspectiveCamera(36'), isTrue);
+  });
+
+  testWidgets('102. DocumentAiScreen dropzone & Translate chip render cleanly without errors',
+      (tester) async {
+    final store = AppSettingsStore(useSharedPreferences: false);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: DocumentAiScreen(
+          targetMatch: resolver.resolve('Kanpur'),
+          settingsStore: store,
+          offlinePrivacyOnly: false,
+          onOpenHometownPicker: () {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('doc_empty_workbench')), findsOneWidget);
+    expect(find.byKey(const Key('doc_translate_toggle')), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 }
 

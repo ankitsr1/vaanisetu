@@ -304,14 +304,16 @@ class _DocumentAiScreenState extends State<DocumentAiScreen> {
 
   static String _friendlyDocError(Object err, String backendUrl) {
     final raw = err.toString();
-    final host = Uri.tryParse(backendUrl.trim())?.host ?? '';
-    final targetLabel = host.isNotEmpty ? host : 'the configured server';
     if (raw.contains('Failed to fetch') ||
         raw.contains('ClientException') ||
         raw.contains('SocketException') ||
-        raw.contains('TimeoutException')) {
-      return 'Could not connect to Document AI server ($targetLabel) — the Quick Tunnel URL may have restarted. '
-          'Open the latest ?backend= link from your VaaniSetu terminal (or paste text / tap a Sample Doc below).';
+        raw.contains('TimeoutException') ||
+        raw.contains('trycloudflare.com')) {
+      return AppSettingsStore.friendlyNetworkMessage(
+        err,
+        fallback:
+            'Live GPU Document AI server is reconnecting — tap Reconnect or paste text / tap a Sample Doc below.',
+      );
     }
     return raw.replaceFirst(RegExp(r'^Bad state:\s*'), '');
   }
@@ -1026,16 +1028,44 @@ class _DocumentAiScreenState extends State<DocumentAiScreen> {
                                     key: const Key('doc_translate_toggle'),
                                     showCheckmark: true,
                                     checkmarkColor: Colors.white,
+                                    labelPadding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                                     selectedColor: isDark
                                         ? scheme.secondary
                                         : scheme.primary,
-                                    labelStyle: TextStyle(
-                                      fontWeight: FontWeight.w600,
-                                      color: _translate
-                                          ? Colors.white
-                                          : scheme.onSurface,
+                                    label: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: <Widget>[
+                                        Text(
+                                          'Translate (',
+                                          style: TextStyle(
+                                            fontSize: 13,
+                                            fontWeight: FontWeight.w600,
+                                            color: _translate ? Colors.white : scheme.onSurface,
+                                          ),
+                                        ),
+                                        Text(
+                                          lang.nativeName,
+                                          strutStyle: StrutStyle.disabled,
+                                          style: TextStyle(
+                                            fontSize: 13,
+                                            fontWeight: FontWeight.w600,
+                                            height: 1.45,
+                                            fontFamilyFallback: kIndicFontFallbacks,
+                                            decoration: TextDecoration.none,
+                                            color: _translate ? Colors.white : scheme.onSurface,
+                                          ),
+                                        ),
+                                        Text(
+                                          ')',
+                                          style: TextStyle(
+                                            fontSize: 13,
+                                            fontWeight: FontWeight.w600,
+                                            color: _translate ? Colors.white : scheme.onSurface,
+                                          ),
+                                        ),
+                                      ],
                                     ),
-                                    label: Text('Translate (${lang.nativeName})'),
                                     selected: _translate,
                                     onSelected: (v) => setState(() => _translate = v),
                                   ),
@@ -1171,6 +1201,19 @@ class _DocumentAiScreenState extends State<DocumentAiScreen> {
                                 _errorNotice!,
                                 style: TextStyle(color: scheme.onErrorContainer, fontSize: 13),
                               ),
+                            ),
+                            TextButton(
+                              onPressed: () async {
+                                setState(() {
+                                  _errorNotice = null;
+                                  _statusNotice = 'Reconnecting to live GPU server via KV...';
+                                });
+                                await widget.settingsStore.resolveRemoteRuntimeConfig(
+                                  forceRefresh: true,
+                                );
+                                await _loadTemplatesAndPrefs();
+                              },
+                              child: const Text('Reconnect'),
                             ),
                           ],
                         ),
@@ -2176,12 +2219,12 @@ class _DocumentAiScreenState extends State<DocumentAiScreen> {
                 padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 20),
                 decoration: BoxDecoration(
                   color: isDark
-                      ? scheme.surfaceContainerLow
-                      : scheme.primaryContainer.withValues(alpha: 0.25),
+                      ? const Color(0xFF1A284D)
+                      : const Color(0xFFFFF9F5),
                   borderRadius: BorderRadius.circular(14),
                   border: Border.all(
-                    color: scheme.secondary.withValues(alpha: 0.55),
-                    width: 1.4,
+                    color: scheme.secondary.withValues(alpha: 0.8),
+                    width: 1.5,
                   ),
                 ),
                 child: Column(

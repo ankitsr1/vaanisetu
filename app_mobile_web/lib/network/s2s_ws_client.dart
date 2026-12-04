@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'package:http/http.dart' as http;
 
 import '../edge/hardware_router.dart';
+import '../storage/app_settings.dart';
 
 /// Pluggable WebSocket transport abstraction (backed by WebSocketChannel in app, mockable in tests).
 abstract class S2STransport {
@@ -229,9 +230,38 @@ class S2SWebSocketClient {
       if (apiKey != null && apiKey.trim().isNotEmpty) {
         headers['X-API-Key'] = apiKey.trim();
       }
-      final resp = await httpClient
-          .get(baseUri.replace(path: '/health'), headers: headers)
+      var activeBaseUri = baseUri;
+      Future<http.Response> hitHealth(Uri target) => httpClient
+          .get(target.replace(path: '/health'), headers: headers)
           .timeout(const Duration(seconds: 6));
+
+      http.Response resp;
+      try {
+        resp = await hitHealth(activeBaseUri);
+      } catch (err) {
+        if (ownsClient && AppSettingsStore.isEphemeralQuickTunnelUrl(baseUrl)) {
+          final fresh = await AppSettingsStore.refreshActiveBackendFromKv();
+          final freshUri = fresh != null ? normalizeHttpBaseUri(fresh) : null;
+          if (freshUri != null && freshUri.toString() != activeBaseUri.toString()) {
+            activeBaseUri = freshUri;
+            resp = await hitHealth(activeBaseUri);
+          } else {
+            rethrow;
+          }
+        } else {
+          rethrow;
+        }
+      }
+      if (ownsClient &&
+          (resp.statusCode == 502 || resp.statusCode == 503 || resp.statusCode == 530) &&
+          AppSettingsStore.isEphemeralQuickTunnelUrl(activeBaseUri.toString())) {
+        final fresh = await AppSettingsStore.refreshActiveBackendFromKv();
+        final freshUri = fresh != null ? normalizeHttpBaseUri(fresh) : null;
+        if (freshUri != null && freshUri.toString() != activeBaseUri.toString()) {
+          activeBaseUri = freshUri;
+          resp = await hitHealth(activeBaseUri);
+        }
+      }
       watch.stop();
       if (resp.statusCode != 200) {
         return HealthProbeResult(
@@ -252,7 +282,7 @@ class S2SWebSocketClient {
       return HealthProbeResult(
         reachable: false,
         rttMs: watch.elapsedMilliseconds,
-        error: err.toString(),
+        error: AppSettingsStore.friendlyNetworkMessage(err),
       );
     } finally {
       if (ownsClient) {
@@ -286,16 +316,48 @@ class S2SWebSocketClient {
       if (apiKey != null && apiKey.trim().isNotEmpty) {
         headers['X-API-Key'] = apiKey.trim();
       }
-      var resp = await httpClient
-          .get(baseUri.replace(path: '/warmup'), headers: headers)
-          .timeout(timeout);
-      if (resp.statusCode == 404 || resp.statusCode == 429) {
-        if (client == null && resp.statusCode == 429) {
-          _warmedBaseUris.add(originKey);
-        }
-        resp = await httpClient
-            .get(baseUri.replace(path: '/health'), headers: headers)
+      var activeBaseUri = baseUri;
+      Future<http.Response> doWarmOrHealth(Uri target) async {
+        var r = await httpClient
+            .get(target.replace(path: '/warmup'), headers: headers)
             .timeout(timeout);
+        if (r.statusCode == 404 || r.statusCode == 429) {
+          if (client == null && r.statusCode == 429) {
+            _warmedBaseUris.add('${target.toString()}::${apiKey?.trim() ?? ''}');
+          }
+          r = await httpClient
+              .get(target.replace(path: '/health'), headers: headers)
+              .timeout(timeout);
+        }
+        return r;
+      }
+
+      http.Response resp;
+      try {
+        resp = await doWarmOrHealth(activeBaseUri);
+      } catch (err) {
+        if (ownsClient && AppSettingsStore.isEphemeralQuickTunnelUrl(baseUrl)) {
+          final fresh = await AppSettingsStore.refreshActiveBackendFromKv();
+          final freshUri = fresh != null ? normalizeHttpBaseUri(fresh) : null;
+          if (freshUri != null && freshUri.toString() != activeBaseUri.toString()) {
+            activeBaseUri = freshUri;
+            resp = await doWarmOrHealth(activeBaseUri);
+          } else {
+            rethrow;
+          }
+        } else {
+          rethrow;
+        }
+      }
+      if (ownsClient &&
+          (resp.statusCode == 502 || resp.statusCode == 503 || resp.statusCode == 530) &&
+          AppSettingsStore.isEphemeralQuickTunnelUrl(activeBaseUri.toString())) {
+        final fresh = await AppSettingsStore.refreshActiveBackendFromKv();
+        final freshUri = fresh != null ? normalizeHttpBaseUri(fresh) : null;
+        if (freshUri != null && freshUri.toString() != activeBaseUri.toString()) {
+          activeBaseUri = freshUri;
+          resp = await doWarmOrHealth(activeBaseUri);
+        }
       }
       watch.stop();
       if (resp.statusCode != 200) {
@@ -309,7 +371,7 @@ class S2SWebSocketClient {
       final status = (data['status'] as String?) ?? '';
       final reachable = status == 'ready' || status == 'warm' || status == 'ok';
       if (client == null && reachable) {
-        _warmedBaseUris.add(originKey);
+        _warmedBaseUris.add('${activeBaseUri.toString()}::${apiKey?.trim() ?? ''}');
       }
       return HealthProbeResult(
         reachable: reachable,
@@ -322,7 +384,7 @@ class S2SWebSocketClient {
       return HealthProbeResult(
         reachable: false,
         rttMs: watch.elapsedMilliseconds,
-        error: err.toString(),
+        error: AppSettingsStore.friendlyNetworkMessage(err),
       );
     } finally {
       if (ownsClient) {
@@ -394,25 +456,54 @@ class S2SWebSocketClient {
     if (baseUri == null) {
       throw const FormatException('Configure a valid VaaniSetu backend URL first.');
     }
-    final uri = baseUri.replace(path: '/v1/s2s/translate-audio');
     final httpClient = client ?? http.Client();
     final ownsClient = client == null;
     try {
-      final request = http.MultipartRequest('POST', uri);
-      if (apiKey != null && apiKey.trim().isNotEmpty) {
-        request.headers['X-API-Key'] = apiKey.trim();
+      Future<http.Response> sendTo(Uri targetBase) async {
+        final uri = targetBase.replace(path: '/v1/s2s/translate-audio');
+        final request = http.MultipartRequest('POST', uri);
+        if (apiKey != null && apiKey.trim().isNotEmpty) {
+          request.headers['X-API-Key'] = apiKey.trim();
+        }
+        request.fields['target_lang'] = targetLang;
+        request.fields['hometown'] = hometown;
+        request.fields['src_lang'] = srcLang;
+        request.fields['tone'] = tone;
+        request.fields['domain'] = domain;
+        request.fields['response_format'] = 'json';
+        request.files.add(
+          http.MultipartFile.fromBytes('file', bytes, filename: filename),
+        );
+        final streamed = await httpClient.send(request).timeout(timeout);
+        return http.Response.fromStream(streamed).timeout(timeout);
       }
-      request.fields['target_lang'] = targetLang;
-      request.fields['hometown'] = hometown;
-      request.fields['src_lang'] = srcLang;
-      request.fields['tone'] = tone;
-      request.fields['domain'] = domain;
-      request.fields['response_format'] = 'json';
-      request.files.add(
-        http.MultipartFile.fromBytes('file', bytes, filename: filename),
-      );
-      final streamed = await httpClient.send(request).timeout(timeout);
-      final resp = await http.Response.fromStream(streamed).timeout(timeout);
+
+      http.Response resp;
+      try {
+        resp = await sendTo(baseUri);
+        if (ownsClient &&
+            (resp.statusCode == 502 || resp.statusCode == 503 || resp.statusCode == 530) &&
+            baseUri.host.contains('trycloudflare.com')) {
+          final refreshed = await AppSettingsStore.refreshActiveBackendFromKv();
+          final retryBase = refreshed == null ? null : normalizeHttpBaseUri(refreshed);
+          if (retryBase != null && retryBase.host != baseUri.host) {
+            resp = await sendTo(retryBase);
+          }
+        }
+      } catch (err) {
+        if (ownsClient && baseUri.host.contains('trycloudflare.com')) {
+          final refreshed = await AppSettingsStore.refreshActiveBackendFromKv();
+          final retryBase = refreshed == null ? null : normalizeHttpBaseUri(refreshed);
+          if (retryBase != null && retryBase.host != baseUri.host) {
+            resp = await sendTo(retryBase);
+          } else {
+            throw FormatException(AppSettingsStore.friendlyNetworkMessage(err));
+          }
+        } else {
+          throw FormatException(AppSettingsStore.friendlyNetworkMessage(err));
+        }
+      }
+
       final bodyText = utf8.decode(resp.bodyBytes, allowMalformed: true);
       if (resp.statusCode != 200) {
         String detail = 'Server returned HTTP ${resp.statusCode}';
@@ -426,6 +517,10 @@ class S2SWebSocketClient {
       }
       final payload = jsonDecode(bodyText) as Map<String, dynamic>;
       return VoiceNoteTranslationResult.fromJson(payload);
+    } on FormatException {
+      rethrow;
+    } catch (err) {
+      throw FormatException(AppSettingsStore.friendlyNetworkMessage(err));
     } finally {
       if (ownsClient) {
         httpClient.close();

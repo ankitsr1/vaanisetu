@@ -19,7 +19,7 @@ class AppSettings {
     this.selectedTargetQuery = 'ta',
     this.telemetryOptIn = true,
     this.showTelemetryHud = false,
-    this.asrMode = AsrOutputMode.transcribe,
+    this.asrMode = AsrOutputMode.translate,
     this.voicePersona = 'charvi',
     this.pitch = 1.0,
     this.pace = 1.0,
@@ -88,7 +88,13 @@ class AppSettingsStore extends ChangeNotifier {
     this.useSharedPreferences = true,
     this.autoResolveRuntimeConfig = false,
     this.runtimeConfigFetcher,
-  }) : _settings = initialSettings;
+  }) : _settings = initialSettings {
+    if (autoResolveRuntimeConfig) {
+      activeStore = this;
+    }
+  }
+
+  static AppSettingsStore? activeStore;
 
   static const String _keyBackendUrl = 'vaanisetu.backend_ws_url';
   static const String _keyApiKey = 'vaanisetu.api_key';
@@ -116,6 +122,42 @@ class AppSettingsStore extends ChangeNotifier {
 
   AppSettings get value => _settings;
   bool get isBackendManagedByRuntimeConfig => _backendManagedByRuntimeConfig;
+
+  static Future<String?> refreshActiveBackendFromKv() async {
+    final store = activeStore;
+    if (store == null) return null;
+    await store.resolveRemoteRuntimeConfig(forceRefresh: true);
+    final refreshed = sanitizeBackendUrl(store.value.backendWsUrl);
+    return refreshed.isNotEmpty ? refreshed : null;
+  }
+
+  static String friendlyNetworkMessage(
+    Object err, {
+    String fallback =
+        'Live GPU server is reconnecting — tap Reconnect or continue in Interactive Preview.',
+  }) {
+    if (err is FormatException) {
+      final msg = err.message.trim();
+      if (msg.isNotEmpty &&
+          !msg.contains('trycloudflare.com') &&
+          !msg.contains('Failed to fetch') &&
+          !msg.contains('ClientException')) {
+        return msg;
+      }
+    }
+    final raw = err.toString();
+    if (raw.contains('ClientException') ||
+        raw.contains('SocketException') ||
+        raw.contains('TimeoutException') ||
+        raw.contains('Failed to fetch') ||
+        raw.contains('trycloudflare.com') ||
+        raw.contains('HandshakeException') ||
+        raw.contains('http://') ||
+        raw.contains('https://')) {
+      return fallback;
+    }
+    return fallback;
+  }
 
   static String sanitizeBackendUrl(String raw) {
     final trimmed = raw.trim();
@@ -185,6 +227,7 @@ class AppSettingsStore extends ChangeNotifier {
     }
 
     final queryOverride = extractQueryBackendOverride(overrideBaseUri);
+    activeStore = this;
     if (queryOverride != null && useSharedPreferences) {
       try {
         final prefs = await SharedPreferences.getInstance();
@@ -215,7 +258,9 @@ class AppSettingsStore extends ChangeNotifier {
           (storedTarget != null && storedTarget.trim().isNotEmpty) ? storedTarget.trim() : 'ta',
       telemetryOptIn: storedTelemetry ?? true,
       showTelemetryHud: storedHud ?? false,
-      asrMode: AsrOutputMode.fromApi(storedAsrMode),
+      asrMode: (storedAsrMode != null && storedAsrMode.trim().isNotEmpty)
+          ? AsrOutputMode.fromApi(storedAsrMode)
+          : AsrOutputMode.translate,
       voicePersona: (storedVoicePersona != null && storedVoicePersona.trim().isNotEmpty)
           ? storedVoicePersona.trim()
           : 'charvi',
@@ -309,8 +354,21 @@ class AppSettingsStore extends ChangeNotifier {
           rawBody = await activeFetcher(uri);
         } else if (httpClient != null) {
           try {
+            final fetchUri = client == null
+                ? uri.replace(
+                    queryParameters: <String, String>{
+                      'cb': DateTime.now().millisecondsSinceEpoch.toString(),
+                    },
+                  )
+                : uri;
             final resp = await httpClient
-                .get(uri, headers: const <String, String>{'Accept': 'application/json'})
+                .get(
+                  fetchUri,
+                  headers: const <String, String>{
+                    'Accept': 'application/json',
+                    'Cache-Control': 'no-cache',
+                  },
+                )
                 .timeout(const Duration(seconds: 4));
             if (resp.statusCode == 200) {
               rawBody = resp.body;

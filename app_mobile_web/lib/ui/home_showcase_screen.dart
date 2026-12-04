@@ -191,10 +191,18 @@ class _HomeShowcaseScreenState extends State<HomeShowcaseScreen> {
         titleSpacing: isCompact ? 12 : 20,
         title: Row(
           children: <Widget>[
-            const VaaniSetuBrandLogo.mark(
-              size: 30,
-              onDarkSurface: true,
-              borderRadius: 8,
+            Container(
+              padding: const EdgeInsets.all(4),
+              decoration: BoxDecoration(
+                color: const Color(0xFFFDF8F2),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: Colors.white54),
+              ),
+              child: const VaaniSetuBrandLogo.mark(
+                size: 28,
+                onDarkSurface: false,
+                borderRadius: 6,
+              ),
             ),
             const SizedBox(width: 10),
             Flexible(
@@ -606,7 +614,7 @@ class _HomeShowcaseScreenState extends State<HomeShowcaseScreen> {
       children: <Widget>[
         Chip(
           avatar: Icon(Icons.bolt_rounded, size: 16, color: scheme.secondary),
-          label: const Text('v1.7 · 100% Own Models · DPDP Safe'),
+          label: const Text('v1.8 · 100% Own Models · DPDP Safe'),
         ),
         const SizedBox(height: 14),
         Text(
@@ -668,12 +676,14 @@ class _HomeShowcaseScreenState extends State<HomeShowcaseScreen> {
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
-          AcousticOrb3D(
-            key: const Key('home_hero_3d_orb'),
-            orbState: 'idle',
-            amplitude: 0.24,
-            liteMode: liteOrb,
-            size: 196,
+          RepaintBoundary(
+            child: AcousticOrb3D(
+              key: const Key('home_hero_3d_orb'),
+              orbState: 'idle',
+              amplitude: 0.24,
+              liteMode: liteOrb,
+              size: 204,
+            ),
           ),
           const SizedBox(height: 10),
           Text(

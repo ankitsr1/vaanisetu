@@ -306,7 +306,7 @@ def test_vram_telemetry_gateway_and_studio_dub_line() -> None:
     with TestClient(app) as client:
         health = client.get("/health").json()
         assert health["version"] == "1.0.0"
-        assert health["platform_version"] == "1.7.0"
+        assert health["platform_version"] == "1.8.0"
         assert health["persistence"]["audio_bytes_persisted"] == 0
 
         dub_resp = client.post(

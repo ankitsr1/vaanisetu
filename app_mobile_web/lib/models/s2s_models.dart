@@ -367,7 +367,7 @@ class TurnTranscript {
 
 enum AsrOutputMode {
   transcribe('transcribe', 'Transcribe', 'Clean punctuated native script'),
-  translate('translate', 'Translate', 'Stream target language speech & text'),
+  translate('translate', 'S2S Translate', 'Stream target language speech & text'),
   verbatim('verbatim', 'Verbatim', 'Raw unedited spoken transcript'),
   translit('translit', 'Translit', 'Latin/Romanized Indic script'),
   codemix('codemix', 'CodeMix', 'Hinglish / Tanglish technical terms');

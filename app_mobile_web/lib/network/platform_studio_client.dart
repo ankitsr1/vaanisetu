@@ -3,11 +3,39 @@ import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 
+import '../storage/app_settings.dart';
 import 's2s_ws_client.dart';
 
 /// Unified client for VaaniSetu's 100% Own-Model Registry, Content Studio & Voice Agents APIs.
 class PlatformStudioClient {
   const PlatformStudioClient();
+
+  static Future<http.Response> _withKvSelfHeal(
+    String backendUrl,
+    Future<http.Response> Function(String activeUrl) requestFn, {
+    http.Client? client,
+  }) async {
+    try {
+      final resp = await requestFn(backendUrl);
+      if (client == null &&
+          (resp.statusCode == 502 || resp.statusCode == 503 || resp.statusCode == 530) &&
+          AppSettingsStore.isEphemeralQuickTunnelUrl(backendUrl)) {
+        final refreshed = await AppSettingsStore.refreshActiveBackendFromKv();
+        if (refreshed != null && refreshed.isNotEmpty && refreshed != backendUrl) {
+          return await requestFn(refreshed);
+        }
+      }
+      return resp;
+    } catch (_) {
+      if (client == null && AppSettingsStore.isEphemeralQuickTunnelUrl(backendUrl)) {
+        final refreshed = await AppSettingsStore.refreshActiveBackendFromKv();
+        if (refreshed != null && refreshed.isNotEmpty && refreshed != backendUrl) {
+          return await requestFn(refreshed);
+        }
+      }
+      rethrow;
+    }
+  }
 
   static Uri buildEndpoint(String backendUrl, String path) {
     final normalized = S2SWebSocketClient.normalizeHttpBaseUri(backendUrl);
@@ -35,14 +63,15 @@ class PlatformStudioClient {
   }) async {
     final httpClient = client ?? http.Client();
     try {
-      final resp = await httpClient
-          .get(
-            buildEndpoint(backendUrl, '/api/v1/models/registry'),
-            headers: _headers(apiKey),
-          )
-          .timeout(const Duration(seconds: 6));
+      final resp = await _withKvSelfHeal(
+        backendUrl,
+        (url) => httpClient
+            .get(buildEndpoint(url, '/api/v1/models/registry'), headers: _headers(apiKey))
+            .timeout(const Duration(seconds: 6)),
+        client: client,
+      );
       if (resp.statusCode != 200) {
-        throw FormatException('HTTP ${resp.statusCode}: ${resp.body}');
+        throw FormatException('HTTP ${resp.statusCode}');
       }
       return jsonDecode(resp.body) as Map<String, dynamic>;
     } finally {
@@ -57,14 +86,15 @@ class PlatformStudioClient {
   }) async {
     final httpClient = client ?? http.Client();
     try {
-      final resp = await httpClient
-          .get(
-            buildEndpoint(backendUrl, '/api/v1/studio/voices'),
-            headers: _headers(apiKey),
-          )
-          .timeout(const Duration(seconds: 6));
+      final resp = await _withKvSelfHeal(
+        backendUrl,
+        (url) => httpClient
+            .get(buildEndpoint(url, '/api/v1/studio/voices'), headers: _headers(apiKey))
+            .timeout(const Duration(seconds: 6)),
+        client: client,
+      );
       if (resp.statusCode != 200) {
-        throw FormatException('HTTP ${resp.statusCode}: ${resp.body}');
+        throw FormatException('HTTP ${resp.statusCode}');
       }
       return jsonDecode(resp.body) as Map<String, dynamic>;
     } finally {
@@ -83,21 +113,25 @@ class PlatformStudioClient {
   }) async {
     final httpClient = client ?? http.Client();
     try {
-      final resp = await httpClient
-          .post(
-            buildEndpoint(backendUrl, '/api/v1/studio/tts-preview'),
-            headers: _headers(apiKey, jsonBody: true),
-            body: jsonEncode(<String, dynamic>{
-              'text': text,
-              'target_lang': targetLang,
-              'voice_persona': voicePersona,
-              'pace': pace,
-              'response_format': 'wav',
-            }),
-          )
-          .timeout(const Duration(seconds: 25));
+      final resp = await _withKvSelfHeal(
+        backendUrl,
+        (url) => httpClient
+            .post(
+              buildEndpoint(url, '/api/v1/studio/tts-preview'),
+              headers: _headers(apiKey, jsonBody: true),
+              body: jsonEncode(<String, dynamic>{
+                'text': text,
+                'target_lang': targetLang,
+                'voice_persona': voicePersona,
+                'pace': pace,
+                'response_format': 'wav',
+              }),
+            )
+            .timeout(const Duration(seconds: 25)),
+        client: client,
+      );
       if (resp.statusCode != 200) {
-        throw FormatException('HTTP ${resp.statusCode}: ${resp.body}');
+        throw FormatException('HTTP ${resp.statusCode}');
       }
       return resp.bodyBytes;
     } finally {
@@ -118,22 +152,26 @@ class PlatformStudioClient {
   }) async {
     final httpClient = client ?? http.Client();
     try {
-      final resp = await httpClient
-          .post(
-            buildEndpoint(backendUrl, '/api/v1/studio/translate-text'),
-            headers: _headers(apiKey, jsonBody: true),
-            body: jsonEncode(<String, dynamic>{
-              'text': text,
-              'src_lang': srcLang,
-              'target_lang': targetLang,
-              'mode': mode,
-              'domain': domain,
-              'tone': tone,
-            }),
-          )
-          .timeout(const Duration(seconds: 20));
+      final resp = await _withKvSelfHeal(
+        backendUrl,
+        (url) => httpClient
+            .post(
+              buildEndpoint(url, '/api/v1/studio/translate-text'),
+              headers: _headers(apiKey, jsonBody: true),
+              body: jsonEncode(<String, dynamic>{
+                'text': text,
+                'src_lang': srcLang,
+                'target_lang': targetLang,
+                'mode': mode,
+                'domain': domain,
+                'tone': tone,
+              }),
+            )
+            .timeout(const Duration(seconds: 20)),
+        client: client,
+      );
       if (resp.statusCode != 200) {
-        throw FormatException('HTTP ${resp.statusCode}: ${resp.body}');
+        throw FormatException('HTTP ${resp.statusCode}');
       }
       return jsonDecode(resp.body) as Map<String, dynamic>;
     } finally {
@@ -148,14 +186,15 @@ class PlatformStudioClient {
   }) async {
     final httpClient = client ?? http.Client();
     try {
-      final resp = await httpClient
-          .get(
-            buildEndpoint(backendUrl, '/api/v1/agents'),
-            headers: _headers(apiKey),
-          )
-          .timeout(const Duration(seconds: 6));
+      final resp = await _withKvSelfHeal(
+        backendUrl,
+        (url) => httpClient
+            .get(buildEndpoint(url, '/api/v1/agents'), headers: _headers(apiKey))
+            .timeout(const Duration(seconds: 6)),
+        client: client,
+      );
       if (resp.statusCode != 200) {
-        throw FormatException('HTTP ${resp.statusCode}: ${resp.body}');
+        throw FormatException('HTTP ${resp.statusCode}');
       }
       final body = jsonDecode(resp.body) as Map<String, dynamic>;
       return ((body['agents'] as List<dynamic>?) ?? const <dynamic>[])
@@ -173,14 +212,15 @@ class PlatformStudioClient {
   }) async {
     final httpClient = client ?? http.Client();
     try {
-      final resp = await httpClient
-          .get(
-            buildEndpoint(backendUrl, '/api/v1/agents/$agentId'),
-            headers: _headers(apiKey),
-          )
-          .timeout(const Duration(seconds: 6));
+      final resp = await _withKvSelfHeal(
+        backendUrl,
+        (url) => httpClient
+            .get(buildEndpoint(url, '/api/v1/agents/$agentId'), headers: _headers(apiKey))
+            .timeout(const Duration(seconds: 6)),
+        client: client,
+      );
       if (resp.statusCode != 200) {
-        throw FormatException('HTTP ${resp.statusCode}: ${resp.body}');
+        throw FormatException('HTTP ${resp.statusCode}');
       }
       final body = jsonDecode(resp.body) as Map<String, dynamic>;
       return (body['agent'] as Map<String, dynamic>?) ?? body;
@@ -200,20 +240,24 @@ class PlatformStudioClient {
   }) async {
     final httpClient = client ?? http.Client();
     try {
-      final resp = await httpClient
-          .post(
-            buildEndpoint(backendUrl, '/api/v1/agents/auto-build'),
-            headers: _headers(apiKey, jsonBody: true),
-            body: jsonEncode(<String, dynamic>{
-              'description': description,
-              'language': language,
-              'domain': domain,
-              'voice_persona': voicePersona,
-            }),
-          )
-          .timeout(const Duration(seconds: 10));
+      final resp = await _withKvSelfHeal(
+        backendUrl,
+        (url) => httpClient
+            .post(
+              buildEndpoint(url, '/api/v1/agents/auto-build'),
+              headers: _headers(apiKey, jsonBody: true),
+              body: jsonEncode(<String, dynamic>{
+                'description': description,
+                'language': language,
+                'domain': domain,
+                'voice_persona': voicePersona,
+              }),
+            )
+            .timeout(const Duration(seconds: 10)),
+        client: client,
+      );
       if (resp.statusCode != 200) {
-        throw FormatException('HTTP ${resp.statusCode}: ${resp.body}');
+        throw FormatException('HTTP ${resp.statusCode}');
       }
       final body = jsonDecode(resp.body) as Map<String, dynamic>;
       return (body['agent'] as Map<String, dynamic>?) ?? body;
@@ -231,18 +275,22 @@ class PlatformStudioClient {
   }) async {
     final httpClient = client ?? http.Client();
     try {
-      final resp = await httpClient
-          .post(
-            buildEndpoint(
-              backendUrl,
-              '/api/v1/agents/$agentId/versions/$version/publish',
-            ),
-            headers: _headers(apiKey, jsonBody: true),
-            body: '{}',
-          )
-          .timeout(const Duration(seconds: 8));
+      final resp = await _withKvSelfHeal(
+        backendUrl,
+        (url) => httpClient
+            .post(
+              buildEndpoint(
+                url,
+                '/api/v1/agents/$agentId/versions/$version/publish',
+              ),
+              headers: _headers(apiKey, jsonBody: true),
+              body: '{}',
+            )
+            .timeout(const Duration(seconds: 8)),
+        client: client,
+      );
       if (resp.statusCode != 200) {
-        throw FormatException('HTTP ${resp.statusCode}: ${resp.body}');
+        throw FormatException('HTTP ${resp.statusCode}');
       }
       return jsonDecode(resp.body) as Map<String, dynamic>;
     } finally {
@@ -258,14 +306,15 @@ class PlatformStudioClient {
   }) async {
     final httpClient = client ?? http.Client();
     try {
-      final resp = await httpClient
-          .get(
-            buildEndpoint(backendUrl, '/api/v1/agents/$agentId/insights'),
-            headers: _headers(apiKey),
-          )
-          .timeout(const Duration(seconds: 6));
+      final resp = await _withKvSelfHeal(
+        backendUrl,
+        (url) => httpClient
+            .get(buildEndpoint(url, '/api/v1/agents/$agentId/insights'), headers: _headers(apiKey))
+            .timeout(const Duration(seconds: 6)),
+        client: client,
+      );
       if (resp.statusCode != 200) {
-        throw FormatException('HTTP ${resp.statusCode}: ${resp.body}');
+        throw FormatException('HTTP ${resp.statusCode}');
       }
       return jsonDecode(resp.body) as Map<String, dynamic>;
     } finally {
@@ -282,17 +331,21 @@ class PlatformStudioClient {
   }) async {
     final httpClient = client ?? http.Client();
     try {
-      final resp = await httpClient
-          .post(
-            buildEndpoint(backendUrl, '/api/v1/agents/$agentId/ab-verify'),
-            headers: _headers(apiKey, jsonBody: true),
-            body: jsonEncode(<String, dynamic>{
-              if (variantBPrompt != null) 'variant_b_prompt': variantBPrompt,
-            }),
-          )
-          .timeout(const Duration(seconds: 10));
+      final resp = await _withKvSelfHeal(
+        backendUrl,
+        (url) => httpClient
+            .post(
+              buildEndpoint(url, '/api/v1/agents/$agentId/ab-verify'),
+              headers: _headers(apiKey, jsonBody: true),
+              body: jsonEncode(<String, dynamic>{
+                if (variantBPrompt != null) 'variant_b_prompt': variantBPrompt,
+              }),
+            )
+            .timeout(const Duration(seconds: 10)),
+        client: client,
+      );
       if (resp.statusCode != 200) {
-        throw FormatException('HTTP ${resp.statusCode}: ${resp.body}');
+        throw FormatException('HTTP ${resp.statusCode}');
       }
       return jsonDecode(resp.body) as Map<String, dynamic>;
     } finally {
@@ -307,14 +360,15 @@ class PlatformStudioClient {
   }) async {
     final httpClient = client ?? http.Client();
     try {
-      final resp = await httpClient
-          .get(
-            buildEndpoint(backendUrl, '/api/v1/telephony/providers'),
-            headers: _headers(apiKey),
-          )
-          .timeout(const Duration(seconds: 6));
+      final resp = await _withKvSelfHeal(
+        backendUrl,
+        (url) => httpClient
+            .get(buildEndpoint(url, '/api/v1/telephony/providers'), headers: _headers(apiKey))
+            .timeout(const Duration(seconds: 6)),
+        client: client,
+      );
       if (resp.statusCode != 200) {
-        throw FormatException('HTTP ${resp.statusCode}: ${resp.body}');
+        throw FormatException('HTTP ${resp.statusCode}');
       }
       final body = jsonDecode(resp.body) as Map<String, dynamic>;
       return ((body['providers'] as List<dynamic>?) ?? const <dynamic>[])
@@ -336,35 +390,43 @@ class PlatformStudioClient {
   }) async {
     final httpClient = client ?? http.Client();
     try {
-      final createResp = await httpClient
-          .post(
-            buildEndpoint(backendUrl, '/api/v1/campaigns'),
-            headers: _headers(apiKey, jsonBody: true),
-            body: jsonEncode(<String, dynamic>{
-              'name': name,
-              'agent_id': agentId,
-              'provider': provider,
-              'csv_content': csvContent,
-            }),
-          )
-          .timeout(const Duration(seconds: 8));
+      final createResp = await _withKvSelfHeal(
+        backendUrl,
+        (url) => httpClient
+            .post(
+              buildEndpoint(url, '/api/v1/campaigns'),
+              headers: _headers(apiKey, jsonBody: true),
+              body: jsonEncode(<String, dynamic>{
+                'name': name,
+                'agent_id': agentId,
+                'provider': provider,
+                'csv_content': csvContent,
+              }),
+            )
+            .timeout(const Duration(seconds: 8)),
+        client: client,
+      );
       if (createResp.statusCode != 200) {
-        throw FormatException('HTTP ${createResp.statusCode}: ${createResp.body}');
+        throw FormatException('HTTP ${createResp.statusCode}');
       }
       final created = (jsonDecode(createResp.body) as Map<String, dynamic>)['campaign']
           as Map<String, dynamic>;
       final cid = created['campaign_id'].toString();
-      final startResp = await httpClient
-          .post(
-            buildEndpoint(backendUrl, '/api/v1/campaigns/$cid/start'),
-            headers: _headers(apiKey, jsonBody: true),
-            body: jsonEncode(<String, dynamic>{
-              if (nowIstIso != null) 'now_ist_iso': nowIstIso,
-            }),
-          )
-          .timeout(const Duration(seconds: 10));
+      final startResp = await _withKvSelfHeal(
+        backendUrl,
+        (url) => httpClient
+            .post(
+              buildEndpoint(url, '/api/v1/campaigns/$cid/start'),
+              headers: _headers(apiKey, jsonBody: true),
+              body: jsonEncode(<String, dynamic>{
+                if (nowIstIso != null) 'now_ist_iso': nowIstIso,
+              }),
+            )
+            .timeout(const Duration(seconds: 10)),
+        client: client,
+      );
       if (startResp.statusCode != 200) {
-        throw FormatException('HTTP ${startResp.statusCode}: ${startResp.body}');
+        throw FormatException('HTTP ${startResp.statusCode}');
       }
       final started = (jsonDecode(startResp.body) as Map<String, dynamic>)['campaign']
           as Map<String, dynamic>;
@@ -397,23 +459,27 @@ class PlatformStudioClient {
   }) async {
     final httpClient = client ?? http.Client();
     try {
-      final resp = await httpClient
-          .post(
-            buildEndpoint(backendUrl, '/api/v1/studio/dub-line'),
-            headers: _headers(apiKey, jsonBody: true),
-            body: jsonEncode(<String, dynamic>{
-              'block_id': blockId,
-              'text': text,
-              'src_lang': srcLang,
-              'target_lang': targetLang,
-              'voice_persona': voicePersona,
-              'pace': pace,
-              'pitch': pitch,
-            }),
-          )
-          .timeout(const Duration(seconds: 25));
+      final resp = await _withKvSelfHeal(
+        backendUrl,
+        (url) => httpClient
+            .post(
+              buildEndpoint(url, '/api/v1/studio/dub-line'),
+              headers: _headers(apiKey, jsonBody: true),
+              body: jsonEncode(<String, dynamic>{
+                'block_id': blockId,
+                'text': text,
+                'src_lang': srcLang,
+                'target_lang': targetLang,
+                'voice_persona': voicePersona,
+                'pace': pace,
+                'pitch': pitch,
+              }),
+            )
+            .timeout(const Duration(seconds: 25)),
+        client: client,
+      );
       if (resp.statusCode != 200) {
-        throw FormatException('HTTP ${resp.statusCode}: ${resp.body}');
+        throw FormatException('HTTP ${resp.statusCode}');
       }
       return jsonDecode(resp.body) as Map<String, dynamic>;
     } finally {

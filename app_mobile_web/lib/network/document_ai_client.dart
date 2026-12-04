@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:http/http.dart' as http;
 
 import '../models/s2s_models.dart';
+import '../storage/app_settings.dart';
 import 's2s_ws_client.dart';
 
 enum DocSchemaMode {
@@ -1359,6 +1360,110 @@ class DocumentAiClient {
     }
   }
 
+  static bool _isTunnelTransientStatus(int code) =>
+      code == 502 || code == 503 || code == 530;
+
+  Future<Uri?> _tryRefreshBase(Uri failedBase) async {
+    if (!_ownsClient || !failedBase.host.contains('trycloudflare.com')) {
+      return null;
+    }
+    final refreshed = await AppSettingsStore.refreshActiveBackendFromKv();
+    final retryBase = refreshed == null
+        ? null
+        : S2SWebSocketClient.normalizeHttpBaseUri(refreshed);
+    if (retryBase != null && retryBase.host != failedBase.host) {
+      return retryBase;
+    }
+    return null;
+  }
+
+  Future<http.Response> _sendMultipartWithKvSelfHeal({
+    required Uri initialBase,
+    required http.MultipartRequest Function(Uri base) buildRequest,
+    required Duration timeout,
+  }) async {
+    try {
+      final streamed = await _httpClient.send(buildRequest(initialBase)).timeout(timeout);
+      final resp = await http.Response.fromStream(streamed).timeout(timeout);
+      if (_isTunnelTransientStatus(resp.statusCode)) {
+        final retryBase = await _tryRefreshBase(initialBase);
+        if (retryBase != null) {
+          final streamedRetry = await _httpClient.send(buildRequest(retryBase)).timeout(timeout);
+          return await http.Response.fromStream(streamedRetry).timeout(timeout);
+        }
+      }
+      return resp;
+    } catch (err) {
+      final retryBase = await _tryRefreshBase(initialBase);
+      if (retryBase != null) {
+        final streamedRetry = await _httpClient.send(buildRequest(retryBase)).timeout(timeout);
+        return http.Response.fromStream(streamedRetry).timeout(timeout);
+      }
+      throw StateError(AppSettingsStore.friendlyNetworkMessage(err));
+    }
+  }
+
+  Future<http.Response> _postWithKvSelfHeal({
+    required Uri initialBase,
+    required String path,
+    required Map<String, String> headers,
+    required Object body,
+    required Duration timeout,
+  }) async {
+    try {
+      final resp = await _httpClient
+          .post(initialBase.replace(path: path), headers: headers, body: body)
+          .timeout(timeout);
+      if (_isTunnelTransientStatus(resp.statusCode)) {
+        final retryBase = await _tryRefreshBase(initialBase);
+        if (retryBase != null) {
+          return await _httpClient
+              .post(retryBase.replace(path: path), headers: headers, body: body)
+              .timeout(timeout);
+        }
+      }
+      return resp;
+    } catch (err) {
+      final retryBase = await _tryRefreshBase(initialBase);
+      if (retryBase != null) {
+        return _httpClient
+            .post(retryBase.replace(path: path), headers: headers, body: body)
+            .timeout(timeout);
+      }
+      throw StateError(AppSettingsStore.friendlyNetworkMessage(err));
+    }
+  }
+
+  Future<http.Response> _getWithKvSelfHeal({
+    required Uri initialBase,
+    required String path,
+    required Map<String, String> headers,
+    required Duration timeout,
+  }) async {
+    try {
+      final resp = await _httpClient
+          .get(initialBase.replace(path: path), headers: headers)
+          .timeout(timeout);
+      if (_isTunnelTransientStatus(resp.statusCode)) {
+        final retryBase = await _tryRefreshBase(initialBase);
+        if (retryBase != null) {
+          return await _httpClient
+              .get(retryBase.replace(path: path), headers: headers)
+              .timeout(timeout);
+        }
+      }
+      return resp;
+    } catch (err) {
+      final retryBase = await _tryRefreshBase(initialBase);
+      if (retryBase != null) {
+        return _httpClient
+            .get(retryBase.replace(path: path), headers: headers)
+            .timeout(timeout);
+      }
+      throw StateError(AppSettingsStore.friendlyNetworkMessage(err));
+    }
+  }
+
   Future<DocumentAiResult> processDocument({
     required String backendUrl,
     required Uint8List bytes,
@@ -1411,31 +1516,37 @@ class DocumentAiClient {
       );
     }
 
-    final processUri = baseUri.replace(path: '/v1/documents/process');
-    final request = http.MultipartRequest('POST', processUri);
-    if (apiKey != null && apiKey.trim().isNotEmpty) {
-      request.headers['X-API-Key'] = apiKey.trim();
-    }
-    request.fields['target_lang'] = targetLanguage.code;
-    request.fields['domain'] = domain.apiValue;
-    request.fields['schema_mode'] = schemaMode.apiValue;
-    request.fields['output_format'] = 'all';
-    if (pageRange.trim().isNotEmpty) {
-      request.fields['page_range'] = pageRange.trim();
-    }
-    request.fields['redact_pii'] = redactPii ? 'true' : 'false';
-    request.fields['translate'] = translate ? 'true' : 'false';
-    request.fields['generate_audio'] = generateAudio ? 'true' : 'false';
-    request.files.add(
-      http.MultipartFile.fromBytes(
-        'file',
-        bytes,
-        filename: filename.trim().isEmpty ? 'document.txt' : filename.trim(),
-      ),
+    final resp = await _sendMultipartWithKvSelfHeal(
+      initialBase: baseUri,
+      timeout: const Duration(seconds: 90),
+      buildRequest: (base) {
+        final request = http.MultipartRequest(
+          'POST',
+          base.replace(path: '/v1/documents/process'),
+        );
+        if (apiKey != null && apiKey.trim().isNotEmpty) {
+          request.headers['X-API-Key'] = apiKey.trim();
+        }
+        request.fields['target_lang'] = targetLanguage.code;
+        request.fields['domain'] = domain.apiValue;
+        request.fields['schema_mode'] = schemaMode.apiValue;
+        request.fields['output_format'] = 'all';
+        if (pageRange.trim().isNotEmpty) {
+          request.fields['page_range'] = pageRange.trim();
+        }
+        request.fields['redact_pii'] = redactPii ? 'true' : 'false';
+        request.fields['translate'] = translate ? 'true' : 'false';
+        request.fields['generate_audio'] = generateAudio ? 'true' : 'false';
+        request.files.add(
+          http.MultipartFile.fromBytes(
+            'file',
+            bytes,
+            filename: filename.trim().isEmpty ? 'document.txt' : filename.trim(),
+          ),
+        );
+        return request;
+      },
     );
-
-    final streamed = await _httpClient.send(request).timeout(const Duration(seconds: 90));
-    final resp = await http.Response.fromStream(streamed);
     if (resp.statusCode != 200) {
       var detail = 'Document AI server returned HTTP ${resp.statusCode}';
       try {
@@ -1469,7 +1580,6 @@ class DocumentAiClient {
     if (baseUri == null) {
       throw StateError('No live Document AI server URL configured.');
     }
-    final speakUri = baseUri.replace(path: '/v1/documents/speak');
     final headers = <String, String>{
       'Content-Type': 'application/json',
     };
@@ -1477,17 +1587,17 @@ class DocumentAiClient {
       headers['X-API-Key'] = apiKey.trim();
     }
     final cappedText = trimmed.length > 1400 ? trimmed.substring(0, 1400) : trimmed;
-    final resp = await _httpClient
-        .post(
-          speakUri,
-          headers: headers,
-          body: jsonEncode(<String, dynamic>{
-            'text': cappedText,
-            'target_lang': targetLangCode,
-            'speaker': speaker,
-          }),
-        )
-        .timeout(const Duration(seconds: 30));
+    final resp = await _postWithKvSelfHeal(
+      initialBase: baseUri,
+      path: '/v1/documents/speak',
+      headers: headers,
+      body: jsonEncode(<String, dynamic>{
+        'text': cappedText,
+        'target_lang': targetLangCode,
+        'speaker': speaker,
+      }),
+      timeout: const Duration(seconds: 30),
+    );
 
     if (resp.statusCode != 200) {
       throw StateError('Read Aloud failed (HTTP ${resp.statusCode})');
@@ -1519,30 +1629,29 @@ class DocumentAiClient {
     final baseUri =
         forceOfflineLocal ? null : S2SWebSocketClient.normalizeHttpBaseUri(backendUrl);
     if (baseUri != null) {
-      final exportUri = baseUri.replace(path: '/v1/documents/export');
       final headers = <String, String>{'Content-Type': 'application/json'};
       if (apiKey != null && apiKey.trim().isNotEmpty) {
         headers['X-API-Key'] = apiKey.trim();
       }
-      final resp = await _httpClient
-          .post(
-            exportUri,
-            headers: headers,
-            body: jsonEncode(<String, dynamic>{
-              'export_format': fmt,
-              'filename': result.filename,
-              'target_lang': result.targetLang,
-              'target_language_name': result.targetLanguageName,
-              'doc_category': result.docCategory,
-              'markdown': activeMd,
-              'html': activeHtml,
-              'csv': activeCsv,
-              'fields': activeFields,
-              if (result.validationReport != null)
-                'validation_report': result.validationReport!.toJson(),
-            }),
-          )
-          .timeout(const Duration(seconds: 30));
+      final resp = await _postWithKvSelfHeal(
+        initialBase: baseUri,
+        path: '/v1/documents/export',
+        headers: headers,
+        body: jsonEncode(<String, dynamic>{
+          'export_format': fmt,
+          'filename': result.filename,
+          'target_lang': result.targetLang,
+          'target_language_name': result.targetLanguageName,
+          'doc_category': result.docCategory,
+          'markdown': activeMd,
+          'html': activeHtml,
+          'csv': activeCsv,
+          'fields': activeFields,
+          if (result.validationReport != null)
+            'validation_report': result.validationReport!.toJson(),
+        }),
+        timeout: const Duration(seconds: 30),
+      );
       if (resp.statusCode == 200) {
         return resp.bodyBytes;
       }
@@ -1585,9 +1694,12 @@ class DocumentAiClient {
       if (apiKey != null && apiKey.trim().isNotEmpty) {
         headers['X-API-Key'] = apiKey.trim();
       }
-      final resp = await _httpClient
-          .get(baseUri.replace(path: '/v1/documents/templates'), headers: headers)
-          .timeout(const Duration(seconds: 10));
+      final resp = await _getWithKvSelfHeal(
+        initialBase: baseUri,
+        path: '/v1/documents/templates',
+        headers: headers,
+        timeout: const Duration(seconds: 10),
+      );
       if (resp.statusCode != 200) {
         return kBuiltInWorkflowTemplates;
       }
@@ -1618,34 +1730,39 @@ class DocumentAiClient {
     final baseUri =
         forceOfflineLocal ? null : S2SWebSocketClient.normalizeHttpBaseUri(backendUrl);
     if (baseUri != null) {
-      final request = http.MultipartRequest(
-        'POST',
-        baseUri.replace(path: '/v1/documents/extract'),
+      final resp = await _sendMultipartWithKvSelfHeal(
+        initialBase: baseUri,
+        timeout: const Duration(seconds: 90),
+        buildRequest: (base) {
+          final request = http.MultipartRequest(
+            'POST',
+            base.replace(path: '/v1/documents/extract'),
+          );
+          if (apiKey != null && apiKey.trim().isNotEmpty) {
+            request.headers['X-API-Key'] = apiKey.trim();
+          }
+          request.fields['fields_schema'] = jsonEncode(
+            fieldsSchema.map((f) => f.toJson()).toList(growable: false),
+          );
+          if (templateId.trim().isNotEmpty) {
+            request.fields['template_id'] = templateId.trim();
+          }
+          request.fields['target_lang'] = targetLanguage.code;
+          request.fields['domain'] = domain.apiValue;
+          if (pageRange.trim().isNotEmpty) {
+            request.fields['page_range'] = pageRange.trim();
+          }
+          request.fields['redact_pii'] = redactPii ? 'true' : 'false';
+          request.files.add(
+            http.MultipartFile.fromBytes(
+              'file',
+              bytes,
+              filename: filename.trim().isEmpty ? 'document.txt' : filename.trim(),
+            ),
+          );
+          return request;
+        },
       );
-      if (apiKey != null && apiKey.trim().isNotEmpty) {
-        request.headers['X-API-Key'] = apiKey.trim();
-      }
-      request.fields['fields_schema'] = jsonEncode(
-        fieldsSchema.map((f) => f.toJson()).toList(growable: false),
-      );
-      if (templateId.trim().isNotEmpty) {
-        request.fields['template_id'] = templateId.trim();
-      }
-      request.fields['target_lang'] = targetLanguage.code;
-      request.fields['domain'] = domain.apiValue;
-      if (pageRange.trim().isNotEmpty) {
-        request.fields['page_range'] = pageRange.trim();
-      }
-      request.fields['redact_pii'] = redactPii ? 'true' : 'false';
-      request.files.add(
-        http.MultipartFile.fromBytes(
-          'file',
-          bytes,
-          filename: filename.trim().isEmpty ? 'document.txt' : filename.trim(),
-        ),
-      );
-      final streamed = await _httpClient.send(request).timeout(const Duration(seconds: 90));
-      final resp = await http.Response.fromStream(streamed);
       if (resp.statusCode != 200) {
         throw StateError('Schema Extract failed (HTTP ${resp.statusCode})');
       }
@@ -1724,29 +1841,34 @@ class DocumentAiClient {
     final baseUri =
         forceOfflineLocal ? null : S2SWebSocketClient.normalizeHttpBaseUri(backendUrl);
     if (baseUri != null) {
-      final request = http.MultipartRequest(
-        'POST',
-        baseUri.replace(path: '/v1/documents/classify'),
+      final resp = await _sendMultipartWithKvSelfHeal(
+        initialBase: baseUri,
+        timeout: const Duration(seconds: 60),
+        buildRequest: (base) {
+          final request = http.MultipartRequest(
+            'POST',
+            base.replace(path: '/v1/documents/classify'),
+          );
+          if (apiKey != null && apiKey.trim().isNotEmpty) {
+            request.headers['X-API-Key'] = apiKey.trim();
+          }
+          request.fields['categories'] = jsonEncode(
+            activeCats.map((c) => c.toJson()).toList(growable: false),
+          );
+          if (pageRange.trim().isNotEmpty) {
+            request.fields['page_range'] = pageRange.trim();
+          }
+          request.fields['redact_pii'] = redactPii ? 'true' : 'false';
+          request.files.add(
+            http.MultipartFile.fromBytes(
+              'file',
+              bytes,
+              filename: filename.trim().isEmpty ? 'document.txt' : filename.trim(),
+            ),
+          );
+          return request;
+        },
       );
-      if (apiKey != null && apiKey.trim().isNotEmpty) {
-        request.headers['X-API-Key'] = apiKey.trim();
-      }
-      request.fields['categories'] = jsonEncode(
-        activeCats.map((c) => c.toJson()).toList(growable: false),
-      );
-      if (pageRange.trim().isNotEmpty) {
-        request.fields['page_range'] = pageRange.trim();
-      }
-      request.fields['redact_pii'] = redactPii ? 'true' : 'false';
-      request.files.add(
-        http.MultipartFile.fromBytes(
-          'file',
-          bytes,
-          filename: filename.trim().isEmpty ? 'document.txt' : filename.trim(),
-        ),
-      );
-      final streamed = await _httpClient.send(request).timeout(const Duration(seconds: 60));
-      final resp = await http.Response.fromStream(streamed);
       if (resp.statusCode != 200) {
         throw StateError('Classify failed (HTTP ${resp.statusCode})');
       }
@@ -1777,26 +1899,31 @@ class DocumentAiClient {
     final baseUri =
         forceOfflineLocal ? null : S2SWebSocketClient.normalizeHttpBaseUri(backendUrl);
     if (baseUri != null) {
-      final request = http.MultipartRequest(
-        'POST',
-        baseUri.replace(path: '/v1/documents/split'),
+      final resp = await _sendMultipartWithKvSelfHeal(
+        initialBase: baseUri,
+        timeout: const Duration(seconds: 90),
+        buildRequest: (base) {
+          final request = http.MultipartRequest(
+            'POST',
+            base.replace(path: '/v1/documents/split'),
+          );
+          if (apiKey != null && apiKey.trim().isNotEmpty) {
+            request.headers['X-API-Key'] = apiKey.trim();
+          }
+          request.fields['categories'] = jsonEncode(
+            activeCats.map((c) => c.toJson()).toList(growable: false),
+          );
+          request.fields['redact_pii'] = redactPii ? 'true' : 'false';
+          request.files.add(
+            http.MultipartFile.fromBytes(
+              'file',
+              bytes,
+              filename: filename.trim().isEmpty ? 'bundle.pdf' : filename.trim(),
+            ),
+          );
+          return request;
+        },
       );
-      if (apiKey != null && apiKey.trim().isNotEmpty) {
-        request.headers['X-API-Key'] = apiKey.trim();
-      }
-      request.fields['categories'] = jsonEncode(
-        activeCats.map((c) => c.toJson()).toList(growable: false),
-      );
-      request.fields['redact_pii'] = redactPii ? 'true' : 'false';
-      request.files.add(
-        http.MultipartFile.fromBytes(
-          'file',
-          bytes,
-          filename: filename.trim().isEmpty ? 'bundle.pdf' : filename.trim(),
-        ),
-      );
-      final streamed = await _httpClient.send(request).timeout(const Duration(seconds: 90));
-      final resp = await http.Response.fromStream(streamed);
       if (resp.statusCode != 200) {
         throw StateError('Split failed (HTTP ${resp.statusCode})');
       }
@@ -1863,35 +1990,40 @@ class DocumentAiClient {
     final baseUri =
         forceOfflineLocal ? null : S2SWebSocketClient.normalizeHttpBaseUri(backendUrl);
     if (baseUri != null) {
-      final request = http.MultipartRequest(
-        'POST',
-        baseUri.replace(path: '/v1/documents/translate-batch'),
+      final resp = await _sendMultipartWithKvSelfHeal(
+        initialBase: baseUri,
+        timeout: const Duration(seconds: 90),
+        buildRequest: (base) {
+          final request = http.MultipartRequest(
+            'POST',
+            base.replace(path: '/v1/documents/translate-batch'),
+          );
+          if (apiKey != null && apiKey.trim().isNotEmpty) {
+            request.headers['X-API-Key'] = apiKey.trim();
+          }
+          request.fields['target_langs'] = jsonEncode(
+            limitedTargets.map((l) => l.code).toList(growable: false),
+          );
+          request.fields['domain'] = domain.apiValue;
+          if (pageRange.trim().isNotEmpty) {
+            request.fields['page_range'] = pageRange.trim();
+          }
+          if (extractedMarkdown.trim().isNotEmpty) {
+            request.fields['extracted_markdown'] = extractedMarkdown.trim();
+          }
+          request.fields['redact_pii'] = redactPii ? 'true' : 'false';
+          if (bytes != null && bytes.isNotEmpty) {
+            request.files.add(
+              http.MultipartFile.fromBytes(
+                'file',
+                bytes,
+                filename: filename.trim().isEmpty ? 'document.txt' : filename.trim(),
+              ),
+            );
+          }
+          return request;
+        },
       );
-      if (apiKey != null && apiKey.trim().isNotEmpty) {
-        request.headers['X-API-Key'] = apiKey.trim();
-      }
-      request.fields['target_langs'] = jsonEncode(
-        limitedTargets.map((l) => l.code).toList(growable: false),
-      );
-      request.fields['domain'] = domain.apiValue;
-      if (pageRange.trim().isNotEmpty) {
-        request.fields['page_range'] = pageRange.trim();
-      }
-      if (extractedMarkdown.trim().isNotEmpty) {
-        request.fields['extracted_markdown'] = extractedMarkdown.trim();
-      }
-      request.fields['redact_pii'] = redactPii ? 'true' : 'false';
-      if (bytes != null && bytes.isNotEmpty) {
-        request.files.add(
-          http.MultipartFile.fromBytes(
-            'file',
-            bytes,
-            filename: filename.trim().isEmpty ? 'document.txt' : filename.trim(),
-          ),
-        );
-      }
-      final streamed = await _httpClient.send(request).timeout(const Duration(seconds: 90));
-      final resp = await http.Response.fromStream(streamed);
       if (resp.statusCode != 200) {
         throw StateError('Batch Translate failed (HTTP ${resp.statusCode})');
       }
@@ -2010,25 +2142,24 @@ class DocumentAiClient {
     final baseUri =
         forceOfflineLocal ? null : S2SWebSocketClient.normalizeHttpBaseUri(backendUrl);
     if (baseUri != null) {
-      final qaUri = baseUri.replace(path: '/v1/documents/qa');
       final headers = <String, String>{'Content-Type': 'application/json'};
       if (apiKey != null && apiKey.trim().isNotEmpty) {
         headers['X-API-Key'] = apiKey.trim();
       }
-      final resp = await _httpClient
-          .post(
-            qaUri,
-            headers: headers,
-            body: jsonEncode(<String, dynamic>{
-              'extracted_markdown':
-                  result.markdown.isNotEmpty ? result.markdown : result.rawText,
-              'translated_markdown': result.translatedMarkdown,
-              'question': trimmedQ,
-              'target_lang': targetLanguage.code,
-              'speak_answer': speakAnswer,
-            }),
-          )
-          .timeout(const Duration(seconds: 45));
+      final resp = await _postWithKvSelfHeal(
+        initialBase: baseUri,
+        path: '/v1/documents/qa',
+        headers: headers,
+        body: jsonEncode(<String, dynamic>{
+          'extracted_markdown':
+              result.markdown.isNotEmpty ? result.markdown : result.rawText,
+          'translated_markdown': result.translatedMarkdown,
+          'question': trimmedQ,
+          'target_lang': targetLanguage.code,
+          'speak_answer': speakAnswer,
+        }),
+        timeout: const Duration(seconds: 45),
+      );
       if (resp.statusCode != 200) {
         throw StateError('Document Q&A failed (HTTP ${resp.statusCode})');
       }

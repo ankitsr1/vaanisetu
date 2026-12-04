@@ -30,6 +30,7 @@ from backend.api.voice_agents import create_voice_agents_router
 from backend.core.hometown_resolver import HometownMatch, HometownResolver
 from backend.core.model_gateway import InferenceGateway, ModelRegistry
 from backend.pipeline.asr_lid import IndicTranscribeASR
+from backend.pipeline.clause_chunker import split_clauses
 from backend.pipeline.interfaces import (
     BaseASR,
     BaseMT,
@@ -256,41 +257,7 @@ class S2SSessionHandler:
 
             mt_t0 = time.perf_counter()
             mt_sig = inspect.signature(self.runtime.mt.translate)
-            if "cache_bypass" in mt_sig.parameters:
-                raw_translated = await asyncio.to_thread(
-                    self.runtime.mt.translate,
-                    mt_input,
-                    src_info.flores_code,
-                    tgt_info.flores_code,
-                    cache_bypass=self.cache_bypass,
-                )
-            else:
-                raw_translated = await asyncio.to_thread(
-                    self.runtime.mt.translate,
-                    mt_input,
-                    src_info.flores_code,
-                    tgt_info.flores_code,
-                )
-            translated = self.tone_adapter.post_process_mt(
-                raw_translated, tgt_lang=tgt_info.code, tone=self.tone
-            )
-            mt_ms = round((time.perf_counter() - mt_t0) * 1000.0, 2)
-            if self.gateway is not None:
-                self.gateway.registry.record_call("mt_indictrans2_ct2", mt_ms)
-            await self._send_json(
-                {
-                    "type": "mt",
-                    "text": translated,
-                    "src_flores": src_info.flores_code,
-                    "tgt_flores": tgt_info.flores_code,
-                    "mt_ms": mt_ms,
-                }
-            )
-            if cancel_event.is_set() or not translated.strip():
-                return
-
-            loop = asyncio.get_running_loop()
-            chunk_queue: asyncio.Queue[TTSChunk | BaseException | None] = asyncio.Queue()
+            supports_bypass = "cache_bypass" in mt_sig.parameters
             tts_sig = inspect.signature(self.runtime.tts.synthesize_stream)
             tts_kwargs: dict[str, Any] = {
                 "tgt_lang": tgt_info.code,
@@ -300,25 +267,130 @@ class S2SSessionHandler:
             if "cache_bypass" in tts_sig.parameters:
                 tts_kwargs["cache_bypass"] = self.cache_bypass
 
-            def _tts_producer() -> None:
-                try:
-                    for chunk in self.runtime.tts.synthesize_stream(
-                        translated,
-                        **tts_kwargs,
-                    ):
-                        loop.call_soon_threadsafe(chunk_queue.put_nowait, chunk)
-                        if cancel_event.is_set():
-                            break
-                except BaseException as exc:
-                    loop.call_soon_threadsafe(chunk_queue.put_nowait, exc)
-                finally:
-                    loop.call_soon_threadsafe(chunk_queue.put_nowait, None)
+            def _run_mt(src_text: str) -> str:
+                if supports_bypass:
+                    return self.runtime.mt.translate(
+                        src_text,
+                        src_info.flores_code,
+                        tgt_info.flores_code,
+                        cache_bypass=self.cache_bypass,
+                    )
+                return self.runtime.mt.translate(
+                    src_text,
+                    src_info.flores_code,
+                    tgt_info.flores_code,
+                )
 
-            tts_t0 = time.perf_counter()
+            src_clauses = split_clauses(mt_input, min_clause_chars=10)
+            loop = asyncio.get_running_loop()
+            chunk_queue: asyncio.Queue[TTSChunk | BaseException | None] = asyncio.Queue()
+
+            if len(src_clauses) >= 2 and len(mt_input.strip()) > 28:
+                # Overlap Clause 0 MT -> immediate TTS while trailing clauses translate.
+                import queue as std_queue  # noqa: PLC0415
+
+                translated_clauses_q: std_queue.Queue[str | None] = std_queue.Queue()
+                raw_tr0 = await asyncio.to_thread(_run_mt, src_clauses[0])
+                tr0 = self.tone_adapter.post_process_mt(
+                    raw_tr0, tgt_lang=tgt_info.code, tone=self.tone
+                )
+                tts_t0 = time.perf_counter()
+                if tr0.strip():
+                    translated_clauses_q.put(tr0.strip())
+
+                def _tts_stream_clauses_producer() -> None:
+                    try:
+                        while True:
+                            clause_str = translated_clauses_q.get()
+                            if clause_str is None:
+                                break
+                            if cancel_event.is_set():
+                                break
+                            for chunk in self.runtime.tts.synthesize_stream(
+                                clause_str,
+                                **tts_kwargs,
+                            ):
+                                loop.call_soon_threadsafe(chunk_queue.put_nowait, chunk)
+                                if cancel_event.is_set():
+                                    break
+                    except BaseException as exc:
+                        loop.call_soon_threadsafe(chunk_queue.put_nowait, exc)
+                    finally:
+                        loop.call_soon_threadsafe(chunk_queue.put_nowait, None)
+
+                producer_task = asyncio.create_task(
+                    asyncio.to_thread(_tts_stream_clauses_producer)
+                )
+                rest_src = " ".join(src_clauses[1:]).strip()
+                raw_tr_rest = await asyncio.to_thread(_run_mt, rest_src) if rest_src else ""
+                tr_rest = (
+                    self.tone_adapter.post_process_mt(
+                        raw_tr_rest, tgt_lang=tgt_info.code, tone=self.tone
+                    )
+                    if raw_tr_rest.strip()
+                    else ""
+                )
+                if tr_rest.strip():
+                    translated_clauses_q.put(tr_rest.strip())
+                translated_clauses_q.put(None)
+
+                translated = f"{tr0.strip()} {tr_rest.strip()}".strip()
+                mt_ms = round((time.perf_counter() - mt_t0) * 1000.0, 2)
+                if self.gateway is not None:
+                    self.gateway.registry.record_call("mt_indictrans2_ct2", mt_ms)
+                await self._send_json(
+                    {
+                        "type": "mt",
+                        "text": translated,
+                        "src_flores": src_info.flores_code,
+                        "tgt_flores": tgt_info.flores_code,
+                        "mt_ms": mt_ms,
+                    }
+                )
+                if cancel_event.is_set() or not translated:
+                    cancel_event.set()
+                    await producer_task
+                    return
+            else:
+                raw_translated = await asyncio.to_thread(_run_mt, mt_input)
+                translated = self.tone_adapter.post_process_mt(
+                    raw_translated, tgt_lang=tgt_info.code, tone=self.tone
+                )
+                mt_ms = round((time.perf_counter() - mt_t0) * 1000.0, 2)
+                if self.gateway is not None:
+                    self.gateway.registry.record_call("mt_indictrans2_ct2", mt_ms)
+                await self._send_json(
+                    {
+                        "type": "mt",
+                        "text": translated,
+                        "src_flores": src_info.flores_code,
+                        "tgt_flores": tgt_info.flores_code,
+                        "mt_ms": mt_ms,
+                    }
+                )
+                if cancel_event.is_set() or not translated.strip():
+                    return
+                tts_t0 = time.perf_counter()
+
+                def _tts_producer() -> None:
+                    try:
+                        for chunk in self.runtime.tts.synthesize_stream(
+                            translated,
+                            **tts_kwargs,
+                        ):
+                            loop.call_soon_threadsafe(chunk_queue.put_nowait, chunk)
+                            if cancel_event.is_set():
+                                break
+                    except BaseException as exc:
+                        loop.call_soon_threadsafe(chunk_queue.put_nowait, exc)
+                    finally:
+                        loop.call_soon_threadsafe(chunk_queue.put_nowait, None)
+
+                producer_task = asyncio.create_task(asyncio.to_thread(_tts_producer))
+
             ttfa_ms: float | None = None
             tts_ttfa_ms: float | None = None
             total_audio_bytes = 0
-            producer_task = asyncio.create_task(asyncio.to_thread(_tts_producer))
 
             while True:
                 item = await chunk_queue.get()
@@ -623,7 +695,7 @@ def create_app(
         return {
             "status": "ok",
             "version": "1.0.0",
-            "platform_version": "1.7.0",
+            "platform_version": "1.8.0",
             "brand": "VaaniSetu (वाणीसेतु · वाणीसेतुः)",
             "canonical_url": "https://vaanisetu.pages.dev",
             "organization": "Quantum Mind Network",
@@ -696,7 +768,7 @@ def create_app(
             "models_loaded": True,
             "runtime_ready": rt is not None,
             "version": "1.0.0",
-            "platform_version": "1.7.0",
+            "platform_version": "1.8.0",
             "brand": "VaaniSetu (वाणीसेतु · वाणीसेतुः)",
             "warm_ms": warm_ms,
             "vram": model_registry.snapshot()["vram"],

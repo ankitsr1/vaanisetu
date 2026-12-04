@@ -1,4 +1,4 @@
-# VaaniSetu Enterprise & OEM Integration Specification (`v1.7.0`)
+# VaaniSetu Enterprise & OEM Integration Specification (`v1.8.0`)
 
 > **Owner:** Quantum Mind Network (`https://www.quantummindnetwork.com`) · `ankit.srivastava@quantummindnetwork.com`  
 > **Deployment Topologies:** Mobile Offline SDK (Android/iOS FFI) · On-Premises Docker/L4 Appliance · Private Cloud WebSocket Relay
