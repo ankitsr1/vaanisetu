@@ -51,7 +51,7 @@ const PRODUCT_MENU = [
   {
     to: '/developers',
     title: 'Own-Model Hub & MCP',
-    desc: 'Live Model Registry · 10-Tool npx vaanisetu-mcp · 18-Gate Harness',
+    desc: 'Live Model Registry · 10-Tool npx vaanisetu-mcp · 19-Gate Harness',
     Icon: Sparkles,
   },
 ];
@@ -84,7 +84,7 @@ export const Navbar: React.FC = () => {
         }}
       >
         <span>
-          ✦ VaaniSetu Sovereign Stack v2.1 · Built by{' '}
+          ✦ VaaniSetu Sovereign Stack v2.2 · Built by{' '}
           <a
             href="https://www.quantummindnetwork.com"
             target="_blank"

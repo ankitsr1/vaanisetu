@@ -255,7 +255,7 @@ def test_canonical_legal_ownership_and_zero_stale_branding() -> None:
 def test_v1_release_versions_mobile_store_ids_and_gpu_dockerfile() -> None:
     pyproject = (ROOT_DIR / "pyproject.toml").read_text(encoding="utf-8")
     pubspec = (APP_DIR / "pubspec.yaml").read_text(encoding="utf-8")
-    assert 'version = "2.1.0"' in pyproject
+    assert 'version = "2.2.0"' in pyproject
     assert "version: 1.9.0+1" in pubspec
 
     gradle = (APP_DIR / "android" / "app" / "build.gradle.kts").read_text(encoding="utf-8")

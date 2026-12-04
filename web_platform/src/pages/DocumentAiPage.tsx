@@ -1,18 +1,11 @@
 import React, { useEffect, useState } from 'react';
-import { Check, Code2, Download, FileUp, MessageSquare, Sparkles, UploadCloud, Volume2, X } from 'lucide-react';
+import { Check, Code2, UploadCloud } from 'lucide-react';
 import { LANGUAGES_23, getLanguageMeta } from '../data/languages';
 import { usePlatform } from '../context/PlatformContext';
+import { DocBBoxField, DocResultAndExportPanel } from '../components/doc/DocResultAndExportPanel';
 
 type DocPillar = 'parse' | 'extract' | 'classify' | 'split' | 'translate';
-
-interface BBoxField {
-  id: string;
-  label: string;
-  value: string;
-  confidence: number;
-  checksumBadge?: string;
-  box: { top: string; left: string; width: string; height: string };
-}
+type BBoxField = DocBBoxField;
 
 const TEMPLATES_12 = [
   'OPD Prescription',
@@ -415,172 +408,30 @@ export const DocumentAiPage: React.FC = () => {
         </div>
 
         {/* Right: Structured Fields (Editable) + Side-by-Side Translation + Q&A + Exports */}
-        <div className="vs-card flex flex-col justify-between p-6">
-          <div>
-            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-              <h2 className="text-lg font-extrabold" style={{ color: 'var(--ink-primary)' }}>
-                Structured Result ({pillar.toUpperCase()})
-              </h2>
-              <button
-                type="button"
-                onClick={() => void handleReadAloud()}
-                className="inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-bold text-white"
-                style={{ background: 'var(--brand-saffron)' }}
-              >
-                <Volume2 className="h-3.5 w-3.5" /> Read Aloud (24 kHz)
-              </button>
-            </div>
-
-            {/* Interactive Synchronized Field Chips */}
-            <div className="mb-4 grid gap-2 sm:grid-cols-2">
-              {fields.map((f) => {
-                const isAct = f.id === activeFieldId;
-                return (
-                  <div
-                    key={f.id}
-                    onClick={() => setActiveFieldId(f.id)}
-                    className="cursor-pointer rounded-xl border p-2.5 transition"
-                    style={{
-                      background: isAct ? 'var(--brand-saffron-soft)' : 'var(--bg-subtle)',
-                      borderColor: isAct ? 'var(--brand-saffron)' : 'var(--border-hairline)',
-                    }}
-                  >
-                    <div className="flex items-center justify-between text-[11px] font-bold" style={{ color: 'var(--ink-muted)' }}>
-                      <span>{f.label}</span>
-                      <span className="font-mono-tabular" style={{ color: 'var(--brand-emerald)' }}>
-                        {Math.round(f.confidence * 100)}%
-                      </span>
-                    </div>
-                    <textarea
-                      aria-label={`Edit ${f.label}`}
-                      value={f.value}
-                      rows={2}
-                      onChange={(e) =>
-                        setFields((prev) => prev.map((x) => (x.id === f.id ? { ...x, value: e.target.value } : x)))
-                      }
-                      className="mt-1 w-full resize-none whitespace-normal break-words bg-transparent text-xs font-bold leading-snug focus:outline-none"
-                      style={{ color: 'var(--ink-primary)' }}
-                    />
-                    {f.checksumBadge && (
-                      <div className="mt-1 text-[10px] font-bold" style={{ color: 'var(--brand-emerald)' }}>
-                        {f.checksumBadge}
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-
-            {/* Translated Output Card */}
-            <div className="mb-4 rounded-2xl border p-4" style={{ background: 'var(--bg-subtle)', borderColor: 'var(--border-hairline)' }}>
-              <div className="mb-1.5 flex items-center justify-between">
-                <span className="text-[11px] font-extrabold uppercase tracking-wider" style={{ color: 'var(--brand-emerald)' }}>
-                  {translateDoc ? `Translated Output (${tgtMeta.nativeName})` : 'Parsed Original Text'}
-                </span>
-                <span className="font-mono-tabular text-[11px]" style={{ color: 'var(--ink-muted)' }}>
-                  Null on absent fields ✓
-                </span>
-              </div>
-              <textarea
-                aria-label="Editable document output"
-                value={translateDoc ? translatedMd : extractedMd}
-                onChange={(e) => (translateDoc ? setTranslatedMd(e.target.value) : setExtractedMd(e.target.value))}
-                rows={5}
-                className="indic-safe scrollbar-sleek min-h-[160px] max-h-[340px] w-full resize-y bg-transparent text-sm focus:outline-none"
-                style={{ color: 'var(--ink-primary)', direction: tgtMeta.rtl ? 'rtl' : 'ltr' }}
-              />
-            </div>
-
-            {/* Ask This Document (Grounded Q&A) */}
-            <div className="mb-4 flex gap-2">
-              <input
-                aria-label="Ask this document a question"
-                value={qaQuestion}
-                onChange={(e) => setQaQuestion(e.target.value)}
-                placeholder="Ask this document (e.g. What is the medicine dosage?)"
-                className="vs-input text-xs"
-              />
-              <button
-                type="button"
-                onClick={() => void handleAskDoc()}
-                className="inline-flex shrink-0 items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold text-white"
-                style={{ background: 'var(--ink-primary)', color: 'var(--bg-canvas)' }}
-              >
-                <MessageSquare className="h-3.5 w-3.5" /> Ask Doc
-              </button>
-            </div>
-            {qaAnswer && (
-              <div
-                className="mb-4 rounded-xl border p-3 text-xs font-semibold"
-                style={{
-                  background: 'var(--brand-emerald-soft)',
-                  borderColor: 'rgba(16,185,129,0.28)',
-                  color: 'var(--ink-primary)',
-                }}
-              >
-                <Sparkles className="mr-1 inline h-3.5 w-3.5" style={{ color: 'var(--brand-emerald)' }} />
-                {qaAnswer}
-              </div>
-            )}
-          </div>
-
-          {/* Stateles RAM Export Buttons */}
-          <div className="flex flex-wrap gap-2">
-            <button
-              type="button"
-              onClick={() =>
-                downloadBlob(
-                  fields.map((f) => `${f.label},${JSON.stringify(f.value)},${f.confidence}`).join('\n'),
-                  'vaanisetu_extracted.csv',
-                  'text/csv',
-                )
-              }
-              className="inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold"
-              style={{ borderColor: 'var(--border-strong)', color: 'var(--ink-primary)' }}
-            >
-              <Download className="h-3.5 w-3.5" /> Export .csv / Excel
-            </button>
-            <button
-              type="button"
-              onClick={() => downloadBlob(translatedMd, 'vaanisetu_document.md', 'text/markdown')}
-              className="inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold"
-              style={{ borderColor: 'var(--border-strong)', color: 'var(--ink-primary)' }}
-            >
-              <FileUp className="h-3.5 w-3.5" /> Export .md
-            </button>
-            <button
-              type="button"
-              onClick={() =>
-                downloadBlob(JSON.stringify({ fields, extractedMd, translatedMd }, null, 2), 'vaanisetu_bbox.json', 'application/json')
-              }
-              className="inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold"
-              style={{ borderColor: 'var(--border-strong)', color: 'var(--ink-primary)' }}
-            >
-              {'{}'} Export JSON + BBox
-            </button>
-          </div>
-        </div>
+        <DocResultAndExportPanel
+          pillar={pillar}
+          targetLang={targetLang}
+          tgtMeta={tgtMeta}
+          redactPii={redactPii}
+          translateDoc={translateDoc}
+          fields={fields}
+          setFields={setFields}
+          activeFieldId={activeFieldId}
+          setActiveFieldId={setActiveFieldId}
+          extractedMd={extractedMd}
+          setExtractedMd={setExtractedMd}
+          translatedMd={translatedMd}
+          setTranslatedMd={setTranslatedMd}
+          qaQuestion={qaQuestion}
+          setQaQuestion={setQaQuestion}
+          qaAnswer={qaAnswer}
+          showApiModal={showApiModal}
+          setShowApiModal={setShowApiModal}
+          handleReadAloud={handleReadAloud}
+          handleAskDoc={handleAskDoc}
+          downloadBlob={downloadBlob}
+        />
       </div>
-
-      {/* View API Code Modal */}
-      {showApiModal && (
-        <div className="fixed inset-0 z-50 grid place-items-center bg-black/60 p-4">
-          <div className="vs-card w-full max-w-2xl p-6" style={{ background: 'var(--bg-surface-solid)' }}>
-            <div className="mb-3 flex items-center justify-between">
-              <h3 className="text-base font-extrabold" style={{ color: 'var(--ink-primary)' }}>
-                Document AI REST &amp; MCP API (`/v1/documents/{pillar}`)
-              </h3>
-              <button type="button" onClick={() => setShowApiModal(false)} aria-label="Close modal">
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-            <pre className="font-mono-tabular overflow-x-auto rounded-xl bg-[#0B1120] p-4 text-xs text-slate-200">{`curl -X POST http://127.0.0.1:8000/v1/documents/${pillar === 'parse' ? 'process' : pillar} \\
-  -F "file=@hospital_opd.pdf" \\
-  -F "target_lang=${targetLang}" \\
-  -F "redact_pii=${redactPii}"`}</pre>
-          </div>
-        </div>
-      )}
     </div>
   );
 };

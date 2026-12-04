@@ -636,6 +636,7 @@ class VaaniSetuEvalHarness:
             self.gate_16_final_web_rc_hygiene(),
             self.gate_17_flagship_multipage_web_platform(),
             self.gate_18_perf_o1_and_deep_security(),
+            self.gate_19_flagship_luxury_edge_security_and_geo(),
         ]
         final_report = HarnessReport(
             mode=self.mode,
@@ -1768,10 +1769,10 @@ class VaaniSetuEvalHarness:
             self.repo_root / "web_platform" / "package.json"
         ).read_text(encoding="utf-8")
         version_parity_ok = (
-            'version = "2.1.0"' in pyproject_txt
+            'version = "2.2.0"' in pyproject_txt
             and "version: 1.9.0+1" in pubspec_txt
-            and '"2.1.0"' in mcp_pkg_txt
-            and '"2.1.0"' in web_pkg_txt
+            and '"2.2.0"' in mcp_pkg_txt
+            and '"2.2.0"' in web_pkg_txt
         )
 
         passed = all(
@@ -2049,7 +2050,7 @@ class VaaniSetuEvalHarness:
         pkg_txt = pkg_path.read_text(encoding="utf-8") if pkg_path.is_file() else ""
         wrangler_txt = wrangler_path.read_text(encoding="utf-8") if wrangler_path.is_file() else ""
         config_ok = (
-            '"2.1.0"' in pkg_txt
+            '"2.2.0"' in pkg_txt
             and '"three"' in pkg_txt
             and '"@fontsource/instrument-serif"' in pkg_txt
             and '"dist"' in wrangler_txt
@@ -2274,10 +2275,128 @@ class VaaniSetuEvalHarness:
             },
         )
 
+    def gate_19_flagship_luxury_edge_security_and_geo(self) -> GateResult:
+        """Gate 19: Verify Pydantic bounds, edge worker SSRF, modular UI, deploy & llms.txt."""
+        t0 = time.perf_counter()
+        from fastapi.testclient import TestClient  # noqa: PLC0415
+
+        from backend.api.ws_stream import create_app  # noqa: PLC0415
+        from backend.pipeline.local_rtx_profile import build_mock_runtime  # noqa: PLC0415
+
+        # 1. Modularized hero/bento/verticals + HomePage < 280 lines
+        web_src = self.repo_root / "web_platform" / "src"
+        hero_tsx = web_src / "components" / "home" / "SovereignHeroExperience.tsx"
+        bento_tsx = web_src / "components" / "home" / "InteractiveShowcaseBento.tsx"
+        stories_tsx = web_src / "components" / "home" / "VerticalStoriesShowcase.tsx"
+        home_tsx = web_src / "pages" / "HomePage.tsx"
+        home_lines = (
+            len(home_tsx.read_text(encoding="utf-8").splitlines()) if home_tsx.is_file() else 999
+        )
+        modular_ui_ok = (
+            hero_tsx.is_file()
+            and bento_tsx.is_file()
+            and stories_tsx.is_file()
+            and home_lines < 280
+        )
+
+        # 2. Live QMN capabilities + SEO/GEO llms.txt & sitemap + canonical deploy script
+        sec_txt = (web_src / "pages" / "SecurityPage.tsx").read_text(encoding="utf-8")
+        stories_txt = stories_tsx.read_text(encoding="utf-8") if stories_tsx.is_file() else ""
+        llms_path = self.repo_root / "web_platform" / "public" / "llms.txt"
+        sitemap_path = self.repo_root / "web_platform" / "public" / "sitemap.xml"
+        deploy_ps1 = self.repo_root / "scripts" / "deploy_web_pages.ps1"
+        qmn_geo_deploy_ok = (
+            "ISO 27001" in sec_txt
+            and "NIST AI RMF" in sec_txt
+            and "Smart AI Frame" in stories_txt
+            and llms_path.is_file()
+            and "/llms.txt" in sitemap_path.read_text(encoding="utf-8")
+            and deploy_ps1.is_file()
+            and "web_platform" in deploy_ps1.read_text(encoding="utf-8")
+        )
+
+        # 3. Edge Worker strict SSRF & headers + modular ws_stream.py
+        edge_js = (
+            self.repo_root / "web_platform" / "functions" / "runtime-config.json.js"
+        ).read_text(encoding="utf-8")
+        edge_ok = (
+            "isPrivateOrMetadataHost" in edge_js
+            and "169" in edge_js
+            and "no-store, max-age=0" in edge_js
+            and "Referrer-Policy" in edge_js
+        )
+        ws_session_py = self.repo_root / "backend" / "api" / "ws_session.py"
+        ws_stream_py = self.repo_root / "backend" / "api" / "ws_stream.py"
+        ws_modular_ok = (
+            ws_session_py.is_file()
+            and len(ws_stream_py.read_text(encoding="utf-8").splitlines()) < 420
+        )
+
+        # 4. Pydantic extra="forbid" + nesting depth cap enforced via TestClient
+        pydantic_hardened_ok = False
+        app = create_app(runtime=build_mock_runtime())
+        with TestClient(app) as client:
+            r_extra = client.post(
+                "/api/v1/agents/auto-build",
+                json={"description": "OPD desk helper", "unexpected_field": "evil"},
+            )
+            deep_graph: dict[str, Any] = {"leaf": True}
+            for _ in range(11):
+                deep_graph = {"nested": deep_graph}
+            r_depth = client.post(
+                "/api/v1/agents",
+                json={
+                    "name": "Deep Guard Agent",
+                    "system_prompt": "Assist callers cleanly.",
+                    "graph": deep_graph,
+                },
+            )
+            r_doc_extra = client.post(
+                "/v1/documents/export",
+                json={"export_format": "md", "rogue_key": 123},
+            )
+            r_edge_extra = client.post(
+                "/v1/edge/route",
+                json={
+                    "total_ram_gb": 8,
+                    "free_ram_gb": 4,
+                    "free_storage_gb": 12,
+                    "rogue_key": True,
+                },
+            )
+            pydantic_hardened_ok = (
+                r_extra.status_code == 422
+                and r_depth.status_code == 422
+                and r_doc_extra.status_code == 422
+                and r_edge_extra.status_code == 422
+            )
+
+        passed = all(
+            (modular_ui_ok, qmn_geo_deploy_ok, edge_ok, ws_modular_ok, pydantic_hardened_ok)
+        )
+        return GateResult(
+            gate_id="gate_19",
+            name="Flagship Luxury Modularity, Edge Worker SSRF, Pydantic Depth & GEO",
+            passed=passed,
+            duration_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+            summary=(
+                f"modular_ui={modular_ui_ok} ({home_lines} lines), qmn_geo={qmn_geo_deploy_ok}, "
+                f"edge_ssrf={edge_ok}, ws_modular={ws_modular_ok}, pydantic={pydantic_hardened_ok}"
+            ),
+            details={
+                "modular_ui_ok": modular_ui_ok,
+                "home_lines": home_lines,
+                "qmn_geo_deploy_ok": qmn_geo_deploy_ok,
+                "edge_ok": edge_ok,
+                "ws_modular_ok": ws_modular_ok,
+                "pydantic_hardened_ok": pydantic_hardened_ok,
+            },
+        )
+
 
 def build_cli_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Run VaaniSetu Google-grade 18-gate evaluation & security harness."
+        description="Run VaaniSetu Google-grade 19-gate evaluation & security harness."
     )
     parser.add_argument("--mode", choices=["local", "live"], default="local")
     parser.add_argument("--backend-url", default="")

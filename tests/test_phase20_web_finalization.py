@@ -158,5 +158,5 @@ def test_bundled_ofl_fonts_glsl_orb_and_v1_9_0_parity() -> None:
 
     pyproject = (root / "pyproject.toml").read_text(encoding="utf-8")
     pubspec = (root / "app_mobile_web" / "pubspec.yaml").read_text(encoding="utf-8")
-    assert 'version = "2.1.0"' in pyproject
+    assert 'version = "2.2.0"' in pyproject
     assert "version: 1.9.0+1" in pubspec

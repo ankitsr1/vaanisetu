@@ -17,7 +17,7 @@ function renderAt(path: string) {
   );
 }
 
-describe('VaaniSetu Flagship Multi-Page Web Platform (v2.1.0-web)', () => {
+describe('VaaniSetu Flagship Multi-Page Web Platform (v2.2.0-web)', () => {
   it('renders flagship home with light/dark toggle, 3D toggle, trust strip & Quantum Mind Network badge', async () => {
     const { unmount } = renderAt('/');
     expect(screen.getByText(/Built for All of India/i)).toBeInTheDocument();
@@ -34,10 +34,20 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.1.0-web)', () => {
     unmount();
   });
 
+  it('toggles Airplane Mode on Interactive Showcase Bento and renders Smart AI Frame synergy', async () => {
+    const { unmount } = renderAt('/');
+    const modeBtn = screen.getByRole('button', { name: /Airplane Mode: ON/i });
+    fireEvent.click(modeBtn);
+    expect(screen.getByRole('button', { name: /Hybrid Cloud/i })).toBeInTheDocument();
+    expect(screen.getByText(/Powering Smart AI Frame/i)).toBeInTheDocument();
+    unmount();
+  });
+
   it('migrates legacy schema v1 asr_mode="transcribe" cleanly to "translate"', async () => {
     localStorage.clear();
     localStorage.setItem(STORAGE_KEYS.asrMode, '"transcribe"');
     const { unmount } = renderAt('/products/speech-to-speech');
+    await screen.findByText(/Speak Any Indian Language/i);
     expect(localStorage.getItem(STORAGE_KEYS.schemaVersion)).toBe('2');
     expect(localStorage.getItem(STORAGE_KEYS.asrMode)).toBe('translate');
     unmount();
@@ -55,7 +65,7 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.1.0-web)', () => {
     expect(cityHi?.lang).toBe('hi');
   });
 
-  it('renders all 10 routes cleanly without errors', async () => {
+  it('renders all 10 routes cleanly without errors via lazy chunks', async () => {
     const routes = [
       ['/', /Built for All of India/i],
       ['/products/speech-to-speech', /Speak Any Indian Language/i],
@@ -71,14 +81,14 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.1.0-web)', () => {
 
     for (const [route, pattern] of routes) {
       const { unmount } = renderAt(route);
-      expect(screen.getByText(pattern)).toBeInTheDocument();
+      expect(await screen.findByText(pattern)).toBeInTheDocument();
       unmount();
     }
   });
 
   it('supports Voice Agent Auto-Build, Selected Inspector, and custom draft deletion', async () => {
     const { unmount } = renderAt('/products/voice-agents');
-    expect(screen.getByTestId('agent-blueprint-inspector')).toBeInTheDocument();
+    expect(await screen.findByTestId('agent-blueprint-inspector')).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: /Auto-Build Agent/i }));
     await waitFor(() => {
@@ -104,7 +114,7 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.1.0-web)', () => {
         );
       }
       if (url.includes('fresh-rtx-tunnel.trycloudflare.com/health')) {
-        return new Response(JSON.stringify({ status: 'ok', platform_version: '2.1.0' }), { status: 200 });
+        return new Response(JSON.stringify({ status: 'ok', platform_version: '2.2.0' }), { status: 200 });
       }
       return new Response('{}', { status: 404 });
     });
@@ -126,6 +136,7 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.1.0-web)', () => {
 
   it('injects backend API URL (never static vaanisetu.pages.dev) in MCP quickstart snippet', async () => {
     const { unmount } = renderAt('/developers');
+    await screen.findByText(/Sovereign Own-Model Gateway/i);
     const preBlocks = document.querySelectorAll('pre');
     const mcpBlock = Array.from(preBlocks).find((el) => el.textContent?.includes('vaanisetu-mcp'));
     expect(mcpBlock?.textContent).toContain('VAANISETU_API_URL');
@@ -136,14 +147,14 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.1.0-web)', () => {
   it('auto-syncs Speak sample transcript card cleanly to selected Tamil output language', async () => {
     localStorage.setItem(STORAGE_KEYS.targetLang, 'ta');
     const { unmount } = renderAt('/products/speech-to-speech');
-    expect(screen.getByText(/கான்பூரிலிருந்து சென்னைக்கான/i)).toBeInTheDocument();
+    expect(await screen.findByText(/கான்பூரிலிருந்து சென்னைக்கான/i)).toBeInTheDocument();
     expect(document.body.textContent).not.toContain('`Kanpur`');
     unmount();
   });
 
   it('keeps Document AI extracted fields unclipped with readable wrapping & 5-pillar controls', async () => {
     const { unmount } = renderAt('/products/document-ai');
-    fireEvent.click(screen.getByRole('button', { name: 'Extract (Schema)' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Extract (Schema)' }));
     expect(screen.getByText(/Structured Result \(EXTRACT\)/i)).toBeInTheDocument();
     const diagBox = screen.getByLabelText('Edit Clinical Diagnosis') as HTMLTextAreaElement;
     expect(diagBox.tagName).toBe('TEXTAREA');
@@ -156,7 +167,7 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.1.0-web)', () => {
   it('syncs Content Studio Tamil script, enables Waveform Play & .wav export, and runs Transliterate', async () => {
     localStorage.setItem(STORAGE_KEYS.targetLang, 'ta');
     const { unmount } = renderAt('/products/content-studio');
-    const scriptInput = screen.getByLabelText(/Text to Speak/i) as HTMLTextAreaElement;
+    const scriptInput = (await screen.findByLabelText(/Text to Speak/i)) as HTMLTextAreaElement;
     expect(scriptInput.value).toContain('வணக்கம்');
 
     expect(screen.getByTestId('studio-export-wav')).toHaveAttribute('download', 'vaanisetu_ta.wav');
@@ -170,10 +181,37 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.1.0-web)', () => {
     unmount();
   });
 
-  it('displays Quantum Mind Network security trust center & human-readable Edge pack headings', async () => {
+  it('displays Quantum Mind Network security trust center (ISO 27001 & NIST AI RMF) & contact email', async () => {
     const { unmount } = renderAt('/security');
-    expect(screen.getByText(/Quantum Mind Network — Quantum Computing/i)).toBeInTheDocument();
+    expect(
+      await screen.findByText(/Quantum Mind Network — Enterprise AI, Smart Glass & Quantum Computing/i),
+    ).toBeInTheDocument();
+    expect(screen.getAllByText(/ISO 27001 & NIST AI RMF/i).length).toBeGreaterThanOrEqual(2);
     expect(screen.getByText(/ankit\.srivastava@quantummindnetwork\.com/i)).toBeInTheDocument();
+    unmount();
+  });
+
+  it('displays 4 bespoke Indian vertical story cards on Home with clean navigation buttons', async () => {
+    const { unmount } = renderAt('/');
+    expect(screen.getByText('Hospital OPD Counter')).toBeInTheDocument();
+    expect(screen.getByText('Inter-State Freight Highway')).toBeInTheDocument();
+    expect(screen.getByText('Railway Station Helpdesk')).toBeInTheDocument();
+    expect(screen.getByText('Rural Banking Kiosk')).toBeInTheDocument();
+    unmount();
+  });
+
+  it('verifies v2.2 release badge in footer and navbar banner', async () => {
+    const { unmount } = renderAt('/');
+    expect(screen.getByText(/VaaniSetu Sovereign Stack v2\.2/i)).toBeInTheDocument();
+    expect(screen.getByText(/v2\.2\.0-web/i)).toBeInTheDocument();
+    unmount();
+  });
+
+  it('switches Homepage Use Case vertical pills cleanly without clipping', async () => {
+    const { unmount } = renderAt('/');
+    const finBtn = screen.getByRole('button', { name: /BFSI/i });
+    fireEvent.click(finBtn);
+    expect(screen.getByText(/All 6 Verticals/i)).toBeInTheDocument();
     unmount();
   });
 });

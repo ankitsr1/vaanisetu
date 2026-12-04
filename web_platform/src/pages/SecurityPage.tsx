@@ -56,14 +56,15 @@ export const SecurityPage: React.FC = () => (
     >
       <div className="max-w-3xl">
         <div className="text-xs font-extrabold uppercase tracking-[0.12em]" style={{ color: 'var(--brand-blue)' }}>
-          Sovereign Research &amp; Security Engineering Lab
+          ISO 27001 &amp; NIST AI RMF Compliant Systems · India &amp; Russia R&amp;D
         </div>
         <h2 className="mt-1 text-2xl font-extrabold" style={{ color: 'var(--ink-primary)' }}>
-          Quantum Mind Network — Quantum Computing, Sovereign AI, ML, DL, NLP &amp; GenAI
+          Quantum Mind Network — Enterprise AI, Smart Glass &amp; Quantum Computing
         </h2>
         <p className="mt-2 text-sm leading-relaxed" style={{ color: 'var(--ink-secondary)' }}>
           VaaniSetu (वाणीसेतु) is architected by <strong>Ankit Srivastava</strong> and engineered by{' '}
-          <strong>Quantum Mind Network</strong> under strict SSRF/XSS/Memory-DoS controls, constant-time API
+          <strong>Quantum Mind Network</strong> (Agentic AI, Generative AI, AI Vision, Smart AI Frame / Q-Translate AI,
+          and Quantum Computing across 140+ global markets) under strict SSRF/XSS/Memory-DoS controls, constant-time API
           authentication (<code className="font-mono-tabular">hmac.compare_digest</code>), strict{' '}
           <code className="font-mono-tabular">script-src &apos;self&apos;</code> CSP, and zero external telemetry
           exfiltration.

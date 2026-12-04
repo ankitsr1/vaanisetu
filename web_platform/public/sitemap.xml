@@ -1,13 +1,14 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
-  <url><loc>https://vaanisetu.pages.dev/</loc><changefreq>weekly</changefreq><priority>1.0</priority></url>
-  <url><loc>https://vaanisetu.pages.dev/products/speech-to-speech</loc><changefreq>weekly</changefreq><priority>0.95</priority></url>
-  <url><loc>https://vaanisetu.pages.dev/products/document-ai</loc><changefreq>weekly</changefreq><priority>0.95</priority></url>
-  <url><loc>https://vaanisetu.pages.dev/products/voice-agents</loc><changefreq>weekly</changefreq><priority>0.95</priority></url>
-  <url><loc>https://vaanisetu.pages.dev/products/content-studio</loc><changefreq>weekly</changefreq><priority>0.9</priority></url>
-  <url><loc>https://vaanisetu.pages.dev/products/edge</loc><changefreq>weekly</changefreq><priority>0.9</priority></url>
-  <url><loc>https://vaanisetu.pages.dev/use-cases</loc><changefreq>weekly</changefreq><priority>0.9</priority></url>
-  <url><loc>https://vaanisetu.pages.dev/pricing</loc><changefreq>weekly</changefreq><priority>0.9</priority></url>
-  <url><loc>https://vaanisetu.pages.dev/developers</loc><changefreq>weekly</changefreq><priority>0.85</priority></url>
-  <url><loc>https://vaanisetu.pages.dev/security</loc><changefreq>weekly</changefreq><priority>0.85</priority></url>
+  <url><loc>https://vaanisetu.pages.dev/</loc><priority>1.0</priority></url>
+  <url><loc>https://vaanisetu.pages.dev/products/speech-to-speech</loc><priority>0.95</priority></url>
+  <url><loc>https://vaanisetu.pages.dev/products/document-ai</loc><priority>0.95</priority></url>
+  <url><loc>https://vaanisetu.pages.dev/products/voice-agents</loc><priority>0.9</priority></url>
+  <url><loc>https://vaanisetu.pages.dev/products/content-studio</loc><priority>0.9</priority></url>
+  <url><loc>https://vaanisetu.pages.dev/products/edge</loc><priority>0.85</priority></url>
+  <url><loc>https://vaanisetu.pages.dev/use-cases</loc><priority>0.85</priority></url>
+  <url><loc>https://vaanisetu.pages.dev/pricing</loc><priority>0.8</priority></url>
+  <url><loc>https://vaanisetu.pages.dev/developers</loc><priority>0.85</priority></url>
+  <url><loc>https://vaanisetu.pages.dev/security</loc><priority>0.85</priority></url>
+  <url><loc>https://vaanisetu.pages.dev/llms.txt</loc><priority>0.7</priority></url>
 </urlset>

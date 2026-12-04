@@ -15,7 +15,7 @@ export const DevelopersPage: React.FC = () => {
   const { backendStatus, api } = usePlatform();
   const [models, setModels] = useState<Array<Record<string, unknown>>>(STATIC_MODEL_FALLBACK);
   const [playgroundRes, setPlaygroundRes] = useState<string>(
-    '{\n  "status": "ready",\n  "sovereign_own_models": true,\n  "third_party_ai_proxies": 0,\n  "eval_harness_gates": "18/18 PASS"\n}',
+    '{\n  "status": "ready",\n  "sovereign_own_models": true,\n  "third_party_ai_proxies": 0,\n  "eval_harness_gates": "19/19 PASS"\n}',
   );
 
   useEffect(() => {
@@ -37,7 +37,7 @@ export const DevelopersPage: React.FC = () => {
             sovereign_own_models: true,
             third_party_ai_proxies: 0,
             mcp_tools: 10,
-            eval_gates: 17,
+            eval_gates: 19,
           },
           null,
           2,
@@ -58,7 +58,7 @@ export const DevelopersPage: React.FC = () => {
       <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
         <div>
           <span className="text-xs font-extrabold uppercase tracking-[0.12em]" style={{ color: 'var(--brand-saffron)' }}>
-            Developer Hub · Model Registry · 10-Tool MCP · 18-Gate Eval Harness
+            Developer Hub · Model Registry · 10-Tool MCP · 19-Gate Eval Harness
           </span>
           <h1 className="font-display mt-1 text-3xl sm:text-5xl" style={{ color: 'var(--ink-primary)' }}>
             Sovereign Own-Model Gateway &amp; APIs
@@ -134,17 +134,17 @@ export const DevelopersPage: React.FC = () => {
         </div>
       </div>
 
-      {/* 18-Gate Eval Harness + Quantum Mind Network Governance Banner */}
+      {/* 19-Gate Eval Harness + Quantum Mind Network Governance Banner */}
       <div id="eval-governance" className="vs-card flex scroll-mt-24 flex-wrap items-center justify-between gap-4 p-6">
         <div>
           <div className="text-xs font-extrabold uppercase tracking-wider" style={{ color: 'var(--brand-emerald)' }}>
-            Quantum Mind Network · Sovereign AI Governance
+            Quantum Mind Network · ISO 27001 &amp; NIST AI RMF Governance
           </div>
           <div className="mt-1 text-lg font-extrabold" style={{ color: 'var(--ink-primary)' }}>
-            18-Gate Eval Harness · O(1) Hot Paths · Memory-DoS &amp; SSRF Hardening · Zero-Warning CI
+            19-Gate Eval Harness · O(1) Hot Paths · Memory-DoS &amp; Edge SSRF Hardening · Zero-Warning CI
           </div>
           <p className="mt-1 text-xs" style={{ color: 'var(--ink-muted)' }}>
-            Engineered by Quantum Mind Network (Quantum Computing, Sovereign AI, ML, DL, NLP &amp; GenAI Research Lab ·{' '}
+            Engineered by Quantum Mind Network (Enterprise AI, Smart AI Frame / Q-Translate AI &amp; Quantum Computing ·{' '}
             <a
               href="https://www.quantummindnetwork.com"
               target="_blank"
@@ -158,7 +158,7 @@ export const DevelopersPage: React.FC = () => {
           </p>
         </div>
         <span className="inline-flex items-center gap-1.5 rounded-full px-4 py-2 text-xs font-bold" style={{ background: 'var(--brand-emerald-soft)', color: 'var(--brand-emerald)' }}>
-          <CheckCircle2 className="h-4 w-4" /> Gate 18 Enforces O(1) Paths &amp; Deep Security
+          <CheckCircle2 className="h-4 w-4" /> Gate 19 Enforces Flagship UX, Edge Security &amp; GEO
         </span>
       </div>
     </div>

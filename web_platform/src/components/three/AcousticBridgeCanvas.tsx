@@ -347,10 +347,12 @@ export const AcousticBridgeCanvas: React.FC<AcousticBridgeCanvasProps> = ({
     };
   }, [resolvedVariant, resolved3D, audio, height]);
 
+  const posClass = className.includes('absolute') || className.includes('fixed') ? '' : 'relative';
+
   return (
     <div
       ref={containerRef}
-      className={`relative flex w-full items-center justify-center overflow-hidden ${className}`.trim()}
+      className={`${posClass} flex w-full items-center justify-center overflow-hidden ${className}`.trim()}
       style={{ height: `${height}px` }}
       aria-label={`VaaniSetu 3D acoustic bridge (${resolved3D ? 'WebGL' : 'Lite 2D'})`}
     />

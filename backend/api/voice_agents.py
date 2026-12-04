@@ -12,7 +12,7 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from backend.agents.agent_store import AgentStore
 from backend.agents.compliance import (
@@ -24,10 +24,16 @@ from backend.agents.graph_engine import AgentGraphRunner, validate_agent_graph
 from backend.agents.telephony import CampaignManager, list_telephony_providers
 from backend.core.hometown_resolver import HometownResolver
 from backend.core.model_gateway import InferenceGateway
-from backend.security.guard import SecurityPolicy, SlidingWindowRateLimiter
+from backend.security.guard import (
+    SecurityPolicy,
+    SlidingWindowRateLimiter,
+    assert_max_json_depth,
+)
 
 
 class AutoBuildAgentRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     description: str = Field(min_length=4, max_length=1500)
     language: str = Field(default="hi", max_length=24)
     domain: str = Field(default="general", max_length=32)
@@ -36,7 +42,9 @@ class AutoBuildAgentRequest(BaseModel):
 
 
 class AgentUpsertRequest(BaseModel):
-    agent_id: str | None = None
+    model_config = ConfigDict(extra="forbid")
+
+    agent_id: str | None = Field(default=None, max_length=80)
     name: str = Field(min_length=2, max_length=120)
     domain: str = Field(default="general", max_length=32)
     default_language: str = Field(default="hi", max_length=24)
@@ -46,19 +54,49 @@ class AgentUpsertRequest(BaseModel):
     guardrails: dict[str, Any] = Field(default_factory=dict)
     graph: dict[str, Any] | None = None
 
+    @field_validator("guardrails", "graph")
+    @classmethod
+    def _validate_nested_depth(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
+        if value is not None:
+            assert_max_json_depth(value)
+        return value
+
 
 class AgentValidateRequest(BaseModel):
-    system_prompt: str | None = None
+    model_config = ConfigDict(extra="forbid")
+
+    system_prompt: str | None = Field(default=None, max_length=4000)
     guardrails: dict[str, Any] | None = None
     graph: dict[str, Any] | None = None
 
+    @field_validator("guardrails", "graph")
+    @classmethod
+    def _validate_nested_depth(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
+        if value is not None:
+            assert_max_json_depth(value)
+        return value
+
 
 class AbVerifyRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     variant_b_prompt: str | None = Field(default=None, max_length=1200)
-    scenarios: list[str] | None = None
+    scenarios: list[str] | None = Field(default=None, max_length=25)
+
+    @field_validator("scenarios")
+    @classmethod
+    def _validate_scenarios(cls, value: list[str] | None) -> list[str] | None:
+        if value is None:
+            return None
+        for item in value:
+            if len(item) > 500:
+                raise ValueError("Scenario prompt exceeds 500-character bound")
+        return value
 
 
 class CampaignCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     name: str = Field(min_length=2, max_length=120)
     agent_id: str = Field(min_length=2, max_length=80)
     provider: str = Field(default="browser_webrtc", max_length=40)
@@ -66,7 +104,9 @@ class CampaignCreateRequest(BaseModel):
 
 
 class CampaignStartRequest(BaseModel):
-    now_ist_iso: str | None = None
+    model_config = ConfigDict(extra="forbid")
+
+    now_ist_iso: str | None = Field(default=None, max_length=40)
 
 
 def create_voice_agents_router(

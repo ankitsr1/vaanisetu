@@ -7,6 +7,7 @@ import os
 import threading
 import time
 from collections import defaultdict, deque
+from typing import Any
 from urllib.parse import urlparse
 
 from fastapi import Request, WebSocket
@@ -23,6 +24,7 @@ MAX_WS_BINARY_FRAME_BYTES = 262_144  # 256 KiB cap prevents large-frame memory D
 MAX_WS_TEXT_FRAME_BYTES = 65_536  # 64 KiB JSON control frame cap
 MAX_JSON_BODY_BYTES = 1 * 1024 * 1024  # 1 MiB JSON request cap (Memory-DoS guard)
 MAX_UPLOAD_BODY_BYTES = 16 * 1024 * 1024  # 16 MiB multipart cap (15 MiB payload + headers)
+MAX_JSON_NESTING_DEPTH = 8
 MAX_CONCURRENT_WS_SESSIONS_DEFAULT = 32
 MAX_WS_PER_IP_DEFAULT = 4
 DEFAULT_WS_IDLE_TIMEOUT_SEC = 90.0
@@ -38,6 +40,25 @@ def assert_https_url(url: str) -> str:
     if parsed.scheme != "https" or not parsed.netloc:
         raise ValueError(f"Pack URL must use valid HTTPS scheme: {url!r}")
     return cleaned
+
+
+def assert_max_json_depth(
+    value: Any, *, max_depth: int = MAX_JSON_NESTING_DEPTH, _depth: int = 0
+) -> Any:
+    """Reject deeply nested JSON objects/arrays that trigger stack or memory DoS."""
+    if _depth > max_depth:
+        raise ValueError(f"Nested payload exceeds maximum depth of {max_depth}")
+    if isinstance(value, dict):
+        if len(value) > 256:
+            raise ValueError("JSON object exceeds 256-key structural limit")
+        for v in value.values():
+            assert_max_json_depth(v, max_depth=max_depth, _depth=_depth + 1)
+    elif isinstance(value, list):
+        if len(value) > 256:
+            raise ValueError("JSON array exceeds 256-item structural limit")
+        for item in value:
+            assert_max_json_depth(item, max_depth=max_depth, _depth=_depth + 1)
+    return value
 
 
 class SlidingWindowRateLimiter:

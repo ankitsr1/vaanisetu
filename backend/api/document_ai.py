@@ -9,7 +9,7 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from backend.core.hometown_resolver import HometownResolver
 from backend.pipeline.document_ai import (
@@ -29,7 +29,11 @@ from backend.pipeline.document_ai import (
     translate_document_batch,
 )
 from backend.pipeline.register_agent import RegisterToneAdapter
-from backend.security.guard import SecurityPolicy, SlidingWindowRateLimiter
+from backend.security.guard import (
+    SecurityPolicy,
+    SlidingWindowRateLimiter,
+    assert_max_json_depth,
+)
 
 DEFAULT_DOCS_PER_MIN_LIMIT = 10
 MAX_EXPORT_TEXT_CHARS = 120_000
@@ -38,6 +42,8 @@ MAX_EXPORT_TEXT_CHARS = 120_000
 class DocumentSpeakRequest(BaseModel):
     """Validated payload for synthesizing extracted/translated document text aloud."""
 
+    model_config = ConfigDict(extra="forbid")
+
     text: str = Field(..., min_length=1, max_length=MAX_SPEAK_CHARS)
     target_lang: str = Field(default="hi", min_length=2, max_length=24)
     speaker: str = Field(default="auto", max_length=40)
@@ -45,6 +51,8 @@ class DocumentSpeakRequest(BaseModel):
 
 class DocumentExportRequest(BaseModel):
     """Validated stateless export request generating DOCX / print-HTML / MD / JSON / CSV."""
+
+    model_config = ConfigDict(extra="forbid")
 
     export_format: str = Field(..., min_length=2, max_length=8)
     filename: str = Field(default="vaanisetu_document", max_length=160)
@@ -57,9 +65,27 @@ class DocumentExportRequest(BaseModel):
     fields: dict[str, str] = Field(default_factory=dict)
     validation_report: dict[str, Any] = Field(default_factory=dict)
 
+    @field_validator("fields")
+    @classmethod
+    def _validate_fields(cls, value: dict[str, str]) -> dict[str, str]:
+        if len(value) > 128:
+            raise ValueError("Extracted fields dictionary exceeds 128 entries")
+        for k, v in value.items():
+            if len(k) > 120 or len(v) > 4000:
+                raise ValueError("Extracted field key/value exceeds maximum character bound")
+        return value
+
+    @field_validator("validation_report")
+    @classmethod
+    def _validate_report(cls, value: dict[str, Any]) -> dict[str, Any]:
+        assert_max_json_depth(value)
+        return value
+
 
 class DocumentQARequest(BaseModel):
     """Validated stateless Ask-This-Document question request (with optional 24 kHz voice)."""
+
+    model_config = ConfigDict(extra="forbid")
 
     extracted_markdown: str = Field(default="", max_length=MAX_EXPORT_TEXT_CHARS)
     translated_markdown: str = Field(default="", max_length=MAX_EXPORT_TEXT_CHARS)

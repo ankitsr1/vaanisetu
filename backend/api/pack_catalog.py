@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from backend.core.hometown_resolver import HometownResolver
 from backend.edge.hardware_router import DeviceTelemetry, HardwareRouter
@@ -23,17 +23,19 @@ DEFAULT_MANIFEST_CANDIDATES: tuple[Path, ...] = (
 class EdgeRouteRequest(BaseModel):
     """Validated device telemetry payload from Flutter/Web clients."""
 
-    total_ram_gb: float = Field(..., gt=0.0)
-    free_ram_gb: float = Field(..., ge=0.0)
-    free_storage_gb: float = Field(..., ge=0.0)
-    cpu_arch: str = "arm64-v8a"
+    model_config = ConfigDict(extra="forbid")
+
+    total_ram_gb: float = Field(..., gt=0.0, le=2048.0)
+    free_ram_gb: float = Field(..., ge=0.0, le=2048.0)
+    free_storage_gb: float = Field(..., ge=0.0, le=65536.0)
+    cpu_arch: str = Field(default="arm64-v8a", max_length=32)
     has_webgpu: bool = False
-    network_rtt_ms: float | None = 80.0
+    network_rtt_ms: float | None = Field(default=80.0, ge=0.0, le=120000.0)
     is_offline: bool = False
     ws_disconnected: bool = False
-    downloaded_packs: list[str] = Field(default_factory=list)
-    target_lang: str | None = None
-    hometown: str | None = None
+    downloaded_packs: list[str] = Field(default_factory=list, max_length=64)
+    target_lang: str | None = Field(default=None, max_length=24)
+    hometown: str | None = Field(default=None, max_length=80)
     battery_percent: float = Field(default=100.0, ge=0.0, le=100.0)
     thermal_throttled: bool = False
     prefer_edge: bool = True

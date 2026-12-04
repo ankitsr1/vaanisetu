@@ -1,0 +1,27 @@
+# VaaniSetu (वाणीसेतु · वाणीसेतुः) — Sovereign Multimodal AI by Quantum Mind Network
+
+> Canonical Web App: https://vaanisetu.pages.dev/
+> Parent Enterprise R&D: https://www.quantummindnetwork.com/
+> Contact & Author: Ankit Srivastava (ankit.srivastava@quantummindnetwork.com)
+> License & Sovereignty: 100% own VaaniSetu models (zero third-party AI API proxies). Audio never persisted to disk.
+
+## Core Capabilities (22 Scheduled Indian Languages + English)
+1. **Real-Time Speech-to-Speech (`/products/speech-to-speech`)**: Bidirectional WebSocket streaming (`< 500 ms` uncached GPU TTFA, Silero VAD auto-endpointing, barge-in cancellation, 5 ASR modes: `transcribe`, `translate`, `verbatim`, `translit`, `codemix`, plus hometown/register adaptation across 30+ Indian cities).
+2. **5-Pillar Sovereign Document AI (`/products/document-ai`)**: Local Qwen2.5-VL / GLM-OCR + IndicTrans2 + IndicSpeak document intelligence supporting multi-page PDF/image extraction, 12 Indian presets, custom schema extraction, batch translation, XLSX/DOCX/JSON/CSV RAM-only export, and Voice Q&A.
+3. **TRAI-Guarded Voice Agent Studio (`/products/voice-agents`)**: Deterministic flow builder, automated Hindi/Tamil/English compliance verification (9:00 AM–9:00 PM IST DND window enforcement, consent gates), WebRTC/Telephony providers, and CSV campaign dispatch.
+4. **Multilingual Content Studio (`/products/content-studio`)**: Zero-disk script translation, dubbing line generation, and 24 kHz expressiveness-tuned TTS preview.
+5. **Zero-COGS Offline Edge (`/products/edge`)**: WebGPU + Int8 CTranslate2 / Sherpa-ONNX offline pack catalog with SHA-256 verification and hardware routing.
+6. **Hardware Synergy (`Smart AI Frame`)**: Powers Q-Translate AI across 22 Indian languages and Q-AR Nexus wearables built by Quantum Mind Network (Global R&D presence in India & Russia, ISO 27001 & NIST AI RMF aligned).
+
+## Key Public Routes
+- `/` — Interactive Sovereign Voice & Bento Experience
+- `/products/speech-to-speech` — Real-Time Speech-to-Speech & Voice Note Translator
+- `/products/document-ai` — 5-Pillar Document AI Studio
+- `/products/voice-agents` — Voice Agent Studio & TRAI Compliance Builder
+- `/products/content-studio` — Multilingual Dubbing & TTS Studio
+- `/products/edge` — Offline Edge Packs & Hardware Router
+- `/use-cases` — High-Impact Indian Industry Playbooks
+- `/developers` — REST / WebSocket API & MCP Documentation
+- `/security` — Sovereign Privacy, Zero-Disk Audio & ISO 27001 / NIST AI RMF Posture
+- `/pricing` — Zero-COGS Sovereign & Enterprise Deployment Tiers
+- `/llms.txt` — Machine-readable platform summary
