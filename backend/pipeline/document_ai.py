@@ -15,6 +15,7 @@ import csv
 import html
 import io
 import json
+import math
 import os
 import re
 import struct
@@ -24,6 +25,7 @@ import zipfile
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
+from pathlib import PurePosixPath
 from typing import Any
 
 import httpx
@@ -51,6 +53,9 @@ MAX_SPEAK_CHARS = 1500
 MAX_TRANSLATE_SEGMENTS = 24
 MAX_TRANSLATE_WALL_S = 14.0
 MAX_OOXML_UNCOMPRESSED_BYTES = 20 * 1024 * 1024
+MAX_ZIP_ARCHIVE_UNCOMPRESSED_BYTES = 15 * 1024 * 1024
+MAX_ZIP_ENTRIES = 25
+MAX_TRANSLATE_BATCH_LANGS = 5
 
 _PAN_RE = re.compile(r"\b[A-Z]{5}[0-9]{4}[A-Z]\b")
 _MANGLED_REDACTED_RE = re.compile(r"\[\s*REDACTED\s*[_\s]+\s*([A-Z0-9_]+)\s*\]", re.I)
@@ -1187,23 +1192,10 @@ class DocumentAIProcessor:
             )
         return boxes
 
-    def _extract_pdf(
-        self, data: bytes
-    ) -> tuple[
-        str,
-        int,
-        str,
-        dict[str, Any],
-        dict[str, Any],
-        list[dict[str, Any]],
-        list[dict[str, Any]],
-        list[dict[str, Any]],
-    ]:
-        last_quality: dict[str, Any] = {}
-        scene_details: dict[str, Any] = {}
-        page_index: list[dict[str, Any]] = []
-        bounding_boxes: list[dict[str, Any]] = []
-        page_previews: list[dict[str, Any]] = []
+    def _extract_pdf_page_records(
+        self, data: bytes, *, domain: str = "general", page_range: str | None = None
+    ) -> tuple[list[dict[str, Any]], int, str]:
+        """Extract ordered per-page text, OCR/VLM engine, quality, bboxes & previews."""
         try:
             import fitz  # noqa: PLC0415
 
@@ -1217,12 +1209,16 @@ class DocumentAIProcessor:
                         f"PDF exceeds {MAX_DOC_PAGES} page safety cap (got {page_count})",
                         status_code=413,
                     )
+                selected_pages = set(parse_page_range(page_range, page_count))
                 used_ocr = False
                 engine_used = "pymupdf_native"
-                pages_text: list[str] = []
+                records: list[dict[str, Any]] = []
                 for page_num, page in enumerate(doc, start=1):
+                    if page_num not in selected_pages:
+                        continue
                     txt = page.get_text("text").strip()
                     page_boxes: list[dict[str, Any]] = []
+                    page_quality: dict[str, Any] = {}
                     preview_img: Image.Image | None = None
                     if len(txt) < 20:
                         pix = page.get_pixmap(dpi=300)
@@ -1230,13 +1226,13 @@ class DocumentAIProcessor:
                         raw_img = Image.frombytes(mode, (pix.width, pix.height), pix.samples)
                         img = raw_img.convert("RGB")
                         enhanced, q_report = enhance_document_image(img)
-                        last_quality = q_report.to_dict()
+                        page_quality = q_report.to_dict()
                         preview_img = enhanced
                         ocr_txt, ocr_eng, page_boxes = self._run_ocr_with_boxes(
                             enhanced, page=page_num
                         )
                         stage1_cat = classify_document_category(
-                            ocr_txt, fmt="pdf", ocr_engine=ocr_eng
+                            ocr_txt, fmt="pdf", domain=domain, ocr_engine=ocr_eng
                         )
                         vlm_out = (
                             self._vlm_caller(enhanced, stage1_cat)
@@ -1272,34 +1268,31 @@ class DocumentAIProcessor:
                                         field_key=kv.group(1).strip() if kv else "",
                                     )
                                 )
-                        if page_num <= MAX_PREVIEW_PAGES:
+                        if len(records) < MAX_PREVIEW_PAGES:
                             pix = page.get_pixmap(dpi=110)
                             mode = "RGB" if pix.n < 4 else "RGBA"
                             preview_img = Image.frombytes(
                                 mode, (pix.width, pix.height), pix.samples
                             ).convert("RGB")
-                    if txt:
-                        pages_text.append(txt)
-                    page_index.append(_score_page_relevance(txt, page_num=page_num, fmt="pdf"))
-                    if page_num <= MAX_PREVIEW_PAGES and preview_img is not None:
-                        page_previews.append(_image_to_preview_dict(page_num, preview_img))
-                    if page_boxes:
-                        bounding_boxes.extend(page_boxes)
-                    elif txt:
-                        bounding_boxes.extend(self._synthesize_text_bboxes(txt, page=page_num))
+                    if not page_boxes and txt:
+                        page_boxes = self._synthesize_text_bboxes(txt, page=page_num)
+                    records.append(
+                        {
+                            "page": page_num,
+                            "text": txt,
+                            "quality": page_quality,
+                            "boxes": page_boxes,
+                            "preview": (
+                                _image_to_preview_dict(page_num, preview_img)
+                                if len(records) < MAX_PREVIEW_PAGES and preview_img is not None
+                                else None
+                            ),
+                            "index": _score_page_relevance(txt, page_num=page_num, fmt="pdf"),
+                        }
+                    )
                 if not used_ocr:
                     engine_used = "pdf_native"
-                page_index.sort(key=lambda item: (-item["relevance_score"], item["page"]))
-                return (
-                    "\n\n".join(pages_text),
-                    page_count,
-                    engine_used,
-                    last_quality,
-                    scene_details,
-                    page_index,
-                    bounding_boxes[:MAX_BBOX_ITEMS],
-                    page_previews,
-                )
+                return records, page_count, engine_used
             finally:
                 doc.close()
         except DocumentValidationError:
@@ -1309,34 +1302,88 @@ class DocumentAIProcessor:
 
             reader = PdfReader(io.BytesIO(data))
             page_count = len(reader.pages)
+            if page_count == 0:
+                raise DocumentValidationError("PDF contains zero pages", status_code=400) from exc
             if page_count > MAX_DOC_PAGES:
                 raise DocumentValidationError(
                     f"PDF exceeds {MAX_DOC_PAGES} page safety cap (got {page_count})",
                     status_code=413,
                 ) from exc
-            pages: list[str] = []
+            selected_pages = set(parse_page_range(page_range, page_count))
+            records = []
             for idx, page in enumerate(reader.pages, start=1):
+                if idx not in selected_pages:
+                    continue
                 ptxt = (page.extract_text() or "").strip()
-                if ptxt:
-                    pages.append(ptxt)
-                    bounding_boxes.extend(
-                        self._synthesize_text_bboxes(ptxt, page=idx, confidence=0.92)
-                    )
-                page_index.append(_score_page_relevance(ptxt, page_num=idx, fmt="pdf"))
-            page_index.sort(key=lambda item: (-item["relevance_score"], item["page"]))
-            return (
-                "\n\n".join(pages),
-                max(1, page_count),
-                "pypdf_native",
-                {},
-                {},
-                page_index,
-                bounding_boxes[:MAX_BBOX_ITEMS],
-                [],
-            )
+                boxes = (
+                    self._synthesize_text_bboxes(ptxt, page=idx, confidence=0.92) if ptxt else []
+                )
+                records.append(
+                    {
+                        "page": idx,
+                        "text": ptxt,
+                        "quality": {},
+                        "boxes": boxes,
+                        "preview": None,
+                        "index": _score_page_relevance(ptxt, page_num=idx, fmt="pdf"),
+                    }
+                )
+            return records, max(1, page_count), "pypdf_native"
+
+    def _extract_pdf(
+        self, data: bytes, *, domain: str = "general", page_range: str | None = None
+    ) -> tuple[
+        str,
+        int,
+        str,
+        dict[str, Any],
+        dict[str, Any],
+        list[dict[str, Any]],
+        list[dict[str, Any]],
+        list[dict[str, Any]],
+    ]:
+        records, total_pages, engine_used = self._extract_pdf_page_records(
+            data, domain=domain, page_range=page_range
+        )
+        pages_text: list[str] = []
+        last_quality: dict[str, Any] = {}
+        page_index: list[dict[str, Any]] = []
+        bounding_boxes: list[dict[str, Any]] = []
+        page_previews: list[dict[str, Any]] = []
+        for rec in records:
+            if rec["text"]:
+                pages_text.append(str(rec["text"]))
+            if rec["quality"]:
+                last_quality = dict(rec["quality"])
+            page_index.append(dict(rec["index"]))
+            bounding_boxes.extend(rec["boxes"])
+            if rec["preview"] is not None:
+                page_previews.append(dict(rec["preview"]))
+        page_index.sort(key=lambda item: (-item["relevance_score"], item["page"]))
+        reported_pages = (
+            len(records)
+            if page_range and page_range.strip().lower() not in {"", "all"}
+            else total_pages
+        )
+        return (
+            "\n\n".join(pages_text),
+            max(1, reported_pages),
+            engine_used,
+            last_quality,
+            {},
+            page_index,
+            bounding_boxes[:MAX_BBOX_ITEMS],
+            page_previews,
+        )
 
     def _extract_raw_content(
-        self, data: bytes, *, fmt: str, filename: str, domain: str
+        self,
+        data: bytes,
+        *,
+        fmt: str,
+        filename: str,
+        domain: str,
+        page_range: str | None = None,
     ) -> tuple[
         str,
         int,
@@ -1348,7 +1395,7 @@ class DocumentAIProcessor:
         list[dict[str, Any]],
     ]:
         if fmt == "pdf":
-            return self._extract_pdf(data)
+            return self._extract_pdf(data, domain=domain, page_range=page_range)
         if fmt == "text":
             txt = data.decode("utf-8").strip()
             return (
@@ -1644,6 +1691,7 @@ class DocumentAIProcessor:
         target_lang: str = "hi",
         domain: str = "general",
         schema_mode: str = "auto",
+        page_range: str | None = None,
         redact_pii: bool = True,
         translate: bool = True,
         generate_audio: bool = False,
@@ -1670,7 +1718,7 @@ class DocumentAIProcessor:
             bounding_boxes,
             page_previews,
         ) = self._extract_raw_content(
-            data, fmt=fmt, filename=filename, domain=domain_clean
+            data, fmt=fmt, filename=filename, domain=domain_clean, page_range=page_range
         )
         doc_category = classify_document_category(
             raw_text, fmt=fmt, domain=domain_clean, ocr_engine=ocr_engine
@@ -1901,19 +1949,24 @@ def build_exported_document(
     markdown_text: str = "",
     html_text: str = "",
     csv_text: str = "",
-    fields: dict[str, str] | None = None,
+    fields: dict[str, Any] | None = None,
     doc_category: str = "DIGITAL_DOC",
     validation_report: dict[str, Any] | None = None,
 ) -> tuple[bytes, str, str]:
-    """Generate downloadable DOCX / print-HTML / MD / JSON / CSV strictly in RAM (0 B disk)."""
+    """Generate downloadable DOCX / XLSX / HTML / MD / JSON / CSV strictly in RAM (0 B disk)."""
     fmt = export_format.strip().lower()
-    if fmt not in {"docx", "html", "md", "json", "csv"}:
-        raise ValueError("Unsupported export_format; expected docx, html, md, json, or csv")
+    if fmt not in {"docx", "xlsx", "html", "md", "json", "csv"}:
+        raise ValueError(
+            "Unsupported export_format; expected docx, xlsx, html, md, json, or csv"
+        )
 
     stem = _safe_export_stem(filename)
     lang_tag = re.sub(r"[^a-z0-9_-]+", "", target_lang_code.lower()) or "out"
     blocks, parsed_fields, _ = parse_document_layout(markdown_text or "")
-    merged_fields = {**(fields or {}), **parsed_fields}
+    normalized_caller_fields = {
+        str(k): ("" if v is None else str(v)) for k, v in (fields or {}).items()
+    }
+    merged_fields = {**normalized_caller_fields, **parsed_fields}
 
     if fmt == "md":
         content = (markdown_text or "").strip() + "\n"
@@ -1982,6 +2035,83 @@ def build_exported_document(
             "</body>\n</html>\n"
         )
         return html_doc.encode("utf-8"), f"{stem}.{lang_tag}.print.html", "text/html; charset=utf-8"
+
+    if fmt == "xlsx":
+        import openpyxl  # noqa: PLC0415
+        from openpyxl.styles import Font, PatternFill  # noqa: PLC0415
+
+        wb = openpyxl.Workbook()
+        ws_fields = wb.active
+        ws_fields.title = "Extracted Fields"
+        header_font = Font(bold=True, color="FFFFFF")
+        header_fill = PatternFill(fill_type="solid", fgColor="14244B")
+
+        ws_fields.append(
+            [
+                "VaaniSetu Document AI",
+                f"{doc_category} · {target_lang_name} · 0 B Stored on Disk (DPDP Safe)",
+            ]
+        )
+        ws_fields.append(["Field / Section", "Extracted Value"])
+        for col_idx in (1, 2):
+            cell = ws_fields.cell(row=2, column=col_idx)
+            cell.font = header_font
+            cell.fill = header_fill
+
+        if merged_fields:
+            for fk, fv in merged_fields.items():
+                ws_fields.append([str(fk), str(fv)])
+        else:
+            lines = [
+                blk.text.strip()
+                for blk in blocks
+                if blk.kind in {"heading", "list_item", "paragraph"} and blk.text.strip()
+            ]
+            for idx, ln in enumerate(lines or [markdown_text.strip() or "Empty"], start=1):
+                ws_fields.append([f"Line {idx}", ln])
+
+        ws_fields.column_dimensions["A"].width = 30
+        ws_fields.column_dimensions["B"].width = 64
+
+        tables = [b.table for b in blocks if b.kind == "table" and b.table is not None]
+        if not tables and csv_text.strip():
+            parsed_rows = list(csv.reader(io.StringIO(csv_text.strip())))
+            if parsed_rows:
+                tables = [
+                    ExtractedTable(
+                        headers=parsed_rows[0],
+                        rows=parsed_rows[1:],
+                        markdown=_build_markdown_table(parsed_rows[0], parsed_rows[1:]),
+                    )
+                ]
+
+        for t_idx, tbl in enumerate(tables, start=1):
+            ws_tbl = wb.create_sheet(title=f"Table {t_idx}"[:31])
+            col_count = len(tbl.rows[0]) if tbl.rows else 1
+            headers = tbl.headers or [f"Column {i + 1}" for i in range(col_count)]
+            ws_tbl.append(headers)
+            for c_idx in range(1, len(headers) + 1):
+                hcell = ws_tbl.cell(row=1, column=c_idx)
+                hcell.font = header_font
+                hcell.fill = header_fill
+            for row in tbl.rows:
+                ws_tbl.append(list(row))
+            for c_idx, htext in enumerate(headers, start=1):
+                col_letter = openpyxl.utils.get_column_letter(c_idx)
+                row_lens = [
+                    len(str(r[c_idx - 1])) if c_idx - 1 < len(r) else 0
+                    for r in tbl.rows
+                ]
+                max_len = max([len(str(htext)), *row_lens])
+                ws_tbl.column_dimensions[col_letter].width = min(48, max(14, max_len + 4))
+
+        out_xlsx = io.BytesIO()
+        wb.save(out_xlsx)
+        return (
+            out_xlsx.getvalue(),
+            f"{stem}.{lang_tag}.xlsx",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        )
 
     # fmt == "docx" -> RAM-only OOXML generation via python-docx
     import docx  # noqa: PLC0415
@@ -2191,5 +2321,1062 @@ def answer_document_question(
         "audio_wav_b64": wav_b64,
         "sample_rate_hz": sample_rate,
         "bytes_stored_on_disk": 0,
+        "processing_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+    }
+
+
+# ---------------------------------------------------------------------------
+# Phase 17 — 5-Pillar Sarvam Document AI Parity (RAM-Only, 0 B Disk)
+# ---------------------------------------------------------------------------
+
+def _tf(
+    name: str, description: str, *, required: bool = False, field_type: str = "string"
+) -> dict[str, Any]:
+    return {
+        "name": name,
+        "description": description,
+        "required": required,
+        "type": field_type,
+    }
+
+
+DOCUMENT_WORKFLOW_TEMPLATES: tuple[dict[str, Any], ...] = (
+    {
+        "id": "gst_invoice",
+        "name": "GST Tax Invoice (B2B/B2C)",
+        "category": "Tax & Accounting",
+        "schema_mode": "gst_invoice",
+        "description": "Extract invoice number, GSTIN, HSN codes, tax split, and grand total.",
+        "fields": [
+            _tf("invoice_number", "Unique tax invoice or bill number", required=True),
+            _tf("invoice_date", "Invoice issue date", required=True, field_type="date"),
+            _tf("gstin_supplier", "Supplier 15-char GSTIN ID", required=True),
+            _tf("gstin_buyer", "Recipient or buyer GSTIN"),
+            _tf("hsn_code", "HSN or SAC tariff code"),
+            _tf("subtotal", "Taxable value before GST", field_type="currency"),
+            _tf("cgst", "Central GST tax amount", field_type="currency"),
+            _tf("sgst", "State GST tax amount", field_type="currency"),
+            _tf("total_amount", "Grand total payable in INR", required=True, field_type="currency"),
+        ],
+    },
+    {
+        "id": "aadhaar_kyc",
+        "name": "Aadhaar eKYC Card",
+        "category": "Identity & KYC",
+        "schema_mode": "id_card",
+        "description": "Extract holder demographics, DOB/YOB, masked Aadhaar UID, and PIN code.",
+        "fields": [
+            _tf("full_name", "Cardholder full name", required=True),
+            _tf("dob_or_yob", "Date of birth or year of birth", required=True),
+            _tf("gender", "Gender listed on Aadhaar card"),
+            _tf("aadhaar_number", "12-digit or masked Aadhaar UID number", required=True),
+            _tf("address", "Residential address printed on back"),
+            _tf("pin_code", "6-digit Indian postal PIN code"),
+        ],
+    },
+    {
+        "id": "pan_card",
+        "name": "Income Tax PAN Card",
+        "category": "Identity & KYC",
+        "schema_mode": "id_card",
+        "description": "Extract taxpayer name, father's name, DOB, and 10-character PAN.",
+        "fields": [
+            _tf("pan_number", "10-character alphanumeric PAN code", required=True),
+            _tf("full_name", "Taxpayer full name", required=True),
+            _tf("fathers_name", "Father's full name"),
+            _tf("dob", "Date of birth", required=True, field_type="date"),
+        ],
+    },
+    {
+        "id": "bank_statement",
+        "name": "Bank Account Statement",
+        "category": "Banking & Finance",
+        "schema_mode": "banking_kyc",
+        "description": "Extract account holder, bank/IFSC details, period, and balances.",
+        "fields": [
+            _tf("account_holder", "Primary account holder name", required=True),
+            _tf("bank_name", "Issuing bank name", required=True),
+            _tf("ifsc_code", "11-character IFSC branch code"),
+            _tf("statement_period", "From and to statement date range", required=True),
+            _tf("opening_balance", "Opening balance at period start", field_type="currency"),
+            _tf(
+                "closing_balance",
+                "Closing balance at period end",
+                required=True,
+                field_type="currency",
+            ),
+        ],
+    },
+    {
+        "id": "medical_rx",
+        "name": "Clinical OPD Prescription",
+        "category": "Healthcare",
+        "schema_mode": "medical_prescription",
+        "description": "Extract clinic/doctor, diagnosis, dosage advice, and follow-up date.",
+        "fields": [
+            _tf("clinic_name", "Hospital, PHC, or clinic title"),
+            _tf("patient_name", "Patient name", required=True),
+            _tf("age_gender", "Patient age and sex"),
+            _tf("doctor_name", "Prescribing physician name"),
+            _tf("diagnosis", "Clinical diagnosis or symptoms", required=True),
+            _tf("follow_up_date", "Next scheduled consultation or review interval"),
+        ],
+    },
+    {
+        "id": "lab_report",
+        "name": "Pathology & Lab Report",
+        "category": "Healthcare",
+        "schema_mode": "medical_prescription",
+        "description": "Extract patient details, lab name, hemoglobin, HbA1c, and glucose.",
+        "fields": [
+            _tf("patient_name", "Patient name", required=True),
+            _tf("lab_name", "Diagnostic laboratory name"),
+            _tf("report_date", "Sample or report date", required=True, field_type="date"),
+            _tf("hemoglobin", "Hemoglobin g/dL reading", field_type="number"),
+            _tf("hba1c", "HbA1c percentage reading", field_type="number"),
+            _tf("fasting_glucose", "Fasting blood glucose mg/dL", field_type="number"),
+        ],
+    },
+    {
+        "id": "passport_dl",
+        "name": "Passport / Driving Licence",
+        "category": "Identity & KYC",
+        "schema_mode": "id_card",
+        "description": "Extract document ID, holder name, DOB, and validity dates.",
+        "fields": [
+            _tf("document_number", "Passport or DL number", required=True),
+            _tf("full_name", "Holder full name", required=True),
+            _tf("dob", "Date of birth", required=True, field_type="date"),
+            _tf("issue_date", "Date of issue", field_type="date"),
+            _tf("expiry_date", "Date of expiry / valid till", required=True, field_type="date"),
+        ],
+    },
+    {
+        "id": "rent_agreement",
+        "name": "Rent / Leave & License Agreement",
+        "category": "Legal & Property",
+        "schema_mode": "auto",
+        "description": "Extract landlord, tenant, monthly rent, and security deposit.",
+        "fields": [
+            _tf("landlord_name", "Licensor or landlord full name", required=True),
+            _tf("tenant_name", "Licensee or tenant full name", required=True),
+            _tf("monthly_rent", "Monthly rent amount in INR", required=True, field_type="currency"),
+            _tf("security_deposit", "Refundable security deposit amount", field_type="currency"),
+            _tf("lease_term", "Agreement duration or lock-in period"),
+        ],
+    },
+    {
+        "id": "purchase_order",
+        "name": "Enterprise Purchase Order (PO)",
+        "category": "Procurement",
+        "schema_mode": "gst_invoice",
+        "description": "Extract PO number, vendor details, payment terms, and total value.",
+        "fields": [
+            _tf("po_number", "Purchase order reference number", required=True),
+            _tf("po_date", "PO issue date", required=True, field_type="date"),
+            _tf("vendor_name", "Supplier or vendor legal name", required=True),
+            _tf("payment_terms", "Net payment days or terms"),
+            _tf("grand_total", "Total PO contract value", required=True, field_type="currency"),
+        ],
+    },
+    {
+        "id": "salary_slip",
+        "name": "Employee Payslip / Form-16",
+        "category": "Payroll & HR",
+        "schema_mode": "banking_kyc",
+        "description": "Extract employee ID, pay month, basic pay, and net pay.",
+        "fields": [
+            _tf("employee_name", "Employee full name", required=True),
+            _tf("employee_id", "Employee code or ID"),
+            _tf("pay_period", "Salary month and year", required=True),
+            _tf("basic_pay", "Basic salary component", field_type="currency"),
+            _tf("net_pay", "Net take-home salary credited", required=True, field_type="currency"),
+        ],
+    },
+    {
+        "id": "govt_circular",
+        "name": "Government Circular / Tender",
+        "category": "Public Sector",
+        "schema_mode": "govt_circular",
+        "description": "Extract notification number, department, issue date, and deadline.",
+        "fields": [
+            _tf("notice_number", "Circular or G.O. notification number", required=True),
+            _tf("department", "Issuing ministry or municipal department", required=True),
+            _tf("issue_date", "Circular issue date", required=True, field_type="date"),
+            _tf("subject", "Official circular subject line", required=True),
+            _tf("deadline_date", "Submission or compliance deadline", field_type="date"),
+        ],
+    },
+    {
+        "id": "upi_receipt",
+        "name": "UPI / POS Payment Receipt",
+        "category": "Banking & Finance",
+        "schema_mode": "gst_invoice",
+        "description": "Extract merchant name, UPI UTR reference ID, timestamp, and amount.",
+        "fields": [
+            _tf("merchant_name", "Merchant or store name", required=True),
+            _tf("upi_ref_id", "12-digit UPI UTR or transaction reference", required=True),
+            _tf("transaction_date", "Date and time of payment", required=True),
+            _tf("amount_inr", "Paid amount in INR", required=True, field_type="currency"),
+            _tf("payment_status", "Transaction status (SUCCESS / PENDING)"),
+        ],
+    },
+)
+
+_DEFAULT_CLASSIFY_CATEGORIES: tuple[dict[str, str], ...] = (
+    {
+        "type": "GST_INVOICE",
+        "description": (
+            "Tax invoice, billing statement, GSTIN, HSN code, CGST, SGST, subtotal, grand total"
+        ),
+    },
+    {
+        "type": "ID_KYC",
+        "description": (
+            "Aadhaar UIDAI, PAN income tax, passport, driving licence, DOB, permanent account, KYC"
+        ),
+    },
+    {
+        "type": "MEDICAL_PRESCRIPTION",
+        "description": (
+            "OPD prescription, clinic doctor, hospital diagnosis, tablets mg dosage, lab HbA1c"
+        ),
+    },
+    {
+        "type": "BANK_STATEMENT",
+        "description": (
+            "Bank statement, IFSC, opening balance, closing balance, debit credit ledger, UPI UTR"
+        ),
+    },
+    {
+        "type": "LEGAL_AGREEMENT",
+        "description": (
+            "Rent agreement, leave and license, landlord tenant, security deposit, contract terms"
+        ),
+    },
+    {
+        "type": "GOVT_CIRCULAR",
+        "description": (
+            "Government circular, municipal tender, gazette notification, department, deadline"
+        ),
+    },
+)
+
+_FIELD_ALIAS_MAP: dict[str, tuple[str, ...]] = {
+    "invoice_number": (
+        "invoice no",
+        "invoice #",
+        "inv no",
+        "bill no",
+        "invoice number",
+        "voucher no",
+    ),
+    "invoice_date": ("invoice date", "bill date", "date", "dated", "issued on"),
+    "gstin_supplier": ("supplier gstin", "gstin", "seller gstin", "gst no", "gstin/uin"),
+    "gstin_buyer": ("buyer gstin", "recipient gstin", "customer gstin"),
+    "total_amount": ("grand total", "total amount", "net payable", "invoice total", "total"),
+    "grand_total": ("grand total", "total amount", "net payable", "total", "po total"),
+    "subtotal": ("subtotal", "sub total", "taxable value", "taxable amount", "gross amount"),
+    "cgst": ("cgst", "central gst"),
+    "sgst": ("sgst", "state gst"),
+    "hsn_code": ("hsn", "hsn/sac", "hsn code", "sac code"),
+    "full_name": ("name", "full name", "cardholder", "applicant", "patient", "taxpayer"),
+    "patient_name": ("patient", "patient name", "name"),
+    "doctor_name": ("doctor", "dr.", "physician", "consultant"),
+    "clinic_name": ("clinic", "hospital", "phc", "medical centre"),
+    "diagnosis": ("diagnosis", "dx", "symptoms", "chief complaint", "impression"),
+    "follow_up_date": ("follow up", "follow-up", "review", "next visit"),
+    "pan_number": ("pan", "pan number", "permanent account number"),
+    "aadhaar_number": ("aadhaar", "aadhar", "uid", "aadhaar number"),
+    "dob": ("dob", "date of birth", "birth date"),
+    "dob_or_yob": ("dob", "yob", "date of birth", "year of birth"),
+    "pin_code": ("pin", "pincode", "pin code", "postal code"),
+    "ifsc_code": ("ifsc", "ifsc code"),
+    "account_holder": ("account holder", "customer name", "name"),
+    "opening_balance": ("opening balance", "op bal"),
+    "closing_balance": ("closing balance", "cl bal", "available balance"),
+    "upi_ref_id": ("utr", "upi ref", "transaction id", "txn id", "rrn"),
+    "amount_inr": ("amount", "paid", "total"),
+}
+
+
+def get_document_workflow_templates() -> list[dict[str, Any]]:
+    """Return all built-in Sarvam-parity Indian Document AI workflow templates."""
+    return [
+        {
+            "id": tpl["id"],
+            "name": tpl["name"],
+            "category": tpl["category"],
+            "schema_mode": tpl["schema_mode"],
+            "description": tpl["description"],
+            "fields": [dict(f) for f in tpl["fields"]],
+        }
+        for tpl in DOCUMENT_WORKFLOW_TEMPLATES
+    ]
+
+
+def parse_page_range(page_range: str | None, max_pages: int) -> list[int]:
+    """Parse 1-based page selection specs like '1-3', '2', or '1,4-5' cleanly."""
+    if max_pages < 1:
+        raise DocumentValidationError("Document contains zero pages", status_code=400)
+    raw = (page_range or "").strip().lower()
+    if not raw or raw == "all":
+        return list(range(1, max_pages + 1))
+
+    pages: set[int] = set()
+    for part in raw.split(","):
+        token = part.strip()
+        if not token:
+            raise DocumentValidationError(
+                f"Invalid page_range token in {page_range!r}", status_code=400
+            )
+        if "-" in token:
+            pieces = token.split("-", 1)
+            if not pieces[0].isdigit() or not pieces[1].isdigit():
+                raise DocumentValidationError(
+                    f"Invalid page_range span {token!r}; use 1-3 format", status_code=400
+                )
+            start, end = int(pieces[0]), int(pieces[1])
+            if start < 1 or end < start or end > max_pages:
+                raise DocumentValidationError(
+                    f"Page range {start}-{end} out of bounds for {max_pages}-page document",
+                    status_code=400,
+                )
+            pages.update(range(start, end + 1))
+        else:
+            if not token.isdigit():
+                raise DocumentValidationError(
+                    f"Invalid page number {token!r}", status_code=400
+                )
+            p = int(token)
+            if p < 1 or p > max_pages:
+                raise DocumentValidationError(
+                    f"Page {p} out of bounds for {max_pages}-page document",
+                    status_code=400,
+                )
+            pages.add(p)
+
+    return sorted(pages)
+
+
+def safe_extract_zip_entries(data: bytes) -> list[tuple[str, bytes]]:
+    """Safely extract document members from a ZIP bundle in RAM (zip-slip & bomb guarded)."""
+    if not data.startswith(b"PK\x03\x04"):
+        raise DocumentValidationError("Payload is not a valid ZIP archive", status_code=415)
+    entries: list[tuple[str, bytes]] = []
+    running_bytes = 0
+    try:
+        with zipfile.ZipFile(io.BytesIO(data), "r") as zf:
+            infolist = zf.infolist()
+            header_total = sum(max(0, info.file_size) for info in infolist)
+            if header_total > MAX_ZIP_ARCHIVE_UNCOMPRESSED_BYTES:
+                raise DocumentValidationError(
+                    "ZIP uncompressed size exceeds 15 MB safety limit",
+                    status_code=413,
+                )
+            for info in infolist:
+                raw_name = info.filename
+                if not raw_name or "\\" in raw_name or raw_name.startswith("/"):
+                    raise DocumentValidationError(
+                        f"Blocked unsafe ZIP member path: {raw_name!r}", status_code=415
+                    )
+                posix = PurePosixPath(raw_name)
+                if posix.is_absolute() or ".." in posix.parts or ":" in raw_name:
+                    raise DocumentValidationError(
+                        f"Blocked zip-slip traversal entry: {raw_name!r}", status_code=415
+                    )
+                if info.is_dir() or raw_name.endswith("/"):
+                    continue
+                if "__MACOSX" in posix.parts or posix.name.startswith("._"):
+                    continue
+                if len(entries) >= MAX_ZIP_ENTRIES:
+                    raise DocumentValidationError(
+                        f"ZIP contains too many files (max {MAX_ZIP_ENTRIES})", status_code=413
+                    )
+                buf = bytearray()
+                with zf.open(info, "r") as member_fp:
+                    while True:
+                        chunk = member_fp.read(65536)
+                        if not chunk:
+                            break
+                        running_bytes += len(chunk)
+                        if running_bytes > MAX_ZIP_ARCHIVE_UNCOMPRESSED_BYTES:
+                            raise DocumentValidationError(
+                                "ZIP stream exceeded 15 MB decompressed RAM budget",
+                                status_code=413,
+                            )
+                        buf.extend(chunk)
+                member_bytes = bytes(buf)
+                if not member_bytes:
+                    continue
+                entries.append((posix.name, member_bytes))
+    except DocumentValidationError:
+        raise
+    except Exception as exc:
+        raise DocumentValidationError(f"Invalid ZIP archive: {exc}", status_code=415) from exc
+
+    if not entries:
+        raise DocumentValidationError(
+            "ZIP archive contained zero readable document files", status_code=400
+        )
+    return entries
+
+
+def _norm_key(key: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "_", key.strip().lower()).strip("_")
+
+
+def _extract_field_from_analysis(
+    spec: dict[str, Any],
+    *,
+    analysis: DocumentAnalysisResult,
+    redact_pii: bool,
+) -> dict[str, Any]:
+    raw_name = str(spec.get("name", "")).strip()
+    desc = str(spec.get("description", "")).strip()
+    field_type = str(spec.get("type", "string")).strip().lower() or "string"
+    norm_name = _norm_key(raw_name)
+    aliases = _FIELD_ALIAS_MAP.get(norm_name, ())
+
+    kv_norm = {_norm_key(k): (k, v) for k, v in analysis.fields.items()}
+    matched_val: str | None = None
+    confidence = 0.0
+    snippet = ""
+
+    # 1. Direct normalized KV key or exact alias hit
+    candidate_keys = [norm_name, *(_norm_key(a) for a in aliases)]
+    for ck in candidate_keys:
+        if ck in kv_norm and kv_norm[ck][1].strip():
+            matched_val = kv_norm[ck][1].strip()
+            confidence = 0.96
+            snippet = f"{kv_norm[ck][0]}: {matched_val}"
+            break
+
+    # 2. Substring match over extracted KV keys & table cells
+    if matched_val is None:
+        name_words = [w for w in re.split(r"[_\s]+", norm_name) if len(w) >= 3]
+        for k_norm, (orig_k, orig_v) in kv_norm.items():
+            if not orig_v.strip():
+                continue
+            if norm_name in k_norm or k_norm in norm_name or (
+                name_words and all(w in k_norm for w in name_words)
+            ):
+                matched_val = orig_v.strip()
+                confidence = 0.88
+                snippet = f"{orig_k}: {matched_val}"
+                break
+
+    if matched_val is None and analysis.tables:
+        for tbl in analysis.tables:
+            hdrs = [str(h) for h in tbl.get("headers", [])]
+            rows = tbl.get("rows", [])
+            for r in rows:
+                if len(r) >= 2:
+                    rk = _norm_key(str(r[0]))
+                    rv = str(r[1]).strip()
+                    if rv and any(ck and ck in rk for ck in candidate_keys):
+                        matched_val = rv
+                        confidence = 0.85
+                        snippet = f"{r[0]}: {rv}"
+                        break
+                for ci, h in enumerate(hdrs):
+                    if ci < len(r) and str(r[ci]).strip():
+                        hk = _norm_key(h)
+                        if any(ck and ck in hk for ck in candidate_keys):
+                            matched_val = str(r[ci]).strip()
+                            confidence = 0.82
+                            snippet = f"{h}: {matched_val}"
+                            break
+                if matched_val is not None:
+                    break
+            if matched_val is not None:
+                break
+
+    # 3. Pattern/line fallback from scrubbed raw_text (never fabricate missing values!)
+    if matched_val is None:
+        lines = [ln.strip() for ln in analysis.raw_text.splitlines() if ln.strip()]
+        if "gstin" in norm_name:
+            m = re.search(r"\b[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]\b", analysis.raw_text)
+            if m:
+                matched_val = m.group(0)
+                confidence = 0.94
+                snippet = matched_val
+        elif "ifsc" in norm_name:
+            m = re.search(r"\b[A-Z]{4}0[A-Z0-9]{6}\b", analysis.raw_text)
+            if m:
+                matched_val = m.group(0)
+                confidence = 0.92
+                snippet = matched_val
+        elif "pin_code" in norm_name or "pincode" in norm_name:
+            m = re.search(r"(?:PIN|Pin|Postal)?\s*[:\-]?\s*\b([1-9][0-9]{5})\b", analysis.raw_text)
+            if m:
+                matched_val = m.group(1)
+                confidence = 0.84
+                snippet = m.group(0).strip()
+        elif "pan_number" in norm_name:
+            m = _PAN_RE.search(analysis.raw_text)
+            if m and not redact_pii:
+                matched_val = m.group(0)
+                confidence = 0.93
+                snippet = matched_val
+            elif "[REDACTED_PAN]" in analysis.raw_text:
+                matched_val = "[REDACTED_PAN]"
+                confidence = 0.91
+                snippet = "[REDACTED_PAN]"
+        elif "aadhaar" in norm_name and "[REDACTED_AADHAAR]" in analysis.raw_text:
+            matched_val = "[REDACTED_AADHAAR]"
+            confidence = 0.91
+            snippet = "[REDACTED_AADHAAR]"
+
+        if matched_val is None:
+            desc_tokens = [
+                t
+                for t in re.findall(r"[a-z0-9]{3,}", f"{raw_name} {desc}".lower())
+                if t not in _QA_STOPWORDS
+            ]
+            for ln in lines:
+                kv_m = _KV_LINE_RE.match(ln)
+                if kv_m:
+                    lk = _norm_key(kv_m.group(1))
+                    if any(dt in lk for dt in desc_tokens[:4]):
+                        matched_val = kv_m.group(2).strip()
+                        confidence = 0.78
+                        snippet = ln
+                        break
+
+    if matched_val is not None:
+        if redact_pii:
+            matched_val, _ = redact_document_pii(matched_val)
+            matched_val = normalize_redacted_placeholders(matched_val)
+            snippet, _ = redact_document_pii(snippet)
+            snippet = normalize_redacted_placeholders(snippet)
+
+    page: int | None = None
+    bbox: list[float] | None = None
+    if matched_val:
+        needle = matched_val.lower()
+        for box in analysis.bounding_boxes:
+            btxt = str(box.get("text", "")).lower()
+            fk = _norm_key(str(box.get("field_key", "")))
+            if (needle and needle in btxt) or (fk and fk in candidate_keys):
+                page = int(box.get("page", 1))
+                raw_bbox = box.get("bbox")
+                if isinstance(raw_bbox, list) and len(raw_bbox) == 4:
+                    bbox = [float(x) for x in raw_bbox]
+                break
+
+    return {
+        "name": raw_name,
+        "type": field_type,
+        "required": bool(spec.get("required", False)),
+        "value": matched_val,
+        "found": matched_val is not None,
+        "confidence": round(confidence, 3),
+        "page": page,
+        "bbox": bbox,
+        "source_snippet": snippet,
+    }
+
+
+def extract_structured_schema(
+    processor: DocumentAIProcessor,
+    *,
+    data: bytes,
+    filename: str = "document.txt",
+    fields_schema: list[dict[str, Any]] | None = None,
+    template_id: str | None = None,
+    target_lang: str = "hi",
+    domain: str = "general",
+    redact_pii: bool = True,
+    page_range: str | None = None,
+) -> dict[str, Any]:
+    """Extract custom schema fields strictly in RAM, returning explicit null when absent."""
+    t0 = time.perf_counter()
+    schema_list: list[dict[str, Any]] = []
+    resolved_template_id = (template_id or "").strip().lower()
+    schema_mode = "auto"
+
+    if resolved_template_id:
+        for tpl in DOCUMENT_WORKFLOW_TEMPLATES:
+            if tpl["id"] == resolved_template_id:
+                schema_list = [dict(f) for f in tpl["fields"]]
+                schema_mode = str(tpl.get("schema_mode", "auto"))
+                break
+        if not schema_list:
+            raise DocumentValidationError(
+                f"Unknown template_id {template_id!r}", status_code=400
+            )
+
+    if fields_schema:
+        cleaned_fields: list[dict[str, Any]] = []
+        for item in fields_schema:
+            fname = str(item.get("name", "")).strip()
+            if fname:
+                cleaned_fields.append(
+                    {
+                        "name": fname[:80],
+                        "description": str(item.get("description", ""))[:240],
+                        "type": str(item.get("type", "string"))[:32],
+                        "required": bool(item.get("required", False)),
+                    }
+                )
+        if cleaned_fields:
+            schema_list = cleaned_fields
+
+    if not schema_list:
+        raise DocumentValidationError(
+            "Provide at least one field in fields_schema or a valid template_id.",
+            status_code=400,
+        )
+
+    analysis = processor.process_document(
+        data=data,
+        filename=filename,
+        target_lang=target_lang,
+        domain=domain,
+        schema_mode=schema_mode,
+        page_range=page_range,
+        redact_pii=redact_pii,
+        translate=False,
+        generate_audio=False,
+    )
+
+    details = [
+        _extract_field_from_analysis(spec, analysis=analysis, redact_pii=redact_pii)
+        for spec in schema_list
+    ]
+    extracted = {item["name"]: item["value"] for item in details}
+
+    return {
+        "filename": analysis.filename,
+        "detected_format": analysis.detected_format,
+        "page_count": analysis.page_count,
+        "doc_category": analysis.doc_category,
+        "template_id": resolved_template_id or "custom",
+        "schema_fields": schema_list,
+        "extracted": extracted,
+        "field_details": details,
+        "fields_found": sum(1 for item in details if item["found"]),
+        "fields_total": len(details),
+        "raw_text": analysis.raw_text,
+        "markdown": analysis.markdown,
+        "tables": analysis.tables,
+        "validation_report": analysis.validation_report,
+        "bounding_boxes": analysis.bounding_boxes,
+        "page_previews": analysis.page_previews,
+        "redacted_pii": redact_pii,
+        "redacted_count": analysis.redacted_count,
+        "bytes_stored_on_disk": 0,
+        "dpdp_compliant": True,
+        "processing_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+    }
+
+
+def _score_text_against_categories(
+    text: str,
+    *,
+    doc_category: str = "",
+    categories: list[dict[str, str]],
+) -> dict[str, Any]:
+    lowered = text.lower()
+    text_tokens = set(re.findall(r"[a-z0-9_]{2,}", lowered))
+    scored: list[dict[str, Any]] = []
+
+    for cat in categories:
+        ctype = str(cat.get("type", "")).strip()
+        cdesc = str(cat.get("description", "")).strip()
+        if not ctype:
+            continue
+        type_words = set(re.findall(r"[a-z0-9]{2,}", ctype.lower()))
+        desc_words = {
+            w for w in re.findall(r"[a-z0-9]{2,}", cdesc.lower()) if w not in _QA_STOPWORDS
+        }
+        keywords = type_words | desc_words
+        hits = sorted(keywords & text_tokens)
+        phrase_bonus = 2.5 if ctype.lower().replace("_", " ") in lowered else 0.0
+        cat_bonus = 2.0 if doc_category and (
+            _norm_key(doc_category) == _norm_key(ctype)
+            or _norm_key(ctype) in _norm_key(doc_category)
+        ) else 0.0
+        raw_score = len(hits) * 1.4 + phrase_bonus + cat_bonus
+        scored.append(
+            {
+                "type": ctype,
+                "raw_score": raw_score,
+                "matched_signals": hits[:8],
+            }
+        )
+
+    if not scored:
+        raise DocumentValidationError(
+            "Provide at least one category with a non-empty type.", status_code=400
+        )
+
+    max_raw = max(item["raw_score"] for item in scored)
+    exp_weights = [
+        math.exp(min(12.0, item["raw_score"] - max_raw)) if max_raw > 0 else 1.0
+        for item in scored
+    ]
+    denom = sum(exp_weights) or 1.0
+    results: list[dict[str, Any]] = []
+    for item, weight in zip(scored, exp_weights, strict=True):
+        results.append(
+            {
+                "type": item["type"],
+                "confidence": round(weight / denom, 3),
+                "matched_signals": item["matched_signals"],
+                "_raw": item["raw_score"],
+            }
+        )
+    results.sort(key=lambda r: (-r["_raw"], -r["confidence"], r["type"]))
+    top = results[0]
+    signals_txt = ", ".join(top["matched_signals"]) if top["matched_signals"] else "layout cues"
+    pct = int(round(top["confidence"] * 100))
+    reasoning = (
+        f"Classified as {top['type']} ({pct}% confidence) based on signals: {signals_txt}."
+    )
+    clean_scores = [
+        {k: v for k, v in r.items() if k != "_raw"}
+        for r in results
+    ]
+    return {
+        "predicted_type": top["type"],
+        "confidence": top["confidence"],
+        "reasoning": reasoning,
+        "matched_signals": top["matched_signals"],
+        "scores": clean_scores,
+    }
+
+
+def classify_document_custom(
+    processor: DocumentAIProcessor,
+    *,
+    data: bytes,
+    filename: str = "document.txt",
+    categories: list[dict[str, str]] | None = None,
+    redact_pii: bool = True,
+    page_range: str | None = None,
+) -> dict[str, Any]:
+    """Classify an uploaded document into caller-defined or default categories with confidence."""
+    t0 = time.perf_counter()
+    cat_list = categories if categories else [dict(c) for c in _DEFAULT_CLASSIFY_CATEGORIES]
+    analysis = processor.process_document(
+        data=data,
+        filename=filename,
+        target_lang="en",
+        redact_pii=redact_pii,
+        translate=False,
+        generate_audio=False,
+        page_range=page_range,
+    )
+    classification = _score_text_against_categories(
+        analysis.raw_text,
+        doc_category=analysis.doc_category,
+        categories=cat_list,
+    )
+    return {
+        "filename": analysis.filename,
+        "detected_format": analysis.detected_format,
+        "page_count": analysis.page_count,
+        "doc_category": analysis.doc_category,
+        **classification,
+        "redacted_pii": redact_pii,
+        "redacted_count": analysis.redacted_count,
+        "bytes_stored_on_disk": 0,
+        "dpdp_compliant": True,
+        "processing_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+    }
+
+
+_NEW_DOC_START_RE = re.compile(
+    r"\b(?:tax invoice|gst invoice|medical prescription|opd slip|aadhaar card|"
+    r"income tax department|bank statement|leave and license|rent agreement|"
+    r"page\s*1\s*(?:of|/)|govt\.?\s*circular)\b",
+    re.I,
+)
+
+
+def split_document_bundle(
+    processor: DocumentAIProcessor,
+    *,
+    data: bytes,
+    filename: str = "bundle.pdf",
+    categories: list[dict[str, str]] | None = None,
+    redact_pii: bool = True,
+) -> dict[str, Any]:
+    """Split a multi-page PDF or ZIP bundle into contiguous classified document segments."""
+    t0 = time.perf_counter()
+    cat_list = categories if categories else [dict(c) for c in _DEFAULT_CLASSIFY_CATEGORIES]
+    page_items: list[dict[str, Any]] = []
+    redacted_total = 0
+
+    if data.startswith(b"PK\x03\x04") and filename.lower().endswith(".zip"):
+        entries = safe_extract_zip_entries(data)
+        for idx, (entry_name, entry_bytes) in enumerate(entries, start=1):
+            sub_res = processor.process_document(
+                data=entry_bytes,
+                filename=entry_name,
+                target_lang="en",
+                redact_pii=redact_pii,
+                translate=False,
+                generate_audio=False,
+            )
+            redacted_total += sub_res.redacted_count
+            page_items.append(
+                {
+                    "page": idx,
+                    "source_name": entry_name,
+                    "text": sub_res.raw_text,
+                    "markdown": sub_res.markdown,
+                    "doc_category": sub_res.doc_category,
+                }
+            )
+    else:
+        fmt = detect_document_format(data, filename)
+        if fmt == "pdf":
+            records, _, _ = processor._extract_pdf_page_records(data)
+            for rec in records:
+                txt = str(rec["text"])
+                if redact_pii:
+                    txt, rn = redact_document_pii(txt)
+                    redacted_total += rn
+                    txt = normalize_redacted_placeholders(txt)
+                blocks, _, _ = parse_document_layout(txt)
+                cat = classify_document_category(txt, fmt="pdf")
+                page_items.append(
+                    {
+                        "page": int(rec["page"]),
+                        "source_name": filename,
+                        "text": txt,
+                        "markdown": render_blocks_markdown(blocks),
+                        "doc_category": cat,
+                    }
+                )
+        else:
+            single = processor.process_document(
+                data=data,
+                filename=filename,
+                target_lang="en",
+                redact_pii=redact_pii,
+                translate=False,
+                generate_audio=False,
+            )
+            redacted_total += single.redacted_count
+            page_items.append(
+                {
+                    "page": 1,
+                    "source_name": filename,
+                    "text": single.raw_text,
+                    "markdown": single.markdown,
+                    "doc_category": single.doc_category,
+                }
+            )
+
+    per_page: list[dict[str, Any]] = []
+    for item in page_items:
+        cls = _score_text_against_categories(
+            item["text"],
+            doc_category=item["doc_category"],
+            categories=cat_list,
+        )
+        starts_new = bool(_NEW_DOC_START_RE.search(item["text"][:300]))
+        per_page.append(
+            {
+                "page": item["page"],
+                "source_name": item["source_name"],
+                "document_type": cls["predicted_type"],
+                "confidence": cls["confidence"],
+                "reasoning": cls["reasoning"],
+                "starts_new_doc": starts_new,
+                "preview_text": item["text"][:280].strip(),
+                "markdown": item["markdown"],
+            }
+        )
+
+    segments: list[dict[str, Any]] = []
+    for idx, pg in enumerate(per_page):
+        can_merge = (
+            segments
+            and segments[-1]["document_type"] == pg["document_type"]
+            and not (pg["starts_new_doc"] and idx > 0)
+        )
+        if can_merge:
+            seg = segments[-1]
+            seg["end_page"] = pg["page"]
+            seg["page_count"] += 1
+            seg["markdown"] = (seg["markdown"] + "\n\n---\n\n" + pg["markdown"]).strip()
+            seg["confidence"] = round(
+                (seg["confidence"] * (seg["page_count"] - 1) + pg["confidence"])
+                / seg["page_count"],
+                3,
+            )
+        else:
+            segments.append(
+                {
+                    "segment_index": len(segments) + 1,
+                    "document_type": pg["document_type"],
+                    "start_page": pg["page"],
+                    "end_page": pg["page"],
+                    "page_count": 1,
+                    "confidence": pg["confidence"],
+                    "reasoning": pg["reasoning"],
+                    "preview_text": pg["preview_text"],
+                    "markdown": pg["markdown"],
+                }
+            )
+
+    return {
+        "filename": filename[:160],
+        "total_pages": len(per_page),
+        "segment_count": len(segments),
+        "segments": segments,
+        "per_page": [
+            {k: v for k, v in p.items() if k != "markdown"}
+            for p in per_page
+        ],
+        "redacted_pii": redact_pii,
+        "redacted_count": redacted_total,
+        "bytes_stored_on_disk": 0,
+        "dpdp_compliant": True,
+        "processing_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+    }
+
+
+def translate_document_batch(
+    processor: DocumentAIProcessor,
+    *,
+    data: bytes | None = None,
+    filename: str = "document.txt",
+    extracted_markdown: str = "",
+    target_langs: list[str],
+    domain: str = "general",
+    redact_pii: bool = True,
+    page_range: str | None = None,
+    mt_stage: BaseMT | None = None,
+) -> dict[str, Any]:
+    """Extract once and translate a document into 1-5 target Indian languages strictly in RAM."""
+    t0 = time.perf_counter()
+    clean_targets: list[str] = []
+    seen_codes: set[str] = set()
+    for raw_t in target_langs:
+        tok = raw_t.strip()
+        if not tok:
+            continue
+        match = processor.resolver.resolve(tok)
+        if match.language.code not in seen_codes:
+            seen_codes.add(match.language.code)
+            clean_targets.append(match.language.code)
+    if not clean_targets or len(clean_targets) > MAX_TRANSLATE_BATCH_LANGS:
+        raise DocumentValidationError(
+            f"Provide 1 to {MAX_TRANSLATE_BATCH_LANGS} target languages.",
+            status_code=400,
+        )
+
+    parsed_domain = processor.tone_adapter.parse_domain(domain).value
+    if data:
+        src_doc = processor.process_document(
+            data=data,
+            filename=filename,
+            target_lang=clean_targets[0],
+            domain=domain,
+            redact_pii=redact_pii,
+            translate=False,
+            generate_audio=False,
+            page_range=page_range,
+        )
+        src_markdown = src_doc.markdown
+        src_raw = src_doc.raw_text
+        src_flores = src_doc.src_lang_flores
+        doc_category = src_doc.doc_category
+        page_count = src_doc.page_count
+        redacted_count = src_doc.redacted_count
+        bounding_boxes = src_doc.bounding_boxes
+        page_previews = src_doc.page_previews
+        tables = src_doc.tables
+        fields = src_doc.fields
+    elif extracted_markdown.strip():
+        src_raw = extracted_markdown.strip()
+        redacted_count = 0
+        if redact_pii:
+            src_raw, redacted_count = redact_document_pii(src_raw)
+        src_raw = normalize_redacted_placeholders(src_raw)
+        blocks_only, fields, _ = parse_document_layout(src_raw)
+        src_markdown = render_blocks_markdown(blocks_only)
+        tables = [
+            b.table.to_dict()
+            for b in blocks_only
+            if b.kind == "table" and b.table is not None
+        ]
+        src_flores = detect_script_flores(src_raw)
+        doc_category = "DIGITAL_DOC"
+        page_count = 1
+        bounding_boxes = processor._synthesize_text_bboxes(src_raw, page=1)
+        page_previews = []
+    else:
+        raise DocumentValidationError(
+            "Provide either a document file or extracted_markdown for batch translation.",
+            status_code=400,
+        )
+
+    blocks, fields_parsed, _ = parse_document_layout(src_markdown or src_raw)
+    if not fields:
+        fields = fields_parsed
+
+    translations: dict[str, dict[str, Any]] = {}
+    for code in clean_targets:
+        tgt_lang = processor.resolver.resolve(code).language
+        if mt_stage is not None:
+            tx_blocks, tx_fields = processor._translate_blocks(
+                blocks=blocks,
+                fields=fields,
+                mt_stage=mt_stage,
+                src_flores=src_flores,
+                tgt_flores=tgt_lang.flores_code,
+                domain=parsed_domain,
+            )
+        else:
+            tx_blocks, tx_fields = blocks, fields
+        tx_tables = [b.table for b in tx_blocks if b.kind == "table" and b.table is not None]
+        tx_markdown = normalize_redacted_placeholders(render_blocks_markdown(tx_blocks))
+        if redact_pii:
+            tx_markdown = normalize_redacted_placeholders(redact_document_pii(tx_markdown)[0])
+        tx_html = render_blocks_html(tx_blocks)
+        tx_csv = _tables_to_csv(tx_tables)
+        tx_plain = "\n".join(
+            b.text for b in tx_blocks if b.kind != "table" and b.text.strip()
+        ).strip() or tx_markdown
+        translations[tgt_lang.code] = {
+            "target_lang": tgt_lang.code,
+            "target_language_name": tgt_lang.name,
+            "target_native_name": (
+                tgt_lang.nativeName
+                if hasattr(tgt_lang, "nativeName")
+                else tgt_lang.native_name
+            ),
+            "flores_code": tgt_lang.flores_code,
+            "translated_text": tx_plain,
+            "translated_markdown": tx_markdown,
+            "translated_html": tx_html,
+            "translated_csv": tx_csv,
+            "translated_tables": [t.to_dict() for t in tx_tables],
+            "translated_fields": tx_fields,
+        }
+
+    return {
+        "filename": filename[:160],
+        "page_count": page_count,
+        "doc_category": doc_category,
+        "source_flores": src_flores,
+        "source_markdown": src_markdown,
+        "source_fields": fields,
+        "source_tables": tables,
+        "bounding_boxes": bounding_boxes,
+        "page_previews": page_previews,
+        "target_langs": clean_targets,
+        "translations": translations,
+        "redacted_pii": redact_pii,
+        "redacted_count": redacted_count,
+        "bytes_stored_on_disk": 0,
+        "dpdp_compliant": True,
         "processing_ms": round((time.perf_counter() - t0) * 1000.0, 2),
     }

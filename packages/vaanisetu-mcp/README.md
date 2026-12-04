@@ -4,12 +4,14 @@ Zero-dependency Model Context Protocol (MCP) server & CLI (`Node.js >= 18`) for 
 
 ## Features
 - **Zero third-party npm dependencies** (`node:fs`, `node:path`, `node:readline`, native `fetch`, `FormData`, `Blob`).
-- Exposes 5 MCP tools via stdio JSON-RPC 2.0:
+- Exposes 7 MCP tools via stdio JSON-RPC 2.0:
   1. `vaanisetu_resolve_hometown` — map any city/district/hometown (`Varanasi`, `Coimbatore`, `Guwahati`) to language code, FLORES-200 script, and recommended speaker.
   2. `vaanisetu_translate_audio` — upload `.wav`/`.ogg`/`.mp3`/`.m4a`/`.webm` voice notes in RAM (`0` bytes on disk) to `POST /v1/s2s/translate-audio`.
   3. `vaanisetu_process_document` — extract Markdown, Page-First relevance index, DPDP-masked text/tables, normalized `[x0, y0, x1, y1]` bounding boxes, and Indian language translation via `POST /v1/documents/process`.
   4. `vaanisetu_ask_document` — multilingual voice/text Q&A grounded on extracted document text via `POST /v1/documents/qa`.
   5. `vaanisetu_pack_catalog` — inspect offline downloadable INT8/ONNX model packs via `GET /v1/edge/packs`.
+  6. `vaanisetu_classify_document` — classify uploaded documents strictly in RAM into custom `{type, description}` categories with confidence score and reasoning via `POST /v1/documents/classify`.
+  7. `vaanisetu_split_document` — split multi-page PDF or ZIP document bundles strictly in RAM into contiguous typed page segments via `POST /v1/documents/split`.
 
 ## Environment Variables
 - `VAANISETU_API_URL` (default: `http://127.0.0.1:8000`)

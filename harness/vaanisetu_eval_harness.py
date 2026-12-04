@@ -1,4 +1,4 @@
-"""VaaniSetu 9-Gate Autonomous Evaluation, Security & Release Readiness Harness.
+"""VaaniSetu 10-Gate Autonomous Evaluation, Security & Release Readiness Harness.
 
 Gates:
   1. Static analysis (`ruff`), zero-warning `pytest`, and repo footprint (< 20 MB tracked source).
@@ -10,6 +10,7 @@ Gates:
   7. Document AI E2E audit (PDF/table/KV, DPDP PII masking, XSS escape, 415 block, 24 kHz TTS).
   8. Blur restoration, Indian checksums (Verhoeff/PAN/GSTIN/tax math), Office & Scene router.
   9. BBox & Page-First Indexer, Voice-Note S2S (/v1/s2s/translate-audio), Intents & vaanisetu-mcp.
+ 10. 5-Pillar Doc AI (Extract/Classify/Split/Translate), XLSX, 7-Tool MCP & Paused Mobile CI.
 """
 
 from __future__ import annotations
@@ -624,6 +625,7 @@ class VaaniSetuEvalHarness:
             self.gate_7_document_ai(),
             self.gate_8_blur_id_scene(),
             self.gate_9_multimodal_viral_and_mcp(),
+            self.gate_10_sarvam_doc_ai_5_pillars(),
         ]
         final_report = HarnessReport(
             mode=self.mode,
@@ -1124,9 +1126,192 @@ class VaaniSetuEvalHarness:
         )
 
 
+    def gate_10_sarvam_doc_ai_5_pillars(self) -> GateResult:
+        """Gate 10: 5-pillar Doc AI, XLSX export, 7-tool MCP & Mobile CI pause."""
+        t0 = time.perf_counter()
+        import fitz  # noqa: PLC0415
+        import openpyxl  # noqa: PLC0415
+        import yaml  # noqa: PLC0415
+        from fastapi.testclient import TestClient  # noqa: PLC0415
+
+        from backend.api.ws_stream import create_app  # noqa: PLC0415
+        from backend.pipeline.local_rtx_profile import build_mock_runtime  # noqa: PLC0415
+
+        mock_rt = build_mock_runtime()
+        app = create_app(runtime=mock_rt)
+
+        sample_invoice = (
+            b"# Tax Invoice\n"
+            b"Invoice No: INV-2026-101\n"
+            b"Supplier GSTIN: 27AAACM1234F1Z5\n"
+            b"Accounts Phone: +91-9810012345\n"
+            b"Total Amount: INR 11,800\n"
+        )
+        schema_json = json.dumps(
+            [
+                {"name": "invoice_number", "description": "Invoice ID", "required": True},
+                {"name": "total_amount", "description": "Total payable", "required": True},
+                {"name": "missing_po_ref", "description": "Optional missing PO"},
+            ]
+        )
+        cats_json = json.dumps(
+            [
+                {"type": "GST_INVOICE", "description": "Tax invoice GSTIN invoice amount"},
+                {"type": "MEDICAL_PRESCRIPTION", "description": "OPD doctor dosage tablets"},
+            ]
+        )
+
+        bundle_pdf = fitz.open()
+        p1 = bundle_pdf.new_page()
+        p1.insert_text(
+            (40, 60),
+            "TAX INVOICE\nInvoice No: BF-88\nGSTIN: 27AAACM1234F1Z5\nTotal: INR 5000",
+        )
+        p2 = bundle_pdf.new_page()
+        p2.insert_text(
+            (40, 60),
+            "MEDICAL PRESCRIPTION\nOPD Slip\nPatient Name: Asha Devi\nTab Paracetamol 650mg",
+        )
+        bundle_bytes = bundle_pdf.tobytes()
+        bundle_pdf.close()
+
+        extract_ok = False
+        null_absent_ok = False
+        classify_ok = False
+        split_ok = False
+        translate_batch_ok = False
+        xlsx_ok = False
+
+        with TestClient(app) as client:
+            ext_resp = client.post(
+                "/v1/documents/extract",
+                files={"file": ("inv.txt", sample_invoice, "text/plain")},
+                data={"fields_schema": schema_json, "redact_pii": "true"},
+            )
+            if ext_resp.status_code == 200:
+                ed = ext_resp.json()
+                extracted = ed.get("extracted", {})
+                extract_ok = (
+                    ed.get("bytes_stored_on_disk") == 0
+                    and extracted.get("invoice_number") == "INV-2026-101"
+                    and bool(extracted.get("total_amount"))
+                )
+                null_absent_ok = (
+                    "missing_po_ref" in extracted and extracted["missing_po_ref"] is None
+                )
+
+            cls_resp = client.post(
+                "/v1/documents/classify",
+                files={"file": ("inv.txt", sample_invoice, "text/plain")},
+                data={"categories": cats_json, "redact_pii": "true"},
+            )
+            if cls_resp.status_code == 200:
+                cd = cls_resp.json()
+                classify_ok = (
+                    cd.get("predicted_type") == "GST_INVOICE"
+                    and float(cd.get("confidence", 0.0)) > 0.5
+                    and "9810012345" not in str(cd.get("reasoning", ""))
+                )
+
+            split_resp = client.post(
+                "/v1/documents/split",
+                files={"file": ("bundle.pdf", bundle_bytes, "application/pdf")},
+                data={"categories": cats_json, "redact_pii": "true"},
+            )
+            if split_resp.status_code == 200:
+                sd = split_resp.json()
+                split_ok = sd.get("total_pages") == 2 and sd.get("segment_count") >= 2
+
+            batch_resp = client.post(
+                "/v1/documents/translate-batch",
+                files={"file": ("inv.txt", sample_invoice, "text/plain")},
+                data={"target_langs": '["hi","ta","bn"]', "redact_pii": "true"},
+            )
+            if batch_resp.status_code == 200:
+                bd = batch_resp.json()
+                tx_map = bd.get("translations", {})
+                translate_batch_ok = set(tx_map.keys()) == {"hi", "ta", "bn"} and all(
+                    "[REDACTED_PHONE]" in str(v.get("translated_markdown", ""))
+                    for v in tx_map.values()
+                )
+
+            xlsx_resp = client.post(
+                "/v1/documents/export",
+                json={
+                    "export_format": "xlsx",
+                    "filename": "inv_export",
+                    "target_lang": "hi",
+                    "target_language_name": "Hindi",
+                    "markdown": "# Summary\n| Item | INR |\n| Servo | 11800 |\n",
+                    "fields": {"Invoice": "INV-2026-101"},
+                },
+            )
+            disk_ok = xlsx_resp.headers.get("x-vaanisetu-disk-bytes") == "0"
+            if xlsx_resp.status_code == 200 and disk_ok:
+                wb = openpyxl.load_workbook(io.BytesIO(xlsx_resp.content))
+                xlsx_ok = (
+                    xlsx_resp.content[:2] == b"PK"
+                    and "Extracted Fields" in wb.sheetnames
+                    and "Table 1" in wb.sheetnames
+                )
+                wb.close()
+
+        mcp_src = (
+            self.repo_root / "packages" / "vaanisetu-mcp" / "src" / "server.mjs"
+        ).read_text(encoding="utf-8")
+        mcp_7_tools_ok = (
+            "vaanisetu_classify_document" in mcp_src and "vaanisetu_split_document" in mcp_src
+        )
+
+        mobile_wf_path = self.repo_root / ".github" / "workflows" / "build_mobile.yml"
+        wf_data = yaml.safe_load(mobile_wf_path.read_text(encoding="utf-8")) or {}
+        on_section = wf_data.get("on", wf_data.get(True, {}))
+        push_cfg = on_section.get("push", {}) if isinstance(on_section, dict) else {}
+        mobile_ci_paused_ok = (
+            isinstance(on_section, dict)
+            and "workflow_dispatch" in on_section
+            and "branches" not in push_cfg
+            and "tags" in push_cfg
+        )
+
+        passed = all(
+            (
+                extract_ok,
+                null_absent_ok,
+                classify_ok,
+                split_ok,
+                translate_batch_ok,
+                xlsx_ok,
+                mcp_7_tools_ok,
+                mobile_ci_paused_ok,
+            )
+        )
+        return GateResult(
+            gate_id="gate_10",
+            name="5-Pillar Doc AI, XLSX Export, 7-Tool MCP & Paused Mobile CI",
+            passed=passed,
+            duration_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+            summary=(
+                f"extract={extract_ok}, null_absent={null_absent_ok}, "
+                f"classify={classify_ok}, split={split_ok}, batch_tx={translate_batch_ok}, "
+                f"xlsx={xlsx_ok}, mcp7={mcp_7_tools_ok}, mobile_paused={mobile_ci_paused_ok}"
+            ),
+            details={
+                "extract_ok": extract_ok,
+                "null_absent_ok": null_absent_ok,
+                "classify_ok": classify_ok,
+                "split_ok": split_ok,
+                "translate_batch_ok": translate_batch_ok,
+                "xlsx_ok": xlsx_ok,
+                "mcp_7_tools_ok": mcp_7_tools_ok,
+                "mobile_ci_paused_ok": mobile_ci_paused_ok,
+            },
+        )
+
+
 def build_cli_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Run VaaniSetu Google-grade 9-gate evaluation & security harness."
+        description="Run VaaniSetu Google-grade 10-gate evaluation & security harness."
     )
     parser.add_argument("--mode", choices=["local", "live"], default="local")
     parser.add_argument("--backend-url", default="")

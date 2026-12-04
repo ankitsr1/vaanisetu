@@ -162,6 +162,10 @@ class S2SWebSocketClient {
   double rollingRttMs = 80.0;
   bool autoEdgeFailoverTriggered = false;
 
+  static final Set<String> _warmedBaseUris = <String>{};
+
+  static void resetWarmupCacheForTest() => _warmedBaseUris.clear();
+
   static Uri buildStreamUri({
     required String baseUrl,
     String? hometown,
@@ -268,6 +272,10 @@ class S2SWebSocketClient {
         error: 'No server URL configured.',
       );
     }
+    final originKey = '${baseUri.toString()}::${apiKey?.trim() ?? ''}';
+    if (client == null && _warmedBaseUris.contains(originKey)) {
+      return probeServerHealth(baseUrl, apiKey: apiKey);
+    }
     final httpClient = client ?? http.Client();
     final ownsClient = client == null;
     final watch = Stopwatch()..start();
@@ -280,6 +288,9 @@ class S2SWebSocketClient {
           .get(baseUri.replace(path: '/warmup'), headers: headers)
           .timeout(timeout);
       if (resp.statusCode == 404 || resp.statusCode == 429) {
+        if (client == null && resp.statusCode == 429) {
+          _warmedBaseUris.add(originKey);
+        }
         resp = await httpClient
             .get(baseUri.replace(path: '/health'), headers: headers)
             .timeout(timeout);
@@ -294,8 +305,12 @@ class S2SWebSocketClient {
       }
       final data = jsonDecode(resp.body) as Map<String, dynamic>;
       final status = (data['status'] as String?) ?? '';
+      final reachable = status == 'ready' || status == 'warm' || status == 'ok';
+      if (client == null && reachable) {
+        _warmedBaseUris.add(originKey);
+      }
       return HealthProbeResult(
-        reachable: status == 'ready' || status == 'warm' || status == 'ok',
+        reachable: reachable,
         rttMs: watch.elapsedMilliseconds,
         brand: data['brand'] as String?,
         version: data['version'] as String?,

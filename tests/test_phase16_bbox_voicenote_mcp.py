@@ -310,9 +310,11 @@ def test_vaanisetu_mcp_stdio_and_tool_dispatch_with_api_key() -> None:
             for msg in (json.loads(line) for line in proc.stdout.splitlines() if line.strip())
             if "id" in msg
         }
-        assert responses[1]["result"]["serverInfo"]["version"] == "1.4.0"
+        assert responses[1]["result"]["serverInfo"]["version"] == "1.5.0"
         tool_names = [t["name"] for t in responses[2]["result"]["tools"]]
-        assert len(tool_names) == 5
+        assert len(tool_names) == 7
+        assert "vaanisetu_classify_document" in tool_names
+        assert "vaanisetu_split_document" in tool_names
         assert responses[3]["result"]["isError"] is False
         assert "Varanasi" in responses[3]["result"]["content"][0]["text"]
         assert responses[4]["result"]["isError"] is False

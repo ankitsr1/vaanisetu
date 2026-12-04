@@ -1,4 +1,4 @@
-# VaaniSetu Enterprise & OEM Integration Specification (`v1.4.0`)
+# VaaniSetu Enterprise & OEM Integration Specification (`v1.5.0`)
 
 > **Owner:** Quantum Mind Network (`https://www.quantummindnetwork.com`) · `ankit.srivastava@quantummindnetwork.com`  
 > **Deployment Topologies:** Mobile Offline SDK (Android/iOS FFI) · On-Premises Docker/L4 Appliance · Private Cloud WebSocket Relay
@@ -53,18 +53,26 @@ wss://<host>/v1/s2s/stream?hometown=Madurai&target_lang=ta&speaker=auto&tone=pol
 | `/v1/edge/packs` | `GET` | Serves verified SHA-256 mobile offline pack manifest (`phase3_pack_manifest.json`) | Rate-limited `120 req/min/IP` |
 | `/v1/feedback/preference` | `POST` | Text-only anonymized translation rating/correction (rejects audio payloads & auto-scrubs PII) | Optional opt-in (`telemetryOptIn`) |
 | `/v1/s2s/translate-audio` | `POST` | Multipart voice-note S2S translation (`.wav`/`.ogg`/`.mp3`/`.m4a`/`.webm`, `<= 10 MiB`, `<= 120s`), magic-byte guarded | `0 bytes` on disk · `415` on spoofed non-audio |
-| `/v1/documents/process` | `POST` | Multimodal Document AI returning Markdown, `page_index_summary`, `[x0, y0, x1, y1]` `bounding_boxes`, and RAM `page_previews` | `<= 15 MiB` · `0 bytes` on disk |
+| `/v1/documents/process` | `POST` | Multimodal Document AI returning Markdown, `page_index_summary`, `[x0, y0, x1, y1]` `bounding_boxes`, and RAM `page_previews` (supports PDF, images, Office, & `.zip` batch + `page_range`) | `<= 15 MiB` · `0 bytes` on disk |
+| `/v1/documents/templates` | `GET` | Lists 12 built-in Indian Document AI extraction templates (GST Invoice, Aadhaar, PAN, OPD Rx, Lab, PO, etc.) | Read-only · `0 bytes` on disk |
+| `/v1/documents/extract` | `POST` | Custom schema field extraction (`fields_schema` or `template_id`) returning `null` for missing values & linked bboxes | DPDP PII masked · `0 bytes` on disk |
+| `/v1/documents/classify` | `POST` | Zero-shot document classification against custom `{type, description}` categories with confidence & signals | `0 bytes` on disk |
+| `/v1/documents/split` | `POST` | Split multi-page PDF or verified `.zip` bundle into contiguous typed page segments | Zip-slip/bomb guarded · `0 B` disk |
+| `/v1/documents/translate-batch` | `POST` | Extract once and translate into `1–5` Indian languages simultaneously preserving PII redaction | `0 bytes` on disk |
+| `/v1/documents/export` | `POST` | Stateless RAM export to `.docx`, `.xlsx` (`openpyxl`), print-HTML, `.md`, `.json`, or `.csv` | `X-VaaniSetu-Disk-Bytes: 0` |
 
 ---
 
 ## 5. Agent & Developer MCP Integration (`packages/vaanisetu-mcp`)
 
-Run `npx vaanisetu-mcp` (`Node.js >= 18`, zero third-party npm dependencies) over stdio JSON-RPC 2.0 exposing 5 tools:
+Run `npx vaanisetu-mcp` (`Node.js >= 18`, zero third-party npm dependencies) over stdio JSON-RPC 2.0 exposing 7 tools:
 - `vaanisetu_resolve_hometown`
 - `vaanisetu_translate_audio`
 - `vaanisetu_process_document`
 - `vaanisetu_ask_document`
 - `vaanisetu_pack_catalog`
+- `vaanisetu_classify_document`
+- `vaanisetu_split_document`
 
 ---
 

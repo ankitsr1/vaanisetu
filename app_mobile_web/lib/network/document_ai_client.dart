@@ -20,6 +20,622 @@ enum DocSchemaMode {
   final String label;
 }
 
+enum DocStudioTask {
+  parse('parse', 'Parse'),
+  extract('extract', 'Extract'),
+  classify('classify', 'Classify'),
+  split('split', 'Split'),
+  translate('translate', 'Translate');
+
+  const DocStudioTask(this.apiValue, this.label);
+  final String apiValue;
+  final String label;
+}
+
+class DocSchemaFieldSpec {
+  const DocSchemaFieldSpec({
+    required this.name,
+    this.description = '',
+    this.type = 'string',
+    this.required = false,
+  });
+
+  final String name;
+  final String description;
+  final String type;
+  final bool required;
+
+  factory DocSchemaFieldSpec.fromJson(Map<String, dynamic> json) {
+    return DocSchemaFieldSpec(
+      name: (json['name'] as String?) ?? '',
+      description: (json['description'] as String?) ?? '',
+      type: (json['type'] as String?) ?? 'string',
+      required: json['required'] == true,
+    );
+  }
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'name': name,
+        'description': description,
+        'type': type,
+        'required': required,
+      };
+}
+
+class DocWorkflowTemplate {
+  const DocWorkflowTemplate({
+    required this.id,
+    required this.name,
+    required this.category,
+    required this.schemaMode,
+    required this.description,
+    required this.fields,
+  });
+
+  final String id;
+  final String name;
+  final String category;
+  final String schemaMode;
+  final String description;
+  final List<DocSchemaFieldSpec> fields;
+
+  factory DocWorkflowTemplate.fromJson(Map<String, dynamic> json) {
+    return DocWorkflowTemplate(
+      id: (json['id'] as String?) ?? '',
+      name: (json['name'] as String?) ?? '',
+      category: (json['category'] as String?) ?? 'General',
+      schemaMode: (json['schema_mode'] as String?) ?? 'auto',
+      description: (json['description'] as String?) ?? '',
+      fields: ((json['fields'] as List<dynamic>?) ?? const <dynamic>[])
+          .map((e) => DocSchemaFieldSpec.fromJson(e as Map<String, dynamic>))
+          .toList(growable: false),
+    );
+  }
+}
+
+class DocCategoryRule {
+  const DocCategoryRule({
+    required this.type,
+    this.description = '',
+  });
+
+  final String type;
+  final String description;
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'type': type,
+        'description': description,
+      };
+
+  factory DocCategoryRule.fromJson(Map<String, dynamic> json) {
+    return DocCategoryRule(
+      type: (json['type'] as String?) ?? '',
+      description: (json['description'] as String?) ?? '',
+    );
+  }
+}
+
+class DocExtractedFieldDetail {
+  const DocExtractedFieldDetail({
+    required this.name,
+    this.type = 'string',
+    this.required = false,
+    this.value,
+    required this.found,
+    required this.confidence,
+    this.page,
+    this.bbox,
+    this.sourceSnippet = '',
+  });
+
+  final String name;
+  final String type;
+  final bool required;
+  final String? value;
+  final bool found;
+  final double confidence;
+  final int? page;
+  final List<double>? bbox;
+  final String sourceSnippet;
+
+  factory DocExtractedFieldDetail.fromJson(Map<String, dynamic> json) {
+    final rawBox = json['bbox'] as List<dynamic>?;
+    return DocExtractedFieldDetail(
+      name: (json['name'] as String?) ?? '',
+      type: (json['type'] as String?) ?? 'string',
+      required: json['required'] == true,
+      value: json['value']?.toString(),
+      found: json['found'] == true,
+      confidence: (json['confidence'] as num?)?.toDouble() ?? 0.0,
+      page: (json['page'] as num?)?.toInt(),
+      bbox: rawBox != null && rawBox.length == 4
+          ? rawBox.map((e) => (e as num).toDouble()).toList(growable: false)
+          : null,
+      sourceSnippet: (json['source_snippet'] as String?) ?? '',
+    );
+  }
+
+  DocExtractedFieldDetail copyWith({String? value, bool? found}) {
+    return DocExtractedFieldDetail(
+      name: name,
+      type: type,
+      required: required,
+      value: value,
+      found: found ?? (value != null && value.isNotEmpty),
+      confidence: confidence,
+      page: page,
+      bbox: bbox,
+      sourceSnippet: sourceSnippet,
+    );
+  }
+}
+
+class DocumentExtractResult {
+  const DocumentExtractResult({
+    required this.filename,
+    required this.docCategory,
+    required this.templateId,
+    required this.pageCount,
+    required this.extracted,
+    required this.fieldDetails,
+    required this.markdown,
+    this.boundingBoxes = const <DocumentBoundingBox>[],
+    this.pagePreviews = const <DocumentPagePreview>[],
+    this.validationReport,
+    this.redactedCount = 0,
+    this.processingMs = 0.0,
+    this.isOfflineFallback = false,
+  });
+
+  final String filename;
+  final String docCategory;
+  final String templateId;
+  final int pageCount;
+  final Map<String, String?> extracted;
+  final List<DocExtractedFieldDetail> fieldDetails;
+  final String markdown;
+  final List<DocumentBoundingBox> boundingBoxes;
+  final List<DocumentPagePreview> pagePreviews;
+  final DocumentValidationSummary? validationReport;
+  final int redactedCount;
+  final double processingMs;
+  final bool isOfflineFallback;
+
+  factory DocumentExtractResult.fromJson(Map<String, dynamic> json) {
+    final rawExt = (json['extracted'] as Map<String, dynamic>?) ?? const <String, dynamic>{};
+    final rawVal = json['validation_report'] as Map<String, dynamic>?;
+    return DocumentExtractResult(
+      filename: (json['filename'] as String?) ?? 'document',
+      docCategory: (json['doc_category'] as String?) ?? 'DIGITAL_DOC',
+      templateId: (json['template_id'] as String?) ?? 'custom',
+      pageCount: (json['page_count'] as num?)?.toInt() ?? 1,
+      extracted: rawExt.map((k, v) => MapEntry(k, v?.toString())),
+      fieldDetails: ((json['field_details'] as List<dynamic>?) ?? const <dynamic>[])
+          .map((e) => DocExtractedFieldDetail.fromJson(e as Map<String, dynamic>))
+          .toList(growable: false),
+      markdown: (json['markdown'] as String?) ?? '',
+      boundingBoxes: ((json['bounding_boxes'] as List<dynamic>?) ?? const <dynamic>[])
+          .map((e) => DocumentBoundingBox.fromJson(e as Map<String, dynamic>))
+          .toList(growable: false),
+      pagePreviews: ((json['page_previews'] as List<dynamic>?) ?? const <dynamic>[])
+          .map((e) => DocumentPagePreview.fromJson(e as Map<String, dynamic>))
+          .where((p) => p.imageBytes.isNotEmpty)
+          .toList(growable: false),
+      validationReport: (rawVal != null && rawVal.isNotEmpty)
+          ? DocumentValidationSummary.fromJson(rawVal)
+          : null,
+      redactedCount: (json['redacted_count'] as num?)?.toInt() ?? 0,
+      processingMs: (json['processing_ms'] as num?)?.toDouble() ?? 0.0,
+    );
+  }
+}
+
+class DocumentClassifyScore {
+  const DocumentClassifyScore({
+    required this.type,
+    required this.confidence,
+    this.matchedSignals = const <String>[],
+  });
+
+  final String type;
+  final double confidence;
+  final List<String> matchedSignals;
+
+  factory DocumentClassifyScore.fromJson(Map<String, dynamic> json) {
+    return DocumentClassifyScore(
+      type: (json['type'] as String?) ?? '',
+      confidence: (json['confidence'] as num?)?.toDouble() ?? 0.0,
+      matchedSignals: ((json['matched_signals'] as List<dynamic>?) ?? const <dynamic>[])
+          .map((e) => e.toString())
+          .toList(growable: false),
+    );
+  }
+}
+
+class DocumentClassifyResult {
+  const DocumentClassifyResult({
+    required this.filename,
+    required this.predictedType,
+    required this.confidence,
+    required this.reasoning,
+    required this.matchedSignals,
+    required this.scores,
+    this.pageCount = 1,
+    this.redactedCount = 0,
+    this.processingMs = 0.0,
+    this.isOfflineFallback = false,
+  });
+
+  final String filename;
+  final String predictedType;
+  final double confidence;
+  final String reasoning;
+  final List<String> matchedSignals;
+  final List<DocumentClassifyScore> scores;
+  final int pageCount;
+  final int redactedCount;
+  final double processingMs;
+  final bool isOfflineFallback;
+
+  factory DocumentClassifyResult.fromJson(Map<String, dynamic> json) {
+    return DocumentClassifyResult(
+      filename: (json['filename'] as String?) ?? 'document',
+      predictedType: (json['predicted_type'] as String?) ?? 'DIGITAL_DOC',
+      confidence: (json['confidence'] as num?)?.toDouble() ?? 0.0,
+      reasoning: (json['reasoning'] as String?) ?? '',
+      matchedSignals: ((json['matched_signals'] as List<dynamic>?) ?? const <dynamic>[])
+          .map((e) => e.toString())
+          .toList(growable: false),
+      scores: ((json['scores'] as List<dynamic>?) ?? const <dynamic>[])
+          .map((e) => DocumentClassifyScore.fromJson(e as Map<String, dynamic>))
+          .toList(growable: false),
+      pageCount: (json['page_count'] as num?)?.toInt() ?? 1,
+      redactedCount: (json['redacted_count'] as num?)?.toInt() ?? 0,
+      processingMs: (json['processing_ms'] as num?)?.toDouble() ?? 0.0,
+    );
+  }
+}
+
+class DocumentSplitSegment {
+  const DocumentSplitSegment({
+    required this.segmentIndex,
+    required this.documentType,
+    required this.startPage,
+    required this.endPage,
+    required this.pageCount,
+    required this.confidence,
+    required this.reasoning,
+    required this.previewText,
+    required this.markdown,
+  });
+
+  final int segmentIndex;
+  final String documentType;
+  final int startPage;
+  final int endPage;
+  final int pageCount;
+  final double confidence;
+  final String reasoning;
+  final String previewText;
+  final String markdown;
+
+  factory DocumentSplitSegment.fromJson(Map<String, dynamic> json) {
+    return DocumentSplitSegment(
+      segmentIndex: (json['segment_index'] as num?)?.toInt() ?? 1,
+      documentType: (json['document_type'] as String?) ?? 'GENERAL_DOC',
+      startPage: (json['start_page'] as num?)?.toInt() ?? 1,
+      endPage: (json['end_page'] as num?)?.toInt() ?? 1,
+      pageCount: (json['page_count'] as num?)?.toInt() ?? 1,
+      confidence: (json['confidence'] as num?)?.toDouble() ?? 0.0,
+      reasoning: (json['reasoning'] as String?) ?? '',
+      previewText: (json['preview_text'] as String?) ?? '',
+      markdown: (json['markdown'] as String?) ?? '',
+    );
+  }
+}
+
+class DocumentSplitResult {
+  const DocumentSplitResult({
+    required this.filename,
+    required this.totalPages,
+    required this.segmentCount,
+    required this.segments,
+    this.redactedCount = 0,
+    this.processingMs = 0.0,
+    this.isOfflineFallback = false,
+  });
+
+  final String filename;
+  final int totalPages;
+  final int segmentCount;
+  final List<DocumentSplitSegment> segments;
+  final int redactedCount;
+  final double processingMs;
+  final bool isOfflineFallback;
+
+  factory DocumentSplitResult.fromJson(Map<String, dynamic> json) {
+    return DocumentSplitResult(
+      filename: (json['filename'] as String?) ?? 'bundle.pdf',
+      totalPages: (json['total_pages'] as num?)?.toInt() ?? 1,
+      segmentCount: (json['segment_count'] as num?)?.toInt() ?? 1,
+      segments: ((json['segments'] as List<dynamic>?) ?? const <dynamic>[])
+          .map((e) => DocumentSplitSegment.fromJson(e as Map<String, dynamic>))
+          .toList(growable: false),
+      redactedCount: (json['redacted_count'] as num?)?.toInt() ?? 0,
+      processingMs: (json['processing_ms'] as num?)?.toDouble() ?? 0.0,
+    );
+  }
+}
+
+class DocumentBatchTranslationItem {
+  const DocumentBatchTranslationItem({
+    required this.targetLang,
+    required this.targetLanguageName,
+    required this.targetNativeName,
+    required this.floresCode,
+    required this.translatedText,
+    required this.translatedMarkdown,
+    required this.translatedHtml,
+    required this.translatedCsv,
+    this.translatedFields = const <String, String>{},
+  });
+
+  final String targetLang;
+  final String targetLanguageName;
+  final String targetNativeName;
+  final String floresCode;
+  final String translatedText;
+  final String translatedMarkdown;
+  final String translatedHtml;
+  final String translatedCsv;
+  final Map<String, String> translatedFields;
+
+  factory DocumentBatchTranslationItem.fromJson(Map<String, dynamic> json) {
+    return DocumentBatchTranslationItem(
+      targetLang: (json['target_lang'] as String?) ?? 'hi',
+      targetLanguageName: (json['target_language_name'] as String?) ?? 'Hindi',
+      targetNativeName: (json['target_native_name'] as String?) ?? '',
+      floresCode: (json['flores_code'] as String?) ?? 'hin_Deva',
+      translatedText: (json['translated_text'] as String?) ?? '',
+      translatedMarkdown: (json['translated_markdown'] as String?) ?? '',
+      translatedHtml: (json['translated_html'] as String?) ?? '',
+      translatedCsv: (json['translated_csv'] as String?) ?? '',
+      translatedFields:
+          ((json['translated_fields'] as Map<String, dynamic>?) ?? const <String, dynamic>{})
+              .map((k, v) => MapEntry(k, v.toString())),
+    );
+  }
+}
+
+class DocumentBatchTranslateResult {
+  const DocumentBatchTranslateResult({
+    required this.filename,
+    required this.pageCount,
+    required this.docCategory,
+    required this.sourceMarkdown,
+    required this.sourceFields,
+    required this.targetLangs,
+    required this.translations,
+    this.redactedCount = 0,
+    this.processingMs = 0.0,
+    this.isOfflineFallback = false,
+  });
+
+  final String filename;
+  final int pageCount;
+  final String docCategory;
+  final String sourceMarkdown;
+  final Map<String, String> sourceFields;
+  final List<String> targetLangs;
+  final Map<String, DocumentBatchTranslationItem> translations;
+  final int redactedCount;
+  final double processingMs;
+  final bool isOfflineFallback;
+
+  factory DocumentBatchTranslateResult.fromJson(Map<String, dynamic> json) {
+    final rawMap = (json['translations'] as Map<String, dynamic>?) ?? const <String, dynamic>{};
+    return DocumentBatchTranslateResult(
+      filename: (json['filename'] as String?) ?? 'document',
+      pageCount: (json['page_count'] as num?)?.toInt() ?? 1,
+      docCategory: (json['doc_category'] as String?) ?? 'DIGITAL_DOC',
+      sourceMarkdown: (json['source_markdown'] as String?) ?? '',
+      sourceFields:
+          ((json['source_fields'] as Map<String, dynamic>?) ?? const <String, dynamic>{})
+              .map((k, v) => MapEntry(k, v.toString())),
+      targetLangs: ((json['target_langs'] as List<dynamic>?) ?? const <dynamic>[])
+          .map((e) => e.toString())
+          .toList(growable: false),
+      translations: rawMap.map(
+        (k, v) => MapEntry(k, DocumentBatchTranslationItem.fromJson(v as Map<String, dynamic>)),
+      ),
+      redactedCount: (json['redacted_count'] as num?)?.toInt() ?? 0,
+      processingMs: (json['processing_ms'] as num?)?.toDouble() ?? 0.0,
+    );
+  }
+}
+
+const List<DocWorkflowTemplate> kBuiltInWorkflowTemplates = <DocWorkflowTemplate>[
+  DocWorkflowTemplate(
+    id: 'gst_invoice',
+    name: 'GST Tax Invoice',
+    category: 'Tax & Accounting',
+    schemaMode: 'gst_invoice',
+    description: 'Invoice No, GSTIN, HSN codes, CGST/SGST & grand total.',
+    fields: <DocSchemaFieldSpec>[
+      DocSchemaFieldSpec(name: 'invoice_number', description: 'Unique tax invoice or bill number', required: true),
+      DocSchemaFieldSpec(name: 'invoice_date', description: 'Invoice issue date', type: 'date', required: true),
+      DocSchemaFieldSpec(name: 'gstin_supplier', description: 'Supplier 15-char GSTIN ID', required: true),
+      DocSchemaFieldSpec(name: 'gstin_buyer', description: 'Buyer GSTIN'),
+      DocSchemaFieldSpec(name: 'total_amount', description: 'Grand total payable in INR', type: 'currency', required: true),
+    ],
+  ),
+  DocWorkflowTemplate(
+    id: 'aadhaar_kyc',
+    name: 'Aadhaar eKYC Card',
+    category: 'Identity & KYC',
+    schemaMode: 'id_card',
+    description: 'Cardholder name, DOB/YOB, masked Aadhaar UID & PIN code.',
+    fields: <DocSchemaFieldSpec>[
+      DocSchemaFieldSpec(name: 'full_name', description: 'Cardholder full name', required: true),
+      DocSchemaFieldSpec(name: 'dob_or_yob', description: 'Date or year of birth', required: true),
+      DocSchemaFieldSpec(name: 'aadhaar_number', description: 'Masked Aadhaar UID', required: true),
+      DocSchemaFieldSpec(name: 'pin_code', description: '6-digit Indian PIN code'),
+    ],
+  ),
+  DocWorkflowTemplate(
+    id: 'pan_card',
+    name: 'PAN Card',
+    category: 'Identity & KYC',
+    schemaMode: 'id_card',
+    description: 'Taxpayer name, father name, DOB & masked PAN identifier.',
+    fields: <DocSchemaFieldSpec>[
+      DocSchemaFieldSpec(name: 'pan_number', description: '10-character PAN code', required: true),
+      DocSchemaFieldSpec(name: 'full_name', description: 'Taxpayer full name', required: true),
+      DocSchemaFieldSpec(name: 'dob', description: 'Date of birth', type: 'date', required: true),
+    ],
+  ),
+  DocWorkflowTemplate(
+    id: 'bank_statement',
+    name: 'Bank Statement',
+    category: 'Banking & Finance',
+    schemaMode: 'banking_kyc',
+    description: 'Account holder, IFSC, period, opening & closing balances.',
+    fields: <DocSchemaFieldSpec>[
+      DocSchemaFieldSpec(name: 'account_holder', description: 'Account holder name', required: true),
+      DocSchemaFieldSpec(name: 'bank_name', description: 'Issuing bank name', required: true),
+      DocSchemaFieldSpec(name: 'ifsc_code', description: '11-char IFSC branch code'),
+      DocSchemaFieldSpec(name: 'closing_balance', description: 'Closing balance', type: 'currency', required: true),
+    ],
+  ),
+  DocWorkflowTemplate(
+    id: 'medical_rx',
+    name: 'OPD Prescription',
+    category: 'Healthcare',
+    schemaMode: 'medical_prescription',
+    description: 'Patient, doctor, diagnosis & follow-up instructions.',
+    fields: <DocSchemaFieldSpec>[
+      DocSchemaFieldSpec(name: 'patient_name', description: 'Patient name', required: true),
+      DocSchemaFieldSpec(name: 'diagnosis', description: 'Clinical diagnosis or symptoms', required: true),
+      DocSchemaFieldSpec(name: 'doctor_name', description: 'Prescribing physician'),
+      DocSchemaFieldSpec(name: 'follow_up_date', description: 'Next consultation date'),
+    ],
+  ),
+  DocWorkflowTemplate(
+    id: 'lab_report',
+    name: 'Pathology Lab Report',
+    category: 'Healthcare',
+    schemaMode: 'medical_prescription',
+    description: 'Patient, lab name, hemoglobin, HbA1c & fasting glucose.',
+    fields: <DocSchemaFieldSpec>[
+      DocSchemaFieldSpec(name: 'patient_name', description: 'Patient name', required: true),
+      DocSchemaFieldSpec(name: 'report_date', description: 'Sample date', type: 'date', required: true),
+      DocSchemaFieldSpec(name: 'hemoglobin', description: 'Hemoglobin g/dL', type: 'number'),
+      DocSchemaFieldSpec(name: 'hba1c', description: 'HbA1c %', type: 'number'),
+    ],
+  ),
+  DocWorkflowTemplate(
+    id: 'passport_dl',
+    name: 'Passport / Driving Licence',
+    category: 'Identity & KYC',
+    schemaMode: 'id_card',
+    description: 'Document number, holder, DOB & expiry date.',
+    fields: <DocSchemaFieldSpec>[
+      DocSchemaFieldSpec(name: 'document_number', description: 'Passport or DL number', required: true),
+      DocSchemaFieldSpec(name: 'full_name', description: 'Holder full name', required: true),
+      DocSchemaFieldSpec(name: 'expiry_date', description: 'Valid till date', type: 'date', required: true),
+    ],
+  ),
+  DocWorkflowTemplate(
+    id: 'rent_agreement',
+    name: 'Rent / Leave & License',
+    category: 'Legal & Property',
+    schemaMode: 'auto',
+    description: 'Landlord, tenant, monthly rent & security deposit.',
+    fields: <DocSchemaFieldSpec>[
+      DocSchemaFieldSpec(name: 'landlord_name', description: 'Landlord name', required: true),
+      DocSchemaFieldSpec(name: 'tenant_name', description: 'Tenant name', required: true),
+      DocSchemaFieldSpec(name: 'monthly_rent', description: 'Monthly rent in INR', type: 'currency', required: true),
+      DocSchemaFieldSpec(name: 'security_deposit', description: 'Security deposit INR', type: 'currency'),
+    ],
+  ),
+  DocWorkflowTemplate(
+    id: 'purchase_order',
+    name: 'Purchase Order (PO)',
+    category: 'Procurement',
+    schemaMode: 'gst_invoice',
+    description: 'PO number, vendor legal name, terms & contract value.',
+    fields: <DocSchemaFieldSpec>[
+      DocSchemaFieldSpec(name: 'po_number', description: 'PO number', required: true),
+      DocSchemaFieldSpec(name: 'vendor_name', description: 'Vendor legal name', required: true),
+      DocSchemaFieldSpec(name: 'grand_total', description: 'PO total INR', type: 'currency', required: true),
+    ],
+  ),
+  DocWorkflowTemplate(
+    id: 'salary_slip',
+    name: 'Payslip / Form-16',
+    category: 'Payroll & HR',
+    schemaMode: 'banking_kyc',
+    description: 'Employee ID, pay month, basic pay & net credited pay.',
+    fields: <DocSchemaFieldSpec>[
+      DocSchemaFieldSpec(name: 'employee_name', description: 'Employee name', required: true),
+      DocSchemaFieldSpec(name: 'pay_period', description: 'Salary month', required: true),
+      DocSchemaFieldSpec(name: 'net_pay', description: 'Net credited salary INR', type: 'currency', required: true),
+    ],
+  ),
+  DocWorkflowTemplate(
+    id: 'govt_circular',
+    name: 'Govt Circular / Tender',
+    category: 'Public Sector',
+    schemaMode: 'govt_circular',
+    description: 'Circular ID, department, subject & submission deadline.',
+    fields: <DocSchemaFieldSpec>[
+      DocSchemaFieldSpec(name: 'notice_number', description: 'Circular notification ID', required: true),
+      DocSchemaFieldSpec(name: 'department', description: 'Issuing department', required: true),
+      DocSchemaFieldSpec(name: 'subject', description: 'Subject line', required: true),
+      DocSchemaFieldSpec(name: 'deadline_date', description: 'Deadline date', type: 'date'),
+    ],
+  ),
+  DocWorkflowTemplate(
+    id: 'upi_receipt',
+    name: 'UPI / POS Receipt',
+    category: 'Banking & Finance',
+    schemaMode: 'gst_invoice',
+    description: 'Merchant, 12-digit UPI UTR ref ID, status & INR amount.',
+    fields: <DocSchemaFieldSpec>[
+      DocSchemaFieldSpec(name: 'merchant_name', description: 'Merchant store name', required: true),
+      DocSchemaFieldSpec(name: 'upi_ref_id', description: 'UPI UTR reference ID', required: true),
+      DocSchemaFieldSpec(name: 'amount_inr', description: 'Paid INR amount', type: 'currency', required: true),
+    ],
+  ),
+];
+
+const List<DocCategoryRule> kDefaultClassifyCategories = <DocCategoryRule>[
+  DocCategoryRule(
+    type: 'GST_INVOICE',
+    description: 'Tax invoice, GSTIN, HSN code, CGST, SGST, subtotal, grand total',
+  ),
+  DocCategoryRule(
+    type: 'ID_KYC',
+    description: 'Aadhaar UIDAI, PAN card, passport, driving licence, DOB, KYC',
+  ),
+  DocCategoryRule(
+    type: 'MEDICAL_PRESCRIPTION',
+    description: 'OPD prescription, clinic doctor, hospital diagnosis, tablets, HbA1c',
+  ),
+  DocCategoryRule(
+    type: 'BANK_STATEMENT',
+    description: 'Bank statement, IFSC, opening balance, closing balance, UPI UTR',
+  ),
+  DocCategoryRule(
+    type: 'LEGAL_AGREEMENT',
+    description: 'Rent agreement, leave and license, landlord, tenant, security deposit',
+  ),
+  DocCategoryRule(
+    type: 'GOVT_CIRCULAR',
+    description: 'Government circular, municipal tender, gazette notification, deadline',
+  ),
+];
+
 class DocumentQaResult {
   const DocumentQaResult({
     required this.question,
@@ -623,6 +1239,31 @@ Batch No: DL-4082 · Expiry: 10/2027 · MRP: INR 33.76
 Warning: Taking more than daily dose may cause liver harm; consult doctor for persistent fever.
 - Take 1 tablet SOS when body temperature exceeds 100 F after food.''',
   ),
+  SampleIndianDocument(
+    id: 'bundle_multi_page',
+    title: 'Multi-Doc Split Bundle',
+    subtitle: 'Invoice + Aadhaar KYC + OPD Rx packet for Split & Extract',
+    filename: 'patient_claim_bundle.txt',
+    domain: SpeechDomain.general,
+    rawText: '''# TAX INVOICE — Metro Diagnostics & Pharmacy
+Invoice No: INV-2026-9910
+Invoice Date: 12-11-2026
+Supplier GSTIN: 09AAACM1234F1Z5
+Total Payable: INR 2,450
+---
+# Aadhaar Card eKYC Copy
+Full Name: Anita Verma
+DOB: 14-08-1988
+Aadhaar Number: 1234 5678 9012
+PIN Code: 208001
+---
+# OPD Medical Prescription
+Clinic Name: Kanpur Community PHC
+Patient Name: Anita Verma
+Doctor Name: Dr. S. Kulkarni
+Diagnosis: Acute Seasonal Viral Fever
+Follow Up: Review after 3 days''',
+  ),
 ];
 
 /// HTTP + offline local Document AI client mirroring `/v1/documents/*`.
@@ -725,6 +1366,7 @@ class DocumentAiClient {
     required LanguageInfo targetLanguage,
     SpeechDomain domain = SpeechDomain.general,
     DocSchemaMode schemaMode = DocSchemaMode.auto,
+    String pageRange = '',
     bool redactPii = true,
     bool translate = true,
     bool generateAudio = false,
@@ -778,6 +1420,9 @@ class DocumentAiClient {
     request.fields['domain'] = domain.apiValue;
     request.fields['schema_mode'] = schemaMode.apiValue;
     request.fields['output_format'] = 'all';
+    if (pageRange.trim().isNotEmpty) {
+      request.fields['page_range'] = pageRange.trim();
+    }
     request.fields['redact_pii'] = redactPii ? 'true' : 'false';
     request.fields['translate'] = translate ? 'true' : 'false';
     request.fields['generate_audio'] = generateAudio ? 'true' : 'false';
@@ -922,7 +1567,430 @@ class DocumentAiClient {
           '$activeHtml</body></html>';
       return Uint8List.fromList(utf8.encode(doc));
     }
-    throw StateError('Connect Live RTX / Cloud Server to generate binary .docx packages.');
+    throw StateError('Connect Live RTX / Cloud Server to generate binary .$fmt packages.');
+  }
+
+  Future<List<DocWorkflowTemplate>> fetchWorkflowTemplates({
+    required String backendUrl,
+    bool forceOfflineLocal = false,
+    String? apiKey,
+  }) async {
+    final baseUri =
+        forceOfflineLocal ? null : S2SWebSocketClient.normalizeHttpBaseUri(backendUrl);
+    if (baseUri == null) {
+      return kBuiltInWorkflowTemplates;
+    }
+    try {
+      final headers = <String, String>{};
+      if (apiKey != null && apiKey.trim().isNotEmpty) {
+        headers['X-API-Key'] = apiKey.trim();
+      }
+      final resp = await _httpClient
+          .get(baseUri.replace(path: '/v1/documents/templates'), headers: headers)
+          .timeout(const Duration(seconds: 10));
+      if (resp.statusCode != 200) {
+        return kBuiltInWorkflowTemplates;
+      }
+      final decoded = jsonDecode(resp.body) as Map<String, dynamic>;
+      final list = ((decoded['templates'] as List<dynamic>?) ?? const <dynamic>[])
+          .map((e) => DocWorkflowTemplate.fromJson(e as Map<String, dynamic>))
+          .where((t) => t.id.isNotEmpty)
+          .toList(growable: false);
+      return list.isNotEmpty ? list : kBuiltInWorkflowTemplates;
+    } catch (_) {
+      return kBuiltInWorkflowTemplates;
+    }
+  }
+
+  Future<DocumentExtractResult> extractCustomSchema({
+    required String backendUrl,
+    required Uint8List bytes,
+    required String filename,
+    required List<DocSchemaFieldSpec> fieldsSchema,
+    String templateId = '',
+    required LanguageInfo targetLanguage,
+    SpeechDomain domain = SpeechDomain.general,
+    String pageRange = '',
+    bool redactPii = true,
+    bool forceOfflineLocal = false,
+    String? apiKey,
+  }) async {
+    final baseUri =
+        forceOfflineLocal ? null : S2SWebSocketClient.normalizeHttpBaseUri(backendUrl);
+    if (baseUri != null) {
+      final request = http.MultipartRequest(
+        'POST',
+        baseUri.replace(path: '/v1/documents/extract'),
+      );
+      if (apiKey != null && apiKey.trim().isNotEmpty) {
+        request.headers['X-API-Key'] = apiKey.trim();
+      }
+      request.fields['fields_schema'] = jsonEncode(
+        fieldsSchema.map((f) => f.toJson()).toList(growable: false),
+      );
+      if (templateId.trim().isNotEmpty) {
+        request.fields['template_id'] = templateId.trim();
+      }
+      request.fields['target_lang'] = targetLanguage.code;
+      request.fields['domain'] = domain.apiValue;
+      if (pageRange.trim().isNotEmpty) {
+        request.fields['page_range'] = pageRange.trim();
+      }
+      request.fields['redact_pii'] = redactPii ? 'true' : 'false';
+      request.files.add(
+        http.MultipartFile.fromBytes(
+          'file',
+          bytes,
+          filename: filename.trim().isEmpty ? 'document.txt' : filename.trim(),
+        ),
+      );
+      final streamed = await _httpClient.send(request).timeout(const Duration(seconds: 90));
+      final resp = await http.Response.fromStream(streamed);
+      if (resp.statusCode != 200) {
+        throw StateError('Schema Extract failed (HTTP ${resp.statusCode})');
+      }
+      return DocumentExtractResult.fromJson(jsonDecode(resp.body) as Map<String, dynamic>);
+    }
+
+    final rawText = utf8.decode(bytes, allowMalformed: true);
+    final local = processLocalTextFallback(
+      rawText: rawText,
+      filename: filename,
+      targetLanguage: targetLanguage,
+      domain: domain,
+      redactPii: redactPii,
+      translate: false,
+    );
+    final kvNorm = <String, String>{
+      for (final e in local.fields.entries) _normFieldKey(e.key): e.value,
+    };
+    final details = <DocExtractedFieldDetail>[];
+    final outMap = <String, String?>{};
+    for (final spec in fieldsSchema) {
+      final nk = _normFieldKey(spec.name);
+      String? val;
+      if (kvNorm.containsKey(nk)) {
+        val = kvNorm[nk];
+      } else {
+        for (final entry in kvNorm.entries) {
+          if (entry.key.contains(nk) || nk.contains(entry.key)) {
+            val = entry.value;
+            break;
+          }
+        }
+      }
+      if (val != null && val.trim().isEmpty) val = null;
+      outMap[spec.name] = val;
+      details.add(
+        DocExtractedFieldDetail(
+          name: spec.name,
+          type: spec.type,
+          required: spec.required,
+          value: val,
+          found: val != null,
+          confidence: val != null ? 0.92 : 0.0,
+          page: val != null ? 1 : null,
+        ),
+      );
+    }
+    return DocumentExtractResult(
+      filename: local.filename,
+      docCategory: local.docCategory,
+      templateId: templateId.isEmpty ? 'custom' : templateId,
+      pageCount: 1,
+      extracted: outMap,
+      fieldDetails: details,
+      markdown: local.markdown,
+      boundingBoxes: local.boundingBoxes,
+      pagePreviews: local.pagePreviews,
+      validationReport: local.validationReport,
+      redactedCount: local.redactedCount,
+      processingMs: local.processingMs,
+      isOfflineFallback: true,
+    );
+  }
+
+  Future<DocumentClassifyResult> classifyDocument({
+    required String backendUrl,
+    required Uint8List bytes,
+    required String filename,
+    required List<DocCategoryRule> categories,
+    String pageRange = '',
+    bool redactPii = true,
+    bool forceOfflineLocal = false,
+    String? apiKey,
+  }) async {
+    final activeCats = categories.isNotEmpty ? categories : kDefaultClassifyCategories;
+    final baseUri =
+        forceOfflineLocal ? null : S2SWebSocketClient.normalizeHttpBaseUri(backendUrl);
+    if (baseUri != null) {
+      final request = http.MultipartRequest(
+        'POST',
+        baseUri.replace(path: '/v1/documents/classify'),
+      );
+      if (apiKey != null && apiKey.trim().isNotEmpty) {
+        request.headers['X-API-Key'] = apiKey.trim();
+      }
+      request.fields['categories'] = jsonEncode(
+        activeCats.map((c) => c.toJson()).toList(growable: false),
+      );
+      if (pageRange.trim().isNotEmpty) {
+        request.fields['page_range'] = pageRange.trim();
+      }
+      request.fields['redact_pii'] = redactPii ? 'true' : 'false';
+      request.files.add(
+        http.MultipartFile.fromBytes(
+          'file',
+          bytes,
+          filename: filename.trim().isEmpty ? 'document.txt' : filename.trim(),
+        ),
+      );
+      final streamed = await _httpClient.send(request).timeout(const Duration(seconds: 60));
+      final resp = await http.Response.fromStream(streamed);
+      if (resp.statusCode != 200) {
+        throw StateError('Classify failed (HTTP ${resp.statusCode})');
+      }
+      return DocumentClassifyResult.fromJson(jsonDecode(resp.body) as Map<String, dynamic>);
+    }
+
+    final raw = utf8.decode(bytes, allowMalformed: true);
+    final scrubbed = redactPii ? redactIndianPii(raw) : (cleanText: raw, count: 0);
+    return _classifyTextLocally(
+      text: scrubbed.cleanText,
+      filename: filename,
+      categories: activeCats,
+      redactedCount: scrubbed.count,
+    );
+  }
+
+  Future<DocumentSplitResult> splitDocument({
+    required String backendUrl,
+    required Uint8List bytes,
+    required String filename,
+    List<DocCategoryRule>? categories,
+    bool redactPii = true,
+    bool forceOfflineLocal = false,
+    String? apiKey,
+  }) async {
+    final activeCats =
+        (categories != null && categories.isNotEmpty) ? categories : kDefaultClassifyCategories;
+    final baseUri =
+        forceOfflineLocal ? null : S2SWebSocketClient.normalizeHttpBaseUri(backendUrl);
+    if (baseUri != null) {
+      final request = http.MultipartRequest(
+        'POST',
+        baseUri.replace(path: '/v1/documents/split'),
+      );
+      if (apiKey != null && apiKey.trim().isNotEmpty) {
+        request.headers['X-API-Key'] = apiKey.trim();
+      }
+      request.fields['categories'] = jsonEncode(
+        activeCats.map((c) => c.toJson()).toList(growable: false),
+      );
+      request.fields['redact_pii'] = redactPii ? 'true' : 'false';
+      request.files.add(
+        http.MultipartFile.fromBytes(
+          'file',
+          bytes,
+          filename: filename.trim().isEmpty ? 'bundle.pdf' : filename.trim(),
+        ),
+      );
+      final streamed = await _httpClient.send(request).timeout(const Duration(seconds: 90));
+      final resp = await http.Response.fromStream(streamed);
+      if (resp.statusCode != 200) {
+        throw StateError('Split failed (HTTP ${resp.statusCode})');
+      }
+      return DocumentSplitResult.fromJson(jsonDecode(resp.body) as Map<String, dynamic>);
+    }
+
+    final raw = utf8.decode(bytes, allowMalformed: true);
+    final chunks = raw
+        .split(RegExp(r'\n\s*---+\s*\n'))
+        .map((s) => s.trim())
+        .where((s) => s.isNotEmpty)
+        .toList(growable: false);
+    final parts = chunks.isNotEmpty ? chunks : <String>[raw.trim()];
+    final segments = <DocumentSplitSegment>[];
+    var totalRedacted = 0;
+    for (var i = 0; i < parts.length; i++) {
+      final scrubbed = redactPii ? redactIndianPii(parts[i]) : (cleanText: parts[i], count: 0);
+      totalRedacted += scrubbed.count;
+      final cls = _classifyTextLocally(
+        text: scrubbed.cleanText,
+        filename: filename,
+        categories: activeCats,
+        redactedCount: scrubbed.count,
+      );
+      segments.add(
+        DocumentSplitSegment(
+          segmentIndex: i + 1,
+          documentType: cls.predictedType,
+          startPage: i + 1,
+          endPage: i + 1,
+          pageCount: 1,
+          confidence: cls.confidence,
+          reasoning: cls.reasoning,
+          previewText: scrubbed.cleanText.length > 220
+              ? scrubbed.cleanText.substring(0, 220)
+              : scrubbed.cleanText,
+          markdown: scrubbed.cleanText,
+        ),
+      );
+    }
+    return DocumentSplitResult(
+      filename: filename,
+      totalPages: parts.length,
+      segmentCount: segments.length,
+      segments: segments,
+      redactedCount: totalRedacted,
+      isOfflineFallback: true,
+    );
+  }
+
+  Future<DocumentBatchTranslateResult> translateBatch({
+    required String backendUrl,
+    Uint8List? bytes,
+    String filename = 'document.txt',
+    String extractedMarkdown = '',
+    required List<LanguageInfo> targetLanguages,
+    SpeechDomain domain = SpeechDomain.general,
+    String pageRange = '',
+    bool redactPii = true,
+    bool forceOfflineLocal = false,
+    String? apiKey,
+  }) async {
+    final limitedTargets = targetLanguages.take(5).toList(growable: false);
+    final baseUri =
+        forceOfflineLocal ? null : S2SWebSocketClient.normalizeHttpBaseUri(backendUrl);
+    if (baseUri != null) {
+      final request = http.MultipartRequest(
+        'POST',
+        baseUri.replace(path: '/v1/documents/translate-batch'),
+      );
+      if (apiKey != null && apiKey.trim().isNotEmpty) {
+        request.headers['X-API-Key'] = apiKey.trim();
+      }
+      request.fields['target_langs'] = jsonEncode(
+        limitedTargets.map((l) => l.code).toList(growable: false),
+      );
+      request.fields['domain'] = domain.apiValue;
+      if (pageRange.trim().isNotEmpty) {
+        request.fields['page_range'] = pageRange.trim();
+      }
+      if (extractedMarkdown.trim().isNotEmpty) {
+        request.fields['extracted_markdown'] = extractedMarkdown.trim();
+      }
+      request.fields['redact_pii'] = redactPii ? 'true' : 'false';
+      if (bytes != null && bytes.isNotEmpty) {
+        request.files.add(
+          http.MultipartFile.fromBytes(
+            'file',
+            bytes,
+            filename: filename.trim().isEmpty ? 'document.txt' : filename.trim(),
+          ),
+        );
+      }
+      final streamed = await _httpClient.send(request).timeout(const Duration(seconds: 90));
+      final resp = await http.Response.fromStream(streamed);
+      if (resp.statusCode != 200) {
+        throw StateError('Batch Translate failed (HTTP ${resp.statusCode})');
+      }
+      return DocumentBatchTranslateResult.fromJson(
+        jsonDecode(resp.body) as Map<String, dynamic>,
+      );
+    }
+
+    final srcText = extractedMarkdown.trim().isNotEmpty
+        ? extractedMarkdown.trim()
+        : utf8.decode(bytes ?? Uint8List(0), allowMalformed: true);
+    final outMap = <String, DocumentBatchTranslationItem>{};
+    var baseCategory = 'DIGITAL_DOC';
+    var baseMd = srcText;
+    var baseFields = <String, String>{};
+    var redacted = 0;
+    for (final lang in limitedTargets) {
+      final local = processLocalTextFallback(
+        rawText: srcText,
+        filename: filename,
+        targetLanguage: lang,
+        domain: domain,
+        redactPii: redactPii,
+        translate: true,
+      );
+      baseCategory = local.docCategory;
+      baseMd = local.markdown;
+      baseFields = local.fields;
+      redacted = local.redactedCount;
+      outMap[lang.code] = DocumentBatchTranslationItem(
+        targetLang: lang.code,
+        targetLanguageName: lang.name,
+        targetNativeName: lang.nativeName,
+        floresCode: lang.floresCode,
+        translatedText: local.translatedText,
+        translatedMarkdown: local.translatedMarkdown,
+        translatedHtml: local.translatedHtml,
+        translatedCsv: local.translatedCsv,
+        translatedFields: local.translatedFields,
+      );
+    }
+    return DocumentBatchTranslateResult(
+      filename: filename,
+      pageCount: 1,
+      docCategory: baseCategory,
+      sourceMarkdown: baseMd,
+      sourceFields: baseFields,
+      targetLangs: limitedTargets.map((l) => l.code).toList(growable: false),
+      translations: outMap,
+      redactedCount: redacted,
+      isOfflineFallback: true,
+    );
+  }
+
+  static String _normFieldKey(String raw) =>
+      raw.trim().toLowerCase().replaceAll(RegExp(r'[^a-z0-9]+'), '_').replaceAll(RegExp(r'^_+|_+$'), '');
+
+  static DocumentClassifyResult _classifyTextLocally({
+    required String text,
+    required String filename,
+    required List<DocCategoryRule> categories,
+    required int redactedCount,
+  }) {
+    final tokens = RegExp(r'[a-z0-9]{2,}')
+        .allMatches(text.toLowerCase())
+        .map((m) => m.group(0)!)
+        .toSet();
+    final scored = <({String type, double score, List<String> hits})>[];
+    for (final cat in categories) {
+      final kw = RegExp(r'[a-z0-9]{2,}')
+          .allMatches('${cat.type} ${cat.description}'.toLowerCase())
+          .map((m) => m.group(0)!)
+          .toSet();
+      final hits = kw.intersection(tokens).take(6).toList(growable: false);
+      scored.add((type: cat.type, score: hits.length.toDouble() + 0.1, hits: hits));
+    }
+    scored.sort((a, b) => b.score.compareTo(a.score));
+    final total = scored.fold<double>(0.0, (acc, e) => acc + e.score);
+    final top = scored.first;
+    final conf = total > 0 ? (top.score / total).clamp(0.15, 0.99) : 0.5;
+    return DocumentClassifyResult(
+      filename: filename,
+      predictedType: top.type,
+      confidence: double.parse(conf.toStringAsFixed(2)),
+      reasoning:
+          'Classified as ${top.type} (${(conf * 100).round()}%) via matched signals: ${top.hits.isEmpty ? 'layout' : top.hits.join(', ')}.',
+      matchedSignals: top.hits,
+      scores: scored
+          .map(
+            (e) => DocumentClassifyScore(
+              type: e.type,
+              confidence: double.parse((e.score / (total > 0 ? total : 1.0)).toStringAsFixed(2)),
+              matchedSignals: e.hits,
+            ),
+          )
+          .toList(growable: false),
+      redactedCount: redactedCount,
+      isOfflineFallback: true,
+    );
   }
 
   Future<DocumentQaResult> askDocumentQuestion({

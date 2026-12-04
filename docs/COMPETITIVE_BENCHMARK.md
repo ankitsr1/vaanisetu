@@ -50,3 +50,11 @@
 - **Beats Sarvam Document AI Layout Transparency:** Stage 0.2 **Page-First Relevance Indexer** (`page_index_summary`), normalized `[x0, y0, x1, y1]` `bounding_boxes` with confidence tiers (`high` / `medium` / `review`), RAM-only JPEG `page_previews`, and interactive clickable `_BBoxOverlayPainter` canvas across PDFs, scans, and samples.
 - **Beats Google Translate Viral OS Capture (`Android + Web`):** Native Android `MethodChannel` wiring `ACTION_SEND` (`audio/*`, `image/*`, `application/pdf`) + `ACTION_PROCESS_TEXT` (`text/plain`), RAM-only `POST /v1/s2s/translate-audio` (`.wav`, `.ogg`/`.opus`, `.mp3`, `.m4a`, `.webm`), Web **`Translate Voice Note`** button, and Hometown **`Hear Welcome Guide`**.
 - **Beats Bolna Developer DX:** Zero-dependency Node.js 18+ ESM MCP server & CLI (`packages/vaanisetu-mcp`, `npx vaanisetu-mcp`) exposing all 5 VaaniSetu S2S, Voice-Note, Document AI, Q&A, and Pack Catalog tools over stdio JSON-RPC 2.0.
+
+
+---
+
+## Phase 17 Update — Full Sarvam Document AI 5-Pillar Parity + VaaniSetu Advantages (`v1.5.0`)
+
+- **5-Pillar Workflow Parity (`Parse` · `Extract` · `Classify` · `Split` · `Translate`):** Custom schema field extraction with honest `null` for absent values, zero-shot category classification with confidence + signals, multi-page PDF/ZIP bundle splitting (`zip-slip` + `<= 15 MiB` zip-bomb guarded), simultaneous `1–5` Indian language document translation, `12` ready-to-use Indian workflow templates, and multi-sheet `.xlsx` Excel RAM export.
+- **Zero-Disk & Developer Advantage Over Sarvam Document AI:** Built-in interactive `5`-task workbench with in-place editing, live `[x0, y0, x1, y1]` canvas grounding, `24 kHz` voice read-aloud, `View API Code` (`cURL` / `Python` / `JS` / `vaanisetu-mcp`), and 7-tool stdio MCP (`vaanisetu_classify_document`, `vaanisetu_split_document`).

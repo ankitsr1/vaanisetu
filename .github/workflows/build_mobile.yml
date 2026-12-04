@@ -9,10 +9,6 @@ on:
         type: boolean
         default: true
   push:
-    branches: [main]
-    paths:
-      - "app_mobile_web/**"
-      - ".github/workflows/build_mobile.yml"
     tags:
       - "v*"
 

@@ -272,6 +272,7 @@ class _TranslatorScreenState extends State<TranslatorScreen>
       final refreshed = await widget.settingsStore!.resolveRemoteRuntimeConfig();
       if (refreshed || !mounted || _warmedUrl != url) return;
     }
+    final retryProbeFn = widget.warmupProbe ?? S2SWebSocketClient.probeServerHealth;
     for (final delay in widget.warmupRetryDelays) {
       if (res.reachable || !mounted || _warmedUrl != url) break;
       final wait = Completer<void>();
@@ -281,7 +282,7 @@ class _TranslatorScreenState extends State<TranslatorScreen>
       });
       await wait.future;
       if (!mounted || _warmedUrl != url) return;
-      res = await probeFn(url, apiKey: apiKey);
+      res = await retryProbeFn(url, apiKey: apiKey);
     }
     if (!mounted || _warmedUrl != url) return;
     var steadyRtt = res.rttMs;
@@ -1270,49 +1271,68 @@ class _TranslatorScreenState extends State<TranslatorScreen>
                 ),
                 const SizedBox(height: 10),
                 if (_showGuideStrip) ...<Widget>[
-                  Container(
-                    key: const Key('s2s_guide_strip'),
-                    width: double.infinity,
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                    decoration: BoxDecoration(
-                      color: scheme.secondaryContainer.withValues(alpha: 0.45),
-                      borderRadius: BorderRadius.circular(10),
-                      border: Border.all(
-                        color: scheme.secondary.withValues(alpha: 0.25),
-                      ),
-                    ),
-                    child: Row(
-                      children: <Widget>[
-                        Icon(
-                          Icons.graphic_eq_rounded,
-                          size: 16,
-                          color: scheme.secondary,
+                  Builder(
+                    builder: (context) {
+                      final isDarkGuide =
+                          Theme.of(context).brightness == Brightness.dark;
+                      final guideBg = isDarkGuide
+                          ? const Color(0xFF431E0C)
+                          : const Color(0xFFFFF7ED);
+                      final guideBorder = isDarkGuide
+                          ? const Color(0xFFF26419)
+                          : const Color(0xFFF26419).withValues(alpha: 0.35);
+                      final guideFg = isDarkGuide
+                          ? const Color(0xFFFFF7ED)
+                          : const Color(0xFF7C2D12);
+                      final guideIconColor = isDarkGuide
+                          ? const Color(0xFFFF9E66)
+                          : scheme.secondary;
+                      return Container(
+                        key: const Key('s2s_guide_strip'),
+                        width: double.infinity,
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 10, vertical: 6),
+                        decoration: BoxDecoration(
+                          color: guideBg,
+                          borderRadius: BorderRadius.circular(10),
+                          border: Border.all(color: guideBorder),
                         ),
-                        const SizedBox(width: 8),
-                        Expanded(
-                          child: Text(
-                            'Speak any language → Tap Send (or pause) → Hear ${widget.targetMatch.language.nativeName} (${widget.targetMatch.language.name}) automatically',
-                            style: TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w600,
-                              color: scheme.onSecondaryContainer,
+                        child: Row(
+                          children: <Widget>[
+                            Icon(
+                              Icons.graphic_eq_rounded,
+                              size: 16,
+                              color: guideIconColor,
                             ),
-                          ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: Text(
+                                'Speak any language → Tap Send (or pause) → Hear ${widget.targetMatch.language.nativeName} (${widget.targetMatch.language.name}) automatically',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                  color: guideFg,
+                                ),
+                              ),
+                            ),
+                            IconButton(
+                              key: const Key('s2s_guide_dismiss'),
+                              tooltip: 'Hide quick guide',
+                              padding: EdgeInsets.zero,
+                              constraints: const BoxConstraints(
+                                  minWidth: 28, minHeight: 28),
+                              icon: Icon(
+                                Icons.close_rounded,
+                                size: 16,
+                                color: guideFg.withValues(alpha: 0.85),
+                              ),
+                              onPressed: () =>
+                                  setState(() => _showGuideStrip = false),
+                            ),
+                          ],
                         ),
-                        IconButton(
-                          key: const Key('s2s_guide_dismiss'),
-                          tooltip: 'Hide quick guide',
-                          padding: EdgeInsets.zero,
-                          constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
-                          icon: Icon(
-                            Icons.close_rounded,
-                            size: 16,
-                            color: scheme.onSecondaryContainer.withValues(alpha: 0.8),
-                          ),
-                          onPressed: () => setState(() => _showGuideStrip = false),
-                        ),
-                      ],
-                    ),
+                      );
+                    },
                   ),
                   const SizedBox(height: 10),
                 ],
@@ -1333,18 +1353,19 @@ class _TranslatorScreenState extends State<TranslatorScreen>
                             : 'Face-to-Face Counter Mode',
                       ),
                     ),
-                    OutlinedButton.icon(
-                      key: const Key('hero_translate_voice_note_button'),
-                      onPressed: _translatingVoiceNote ? null : _pickAndTranslateVoiceNote,
-                      icon: const Icon(Icons.audio_file_rounded, size: 17),
-                      label: ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 225),
-                        child: Text(
+                    Tooltip(
+                      message: 'Translate Voice Note (.wav / .ogg / .mp3)',
+                      child: OutlinedButton.icon(
+                        key: const Key('hero_translate_voice_note_button'),
+                        onPressed:
+                            _translatingVoiceNote ? null : _pickAndTranslateVoiceNote,
+                        icon: const Icon(Icons.audio_file_rounded, size: 17),
+                        label: Text(
                           _translatingVoiceNote
                               ? 'Translating Voice Note...'
-                              : 'Translate Voice Note (.wav/.ogg/.mp3)',
-                          maxLines: 2,
-                          softWrap: true,
+                              : 'Translate Voice Note',
+                          maxLines: 1,
+                          softWrap: false,
                           overflow: TextOverflow.ellipsis,
                         ),
                       ),
@@ -1584,9 +1605,8 @@ class _TranslatorScreenState extends State<TranslatorScreen>
           appBar: AppBar(
             automaticallyImplyLeading: false,
             titleSpacing: 0,
-            actions: const <Widget>[],
             title: Padding(
-              padding: EdgeInsets.symmetric(horizontal: isCompactPhone ? 10 : 16),
+              padding: EdgeInsets.only(left: isCompactPhone ? 10 : 16, right: 8),
               child: Row(
                 children: <Widget>[
                   Container(
@@ -1615,6 +1635,7 @@ class _TranslatorScreenState extends State<TranslatorScreen>
                           style: TextStyle(
                             fontSize: isCompactPhone ? 15.5 : 17,
                             fontWeight: FontWeight.w700,
+                            color: Colors.white,
                           ),
                         ),
                         GestureDetector(
@@ -1631,76 +1652,79 @@ class _TranslatorScreenState extends State<TranslatorScreen>
                       ],
                     ),
                   ),
-                  const SizedBox(width: 8),
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: <Widget>[
-                      Tooltip(
-                        message: 'Face-to-Face Split View',
-                        child: TextButton.icon(
-                          key: const Key('split_mode_toggle'),
-                          style: TextButton.styleFrom(
-                            foregroundColor: Colors.white,
-                            backgroundColor: _isFaceToFaceMode
-                                ? scheme.secondary
-                                : Colors.white.withValues(alpha: 0.12),
-                            padding: EdgeInsets.symmetric(
-                              horizontal: isCompactPhone ? 8 : 10,
-                              vertical: 6,
-                            ),
-                            minimumSize: Size.zero,
-                            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(20),
-                            ),
-                          ),
-                          onPressed: () =>
-                              setState(() => _isFaceToFaceMode = !_isFaceToFaceMode),
-                          icon: const Icon(Icons.screen_rotation_rounded, size: 15),
-                          label: Text(
-                            isCompactPhone ? 'Split' : 'Face-to-Face',
-                            style: const TextStyle(fontSize: 12),
-                          ),
-                        ),
-                      ),
-                      if (widget.settingsStore != null && !hasDesktopRail)
-                        IconButton(
-                          key: const Key('appbar_theme_toggle'),
-                          tooltip: isDarkTheme ? 'Switch to Light Mode' : 'Switch to Dark Mode',
-                          visualDensity: VisualDensity.compact,
-                          padding: const EdgeInsets.all(6),
-                          constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
-                          icon: Icon(
-                            isDarkTheme ? Icons.light_mode_rounded : Icons.dark_mode_rounded,
-                          ),
-                          onPressed: () {
-                            unawaited(
-                              widget.settingsStore!.update(
-                                settings.copyWith(
-                                  themeMode: isDarkTheme ? ThemeMode.light : ThemeMode.dark,
-                                ),
-                              ),
-                            );
-                          },
-                        ),
-                      if (widget.settingsStore != null)
-                        IconButton(
-                          key: const Key('open_settings_button'),
-                          tooltip: 'Settings',
-                          visualDensity: VisualDensity.compact,
-                          padding: const EdgeInsets.all(6),
-                          constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
-                          icon: const Icon(Icons.tune_rounded),
-                          onPressed: () => showVaaniSettingsSheet(
-                            context,
-                            settingsStore: widget.settingsStore!,
-                          ),
-                        ),
-                    ],
-                  ),
                 ],
               ),
             ),
+            actions: <Widget>[
+              Tooltip(
+                message: 'Face-to-Face Split View',
+                child: TextButton.icon(
+                  key: const Key('split_mode_toggle'),
+                  style: TextButton.styleFrom(
+                    foregroundColor: Colors.white,
+                    backgroundColor: _isFaceToFaceMode
+                        ? scheme.secondary
+                        : Colors.white.withValues(alpha: 0.14),
+                    padding: EdgeInsets.symmetric(
+                      horizontal: isCompactPhone ? 8 : 12,
+                      vertical: 6,
+                    ),
+                    minimumSize: Size.zero,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(20),
+                    ),
+                  ),
+                  onPressed: () =>
+                      setState(() => _isFaceToFaceMode = !_isFaceToFaceMode),
+                  icon: const Icon(Icons.screen_rotation_rounded, size: 15),
+                  label: Text(
+                    isCompactPhone ? 'Split' : 'Face-to-Face',
+                    style: const TextStyle(fontSize: 12),
+                  ),
+                ),
+              ),
+              if (widget.settingsStore != null && !hasDesktopRail)
+                IconButton(
+                  key: const Key('appbar_theme_toggle'),
+                  tooltip:
+                      isDarkTheme ? 'Switch to Light Mode' : 'Switch to Dark Mode',
+                  visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.all(6),
+                  constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+                  color: Colors.white,
+                  icon: Icon(
+                    isDarkTheme
+                        ? Icons.light_mode_rounded
+                        : Icons.dark_mode_rounded,
+                  ),
+                  onPressed: () {
+                    unawaited(
+                      widget.settingsStore!.update(
+                        settings.copyWith(
+                          themeMode:
+                              isDarkTheme ? ThemeMode.light : ThemeMode.dark,
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              if (widget.settingsStore != null)
+                IconButton(
+                  key: const Key('open_settings_button'),
+                  tooltip: 'Settings',
+                  visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.all(6),
+                  constraints: const BoxConstraints(minWidth: 36, minHeight: 36),
+                  color: Colors.white,
+                  icon: const Icon(Icons.tune_rounded),
+                  onPressed: () => showVaaniSettingsSheet(
+                    context,
+                    settingsStore: widget.settingsStore!,
+                  ),
+                ),
+              SizedBox(width: isCompactPhone ? 4 : 12),
+            ],
           ),
           body: SafeArea(
             child: Center(

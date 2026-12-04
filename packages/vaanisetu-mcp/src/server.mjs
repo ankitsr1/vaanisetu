@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 
 export const PACKAGE_NAME = "vaanisetu-mcp";
-export const PACKAGE_VERSION = "1.4.0";
+export const PACKAGE_VERSION = "1.5.0";
 export const PROTOCOL_VERSION = "2024-11-05";
 
 const MAX_AUDIO_BYTES = 10 * 1024 * 1024;
@@ -162,6 +162,88 @@ export const VAANISETU_TOOLS = [
           type: "string",
           default: "",
           description: "Optional 2-3 letter language code to filter offline packs.",
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "vaanisetu_classify_document",
+    description:
+      "Classify an uploaded document strictly in RAM into custom or built-in document categories with confidence score, reasoning, and matched signals.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        file_b64: {
+          type: "string",
+          description: "Base64-encoded document bytes (max 15 MiB).",
+        },
+        file_path: {
+          type: "string",
+          description: "Optional local document path when file_b64 is not supplied.",
+        },
+        filename: {
+          type: "string",
+          default: "document.txt",
+          description: "Document filename with extension (.pdf, .png, .jpg, .docx, .txt).",
+        },
+        categories: {
+          type: "array",
+          description: "Optional array of candidate {type, description} objects.",
+          items: {
+            type: "object",
+            properties: {
+              type: { type: "string" },
+              description: { type: "string" },
+            },
+            required: ["type"],
+          },
+        },
+        pii_mask: {
+          type: "boolean",
+          default: true,
+          description: "Mask Indian PII before scoring and returning reasoning.",
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "vaanisetu_split_document",
+    description:
+      "Split a multi-page PDF or verified ZIP document bundle strictly in RAM into contiguous typed page segments (invoice, ID card, Rx, circular) with page ranges.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        file_b64: {
+          type: "string",
+          description: "Base64-encoded PDF or ZIP bundle bytes (max 15 MiB).",
+        },
+        file_path: {
+          type: "string",
+          description: "Optional local PDF/ZIP path when file_b64 is not supplied.",
+        },
+        filename: {
+          type: "string",
+          default: "bundle.pdf",
+          description: "Bundle filename ending in .pdf or .zip.",
+        },
+        categories: {
+          type: "array",
+          description: "Optional array of candidate {type, description} objects for splitting.",
+          items: {
+            type: "object",
+            properties: {
+              type: { type: "string" },
+              description: { type: "string" },
+            },
+            required: ["type"],
+          },
+        },
+        pii_mask: {
+          type: "boolean",
+          default: true,
+          description: "Mask Indian PII on every split page segment.",
         },
       },
       additionalProperties: false,
@@ -346,6 +428,46 @@ export async function callTool(name, args = {}, env = process.env) {
         ? `${apiUrl}/v1/edge/packs?lang=${encodeURIComponent(filter)}`
         : `${apiUrl}/v1/edge/packs`;
       return await fetchJson(url, { method: "GET" }, env);
+    }
+
+    case "vaanisetu_classify_document": {
+      const { buffer, safeName } = await loadBinaryInput({
+        b64Value: safeArgs.file_b64,
+        filePathValue: safeArgs.file_path,
+        fallbackName: safeArgs.filename || "document.txt",
+        maxBytes: MAX_DOC_BYTES,
+      });
+      const form = new FormData();
+      form.append("file", new Blob([buffer]), safeName);
+      if (Array.isArray(safeArgs.categories) && safeArgs.categories.length > 0) {
+        form.append("categories", JSON.stringify(safeArgs.categories));
+      }
+      form.append("redact_pii", safeArgs.pii_mask === false ? "false" : "true");
+      return await fetchJson(
+        `${apiUrl}/v1/documents/classify`,
+        { method: "POST", body: form },
+        env
+      );
+    }
+
+    case "vaanisetu_split_document": {
+      const { buffer, safeName } = await loadBinaryInput({
+        b64Value: safeArgs.file_b64,
+        filePathValue: safeArgs.file_path,
+        fallbackName: safeArgs.filename || "bundle.pdf",
+        maxBytes: MAX_DOC_BYTES,
+      });
+      const form = new FormData();
+      form.append("file", new Blob([buffer]), safeName);
+      if (Array.isArray(safeArgs.categories) && safeArgs.categories.length > 0) {
+        form.append("categories", JSON.stringify(safeArgs.categories));
+      }
+      form.append("redact_pii", safeArgs.pii_mask === false ? "false" : "true");
+      return await fetchJson(
+        `${apiUrl}/v1/documents/split`,
+        { method: "POST", body: form },
+        env
+      );
     }
 
     default:

@@ -2977,6 +2977,262 @@ void main() {
     expect(find.textContaining('Doctor consultation starts at 9 AM'), findsWidgets);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets(
+      '69. Desktop Dark Mode Speak AppBar actions, Guide Strip contrast & single-line Voice Note CTA render cleanly',
+      (tester) async {
+    tester.view.physicalSize = const Size(1440, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final store = AppSettingsStore(
+      useSharedPreferences: false,
+      initialSettings: const AppSettings(themeMode: ThemeMode.dark),
+    );
+    await tester.pumpWidget(
+      VaaniSetuApp(
+        resolver: resolver,
+        initialPacks: bundledPacks,
+        settingsStore: store,
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final splitFinder = find.byKey(const Key('split_mode_toggle'));
+    final settingsFinder = find.byKey(const Key('open_settings_button'));
+    expect(splitFinder, findsOneWidget);
+    expect(settingsFinder, findsOneWidget);
+    final splitRect = tester.getRect(splitFinder);
+    final settingsRect = tester.getRect(settingsFinder);
+    expect(splitRect.right, lessThanOrEqualTo(1440));
+    expect(settingsRect.right, lessThanOrEqualTo(1440));
+
+    final guideContainer = tester.widget<Container>(find.byKey(const Key('s2s_guide_strip')));
+    final decoration = guideContainer.decoration! as BoxDecoration;
+    expect(decoration.color, const Color(0xFF431E0C));
+
+    final voiceBtnText = tester.widget<Text>(
+      find.descendant(
+        of: find.byKey(const Key('hero_translate_voice_note_button')),
+        matching: find.text('Translate Voice Note'),
+      ),
+    );
+    expect(voiceBtnText.maxLines, 1);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      '70. Docs Empty Workbench & 12-Template Picker switch smoothly into Extract with Aadhaar schema',
+      (tester) async {
+    tester.view.physicalSize = const Size(1280, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final store = AppSettingsStore(useSharedPreferences: false);
+    final match = resolver.resolve('Kanpur');
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.darkTheme(),
+        home: DocumentAiScreen(
+          targetMatch: match,
+          settingsStore: store,
+          offlinePrivacyOnly: true,
+          onOpenHometownPicker: () {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('doc_empty_workbench')), findsOneWidget);
+    expect(find.byKey(const Key('doc_templates_grid')), findsOneWidget);
+    expect(find.byKey(const Key('doc_tpl_card_aadhaar_kyc')), findsOneWidget);
+    expect(find.byKey(const Key('doc_tpl_card_upi_receipt')), findsOneWidget);
+
+    await tester.ensureVisible(find.byKey(const Key('doc_tpl_card_aadhaar_kyc')));
+    await tester.tap(find.byKey(const Key('doc_tpl_card_aadhaar_kyc')));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('doc_extract_config_panel')), findsOneWidget);
+    expect(find.byKey(const Key('doc_schema_field_chip_aadhaar_number')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      '71. Extract Studio allows custom field addition, shows null for absent fields & exports .xlsx cleanly',
+      (tester) async {
+    tester.view.physicalSize = const Size(1280, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final spyBridge = _SpyDocExportBridge();
+    final store = AppSettingsStore(useSharedPreferences: false);
+    final match = resolver.resolve('Kanpur');
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.lightTheme(),
+        home: DocumentAiScreen(
+          targetMatch: match,
+          settingsStore: store,
+          offlinePrivacyOnly: true,
+          fileBridge: spyBridge,
+          onOpenHometownPicker: () {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('doc_task_extract')));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('doc_add_field_btn')), findsOneWidget);
+    await tester.ensureVisible(find.byKey(const Key('doc_sample_card_gst_invoice')));
+    await tester.tap(find.byKey(const Key('doc_sample_card_gst_invoice')));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('doc_extract_result_card')), findsOneWidget);
+    expect(find.byKey(const Key('doc_extract_val_gstin_buyer')), findsOneWidget);
+
+    // Offline xlsx triggers clear notice without crashing when no live backend configured
+    await tester.ensureVisible(find.byKey(const Key('doc_extract_xlsx_btn')));
+    await tester.tap(find.byKey(const Key('doc_extract_xlsx_btn')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Connect Live RTX'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      '72. Classify & Split Studio process sample bundle & chain Segment 1 into Extract cleanly',
+      (tester) async {
+    tester.view.physicalSize = const Size(1280, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final store = AppSettingsStore(useSharedPreferences: false);
+    final match = resolver.resolve('Kanpur');
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.lightTheme(),
+        home: DocumentAiScreen(
+          targetMatch: match,
+          settingsStore: store,
+          offlinePrivacyOnly: true,
+          onOpenHometownPicker: () {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('doc_task_classify')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('doc_classify_config_panel')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('doc_sample_card_opd_rx')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('doc_classify_result_card')), findsOneWidget);
+
+    await tester.ensureVisible(find.byKey(const Key('doc_task_split')));
+    await tester.tap(find.byKey(const Key('doc_task_split')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('doc_split_config_panel')), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('doc_run_sample_bundle_btn')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('doc_split_result_card')), findsOneWidget);
+    expect(find.byKey(const Key('doc_split_seg_1')), findsOneWidget);
+    expect(find.byKey(const Key('doc_split_extract_seg_1')), findsOneWidget);
+
+    await tester.ensureVisible(find.byKey(const Key('doc_split_extract_seg_1')));
+    await tester.tap(find.byKey(const Key('doc_split_extract_seg_1')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('doc_extract_result_card')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      '73. Batch Translate multi-language Studio & Parse inline editing work seamlessly without overflow',
+      (tester) async {
+    tester.view.physicalSize = const Size(1280, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final store = AppSettingsStore(useSharedPreferences: false);
+    final match = resolver.resolve('Kanpur');
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.lightTheme(),
+        home: DocumentAiScreen(
+          targetMatch: match,
+          settingsStore: store,
+          offlinePrivacyOnly: true,
+          onOpenHometownPicker: () {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Parse inline editor & .xlsx export button check
+    await tester.tap(find.byKey(const Key('doc_sample_card_opd_rx')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('doc_download_xlsx_btn')), findsOneWidget);
+    await tester.ensureVisible(find.byKey(const Key('doc_edit_mode_btn')));
+    await tester.tap(find.byKey(const Key('doc_edit_mode_btn')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('doc_inline_editor')), findsOneWidget);
+
+    // Switch to multi-language Translate task
+    await tester.ensureVisible(find.byKey(const Key('doc_task_translate')));
+    await tester.tap(find.byKey(const Key('doc_task_translate')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('doc_translate_batch_panel')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('doc_batch_lang_bn')));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('doc_sample_card_gst_invoice')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('doc_batch_translate_result_card')), findsOneWidget);
+    expect(find.byKey(const Key('doc_batch_view_bn')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      '74. View API Code modal & History sheet render with 0 overflow across 360x800 & 1440x900',
+      (tester) async {
+    for (final size in const <Size>[Size(360, 800), Size(1440, 900)]) {
+      tester.view.physicalSize = size;
+      tester.view.devicePixelRatio = 1.0;
+
+      final store = AppSettingsStore(useSharedPreferences: false);
+      final match = resolver.resolve('Kanpur');
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: AppTheme.darkTheme(),
+          home: DocumentAiScreen(
+            key: ValueKey<Size>(size),
+            targetMatch: match,
+            settingsStore: store,
+            offlinePrivacyOnly: true,
+            onOpenHometownPicker: () {},
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(find.byKey(const Key('doc_view_api_code_btn')));
+      await tester.tap(find.byKey(const Key('doc_view_api_code_btn')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('doc_api_code_modal')), findsOneWidget);
+      await tester.tap(find.text('Close'));
+      await tester.pumpAndSettle();
+
+      await tester.ensureVisible(find.byKey(const Key('doc_history_btn')));
+      await tester.tap(find.byKey(const Key('doc_history_btn')));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const Key('doc_history_sheet')), findsOneWidget);
+      Navigator.of(tester.element(find.byKey(const Key('doc_history_sheet')))).pop();
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+    }
+    addTearDown(tester.view.reset);
+  });
 }
 
 class _SpyOsShareBridge implements OsShareBridge {
