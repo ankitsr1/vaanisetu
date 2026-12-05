@@ -298,7 +298,7 @@ export class VaaniApiClient {
     return this.httpBase;
   }
 
-  private async requestJson<T>(path: string, init: RequestInit = {}, timeoutMs = 25000): Promise<T> {
+  private async requestWithSelfHeal(path: string, init: RequestInit = {}, timeoutMs = 25000): Promise<Response> {
     if (!this.httpBase) {
       throw new Error('Preview mode active — start local RTX server to run live inference.');
     }
@@ -318,13 +318,12 @@ export class VaaniApiClient {
         }
         throw new Error(msg);
       }
-      return (await resp.json()) as T;
+      return resp;
     };
 
     try {
       return await attempt(this.httpBase);
     } catch (err) {
-      // One-shot KV self-heal retry when tunnel rotated cleanly
       const healed = await discoverBackendFromKV();
       if (healed && healed.httpUrl !== this.httpBase) {
         this.httpBase = healed.httpUrl;
@@ -333,6 +332,16 @@ export class VaaniApiClient {
       }
       throw err instanceof Error ? err : new Error('Live server temporarily unavailable');
     }
+  }
+
+  private async requestJson<T>(path: string, init: RequestInit = {}, timeoutMs = 25000): Promise<T> {
+    const resp = await this.requestWithSelfHeal(path, init, timeoutMs);
+    return (await resp.json()) as T;
+  }
+
+  private async requestBlob(path: string, init: RequestInit = {}, timeoutMs = 60000): Promise<Blob> {
+    const resp = await this.requestWithSelfHeal(path, init, timeoutMs);
+    return resp.blob();
   }
 
   async putSpeechPreferences(prefs: Partial<SpeechPreferences>): Promise<SpeechPreferences> {
@@ -365,26 +374,79 @@ export class VaaniApiClient {
   }
 
   async processDocument(
-    file: File,
-    opts: { targetLang: string; domain: string; redactPii: boolean; translate: boolean; pillar: string },
+    file: File | null | undefined,
+    opts: {
+      targetLang: string;
+      domain: string;
+      redactPii: boolean;
+      translate: boolean;
+      pillar: string;
+      templateId?: string;
+      extractedMarkdown?: string;
+    },
   ): Promise<Record<string, unknown>> {
     const fd = new FormData();
-    fd.append('file', file);
-    fd.append('target_lang', opts.targetLang);
-    fd.append('domain', opts.domain);
-    fd.append('redact_pii', String(opts.redactPii));
+    if (file) {
+      fd.append('file', file);
+    }
+
+    if (opts.pillar === 'translate') {
+      if (!file && opts.extractedMarkdown) {
+        fd.append('extracted_markdown', opts.extractedMarkdown);
+      }
+      fd.append('target_langs', JSON.stringify([opts.targetLang]));
+      fd.append('domain', opts.domain);
+      fd.append('redact_pii', String(opts.redactPii));
+      return this.requestJson('/v1/documents/translate-batch', { method: 'POST', body: fd }, 60000);
+    }
+
+    if (!file) {
+      throw new Error('Document file is required for this operation.');
+    }
 
     if (opts.pillar === 'extract') {
+      fd.append('target_lang', opts.targetLang);
+      fd.append('domain', opts.domain);
+      fd.append('redact_pii', String(opts.redactPii));
+      if (opts.templateId) {
+        fd.append('template_id', opts.templateId);
+      }
       return this.requestJson('/v1/documents/extract', { method: 'POST', body: fd }, 60000);
     }
     if (opts.pillar === 'classify') {
+      fd.append('redact_pii', String(opts.redactPii));
       return this.requestJson('/v1/documents/classify', { method: 'POST', body: fd }, 45000);
     }
     if (opts.pillar === 'split') {
+      fd.append('redact_pii', String(opts.redactPii));
       return this.requestJson('/v1/documents/split', { method: 'POST', body: fd }, 60000);
     }
+    fd.append('target_lang', opts.targetLang);
+    fd.append('domain', opts.domain);
+    fd.append('redact_pii', String(opts.redactPii));
     fd.append('translate', String(opts.translate));
     return this.requestJson('/v1/documents/process', { method: 'POST', body: fd }, 60000);
+  }
+
+  async exportDocument(payload: {
+    export_format: string;
+    filename: string;
+    target_lang: string;
+    target_language_name: string;
+    doc_category?: string;
+    markdown: string;
+    csv?: string;
+    fields?: Record<string, string>;
+  }): Promise<Blob> {
+    return this.requestBlob(
+      '/v1/documents/export',
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+      45000,
+    );
   }
 
   async qaDocument(payload: {
@@ -401,18 +463,16 @@ export class VaaniApiClient {
     });
   }
 
-  async speakDocument(payload: { text: string; target_lang: string }): Promise<Blob> {
-    const resp = await fetchWithTimeout(
-      `${this.httpBase}/v1/documents/speak`,
+  async speakDocument(payload: { text: string; target_lang: string; speaker?: string }): Promise<Blob> {
+    return this.requestBlob(
+      '/v1/documents/speak',
       {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'X-VaaniSetu-Client-Id': getClientId() },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       },
-      30000,
+      60000,
     );
-    if (!resp.ok) throw new Error(`Voice read-aloud failed (HTTP ${resp.status})`);
-    return resp.blob();
   }
 
   async listAgents(): Promise<{ count: number; agents: Array<Record<string, unknown>> }> {
@@ -448,6 +508,41 @@ export class VaaniApiClient {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(variantBPrompt ? { variant_b_prompt: variantBPrompt } : {}),
     });
+  }
+
+  async createCampaign(payload: {
+    name: string;
+    agent_id: string;
+    provider: string;
+    csv_content: string;
+  }): Promise<{ campaign: Record<string, unknown> }> {
+    return this.requestJson('/api/v1/agents/campaigns', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  }
+
+  async startCampaign(campaignId: string): Promise<{ campaign: Record<string, unknown> }> {
+    return this.requestJson(`/api/v1/agents/campaigns/${encodeURIComponent(campaignId)}/start`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({}),
+    });
+  }
+
+  async registerVoiceCloneProfile(payload: {
+    file: File;
+    profileName: string;
+    targetLang: string;
+    dpdpConsentConfirmed: boolean;
+  }): Promise<Record<string, unknown>> {
+    const fd = new FormData();
+    fd.append('file', payload.file);
+    fd.append('profile_name', payload.profileName);
+    fd.append('target_lang', payload.targetLang);
+    fd.append('dpdp_consent_confirmed', String(payload.dpdpConsentConfirmed));
+    return this.requestJson('/api/v1/studio/voice-clone-profile', { method: 'POST', body: fd }, 30000);
   }
 
   async synthesizeStudioPreview(payload: {

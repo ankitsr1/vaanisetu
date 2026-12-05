@@ -45,6 +45,7 @@ export const HomePage: React.FC = () => {
       return;
     }
 
+    audio.ensureContext();
     if (backendStatus === 'live' && backendWs) {
       try {
         const ws = new WebSocket(

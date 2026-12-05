@@ -94,6 +94,7 @@ export const SpeechToSpeechPage: React.FC = () => {
   };
 
   const toggleLiveMic = async () => {
+    audio.ensureContext();
     if (listening) {
       audio.stopMicCapture();
       setListening(false);
@@ -179,8 +180,57 @@ export const SpeechToSpeechPage: React.FC = () => {
     toast('Barge-in triggered — playback cancelled instantaneously');
   };
 
-  const runSimulatedPhrase = (srcText: string) => {
+  const runSimulatedPhrase = async (srcText: string) => {
+    audio.ensureContext();
     setWaveState('translating');
+    if (backendStatus === 'live') {
+      try {
+        const tx = await api.translateStudioText({
+          text: srcText,
+          src_lang: 'en',
+          target_lang: targetLang,
+          mode: 'translate',
+          domain,
+          tone,
+        });
+        const spokenText = tx.output_text || srcText;
+        const tts = await api.synthesizeStudioPreview({
+          text: spokenText,
+          target_lang: targetLang,
+          voice_persona: 'charvi',
+          pace: 1.0,
+          pitch: 0.0,
+        });
+        const totalMs = Math.round(Number(tx.mt_ms || 0) + Number(tts.tts_ms || 0));
+        setStageStats({
+          asr: '0 ms (Phrase)',
+          mt: `${Math.round(Number(tx.mt_ms || 0))} ms`,
+          tts: `${Math.round(Number(tts.tts_ms || 0))} ms`,
+          e2e: `${totalMs} ms`,
+        });
+        setWaveState('speaking');
+        if (tts.audio_wav_b64) {
+          audio.playBase64Wav(tts.audio_wav_b64, () => setWaveState('idle'));
+        } else {
+          setWaveState('idle');
+        }
+        setFeed((prev) => [
+          {
+            id: String(Date.now()),
+            srcLang: 'en',
+            tgtLang: targetLang,
+            srcText,
+            tgtText: spokenText,
+            meta: `Live Phrase → ${targetLang.toUpperCase()} · mode=${asrMode} · ${totalMs} ms · 0 B Stored`,
+          },
+          ...prev,
+        ]);
+        return;
+      } catch (err) {
+        toast(err instanceof Error ? err.message : 'Preview phrase fallback used');
+      }
+    }
+
     setTimeout(() => {
       setWaveState('speaking');
       setStageStats({ asr: '162 ms', mt: '148 ms', tts: '340 ms', e2e: '650 ms' });
@@ -207,6 +257,7 @@ export const SpeechToSpeechPage: React.FC = () => {
 
   const handleVoiceNoteUpload = async (file?: File) => {
     if (!file) return;
+    audio.ensureContext();
     setWaveState('translating');
     if (backendStatus === 'live') {
       try {
@@ -476,7 +527,7 @@ export const SpeechToSpeechPage: React.FC = () => {
                 <button
                   key={p.label}
                   type="button"
-                  onClick={() => runSimulatedPhrase(p.text)}
+                  onClick={() => void runSimulatedPhrase(p.text)}
                   className="inline-flex items-center gap-1 rounded-full border px-3 py-1 text-xs font-semibold"
                   style={{
                     background: 'var(--bg-surface-solid)',

@@ -1,151 +1,225 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Check, Code2, UploadCloud } from 'lucide-react';
 import { LANGUAGES_23, getLanguageMeta } from '../data/languages';
 import { usePlatform } from '../context/PlatformContext';
 import { DocBBoxField, DocResultAndExportPanel } from '../components/doc/DocResultAndExportPanel';
+import {
+  DOC_SAMPLES,
+  DocPillar,
+  TEMPLATES_12,
+  buildPreviewPillarOutput,
+  mapBackendFieldsToBBox,
+  splitSpeechChunks,
+} from '../data/docSamples';
 
-type DocPillar = 'parse' | 'extract' | 'classify' | 'split' | 'translate';
-type BBoxField = DocBBoxField;
-
-const TEMPLATES_12 = [
-  'OPD Prescription',
-  'Discharge Summary',
-  'GST Tax Invoice',
-  'Lorry Receipt (LR)',
-  'Aadhaar / PAN KYC',
-  'Bank Passbook',
-  'Railway Ticket / PNR',
-  'Court Circular',
-  'Lab Diagnostic Report',
-  'Insurance Claim Form',
-  'Utility Electricity Bill',
-  'Rental / Lease Deed',
-];
-
-const INITIAL_FIELDS: BBoxField[] = [
-  {
-    id: 'patient',
-    label: 'Patient Name',
-    value: 'Rajesh Sharma',
-    confidence: 0.98,
-    box: { top: '19%', left: '4%', width: '40%', height: '10%' },
-  },
-  {
-    id: 'pii',
-    label: 'DPDP Redacted PII',
-    value: '[REDACTED_PHONE] · [REDACTED_ID]',
-    confidence: 1.0,
-    checksumBadge: 'Verhoeff Validated · Masked ✓',
-    box: { top: '19%', left: '46%', width: '49%', height: '10%' },
-  },
-  {
-    id: 'diagnosis',
-    label: 'Clinical Diagnosis',
-    value: 'Viral Fever & Mild Hypertension (BP: 138/86 mmHg)',
-    confidence: 0.96,
-    box: { top: '34%', left: '4%', width: '82%', height: '10%' },
-  },
-  {
-    id: 'rx',
-    label: 'Prescription & Dosage',
-    value: 'Paracetamol 500mg — Twice daily after meals (5 days)',
-    confidence: 0.97,
-    box: { top: '49%', left: '4%', width: '84%', height: '10%' },
-  },
-  {
-    id: 'gst',
-    label: 'Tax / Counter Summary',
-    value: 'Fee ₹500.00 · Counter #4 · Follow-up 12 Dec 2026',
-    confidence: 0.95,
-    checksumBadge: 'Tax Arithmetic Match ✓',
-    box: { top: '65%', left: '4%', width: '78%', height: '10%' },
-  },
-];
-
-const SAMPLE_DOCS: Record<string, { title: string; raw: string; translatedHi: string; translatedTa: string }> = {
-  'OPD Prescription': {
-    title: 'CITY CARE HOSPITAL · OPD PRESCRIPTION',
-    raw: 'Patient: Rajesh Sharma | Phone: [REDACTED_PHONE] | ID: [REDACTED_ID]\nDiagnosis: Viral Fever & Mild Hypertension (BP: 138/86 mmHg)\nRx 1: Paracetamol 500mg — Twice daily after meals (5 days)\nFee: ₹500.00 | Counter #4 | Follow-up: 12 Dec 2026',
-    translatedHi:
-      'सिटी केयर हॉस्पिटल · ओपीडी पर्ची\nरोगी: राजेश शर्मा | फ़ोन: [REDACTED_PHONE] | पहचान: [REDACTED_ID]\nनिदान: वायरल बुखार और हल्का उच्च रक्तचाप (BP: 138/86 mmHg)\nदवा: पैरासिटामोल 500mg — भोजन के बाद दिन में दो बार (5 दिन)\nशुल्क: ₹500.00 | काउंटर #4 | अगली जांच: 12 दिसम्बर 2026',
-    translatedTa:
-      'சிட்டி கேர் மருத்துவமனை · OPD மருந்துச் சீட்டு\nநோயாளி: ராஜேஷ் சர்மா | தொலைபேசி: [REDACTED_PHONE]\nநோய்: வைரஸ் காய்ச்சல் & லேசான உயர் இரத்த அழுத்தம் (BP: 138/86)\nமருந்து: பாராசிட்டமால் 500mg — உணவுக்குப் பின் தினம் இருமுறை (5 நாட்கள்).',
-  },
-  'GST Tax Invoice': {
-    title: 'BHARAT FREIGHT LOGISTICS · GST TAX INVOICE',
-    raw: 'GSTIN: 09AABCU9603R1ZM | LR #88219 (Kanpur → Chennai)\nSubtotal: ₹10,000.00 + CGST (9%) ₹900 + SGST (9%) ₹900 = Total ₹11,800.00',
-    translatedHi:
-      'भारत फ्रेट लॉजिस्टिक्स · GST चालान\nGSTIN: 09AABCU9603R1ZM (सत्यापित ✓) | LR #88219 (कानपुर → चेन्नई)\nउप-योग: ₹10,000.00 + CGST ₹900 + SGST ₹900 = कुल ₹11,800.00',
-    translatedTa:
-      'பாரத் சரக்கு போக்குவரத்து · GST பில்\nGSTIN: 09AABCU9603R1ZM (சரிபார்க்கப்பட்டது ✓) | கான்பூர் → சென்னை\nமொத்தம்: ₹11,800.00.',
-  },
-};
+function buildVirtualTextFile(templateName: string, content: string): File {
+  const slug = templateName.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
+  return new File([content], `${slug || 'document'}.txt`, { type: 'text/plain' });
+}
 
 export const DocumentAiPage: React.FC = () => {
   const { targetLang, setTargetLang, backendStatus, api, audio, toast } = usePlatform();
   const [pillar, setPillar] = useState<DocPillar>('parse');
   const [redactPii, setRedactPii] = useState(true);
   const [translateDoc, setTranslateDoc] = useState(true);
-  const [selectedTemplate, setSelectedTemplate] = useState('OPD Prescription');
-  const [fields, setFields] = useState<BBoxField[]>(INITIAL_FIELDS);
+  const [selectedTemplate, setSelectedTemplate] = useState<string>('OPD Prescription');
+  const [lastFile, setLastFile] = useState<File | null>(null);
+  const [fields, setFields] = useState<DocBBoxField[]>(DOC_SAMPLES['OPD Prescription'].fields);
   const [activeFieldId, setActiveFieldId] = useState('patient');
-  const [extractedMd, setExtractedMd] = useState(SAMPLE_DOCS['OPD Prescription'].raw);
+  const [extractedMd, setExtractedMd] = useState(DOC_SAMPLES['OPD Prescription'].raw);
   const [translatedMd, setTranslatedMd] = useState(
-    targetLang === 'ta'
-      ? SAMPLE_DOCS['OPD Prescription'].translatedTa
-      : SAMPLE_DOCS['OPD Prescription'].translatedHi,
+    targetLang === 'ta' ? DOC_SAMPLES['OPD Prescription'].translatedTa : DOC_SAMPLES['OPD Prescription'].translatedHi,
   );
+  const [pillarBanner, setPillarBanner] = useState('');
   const [qaQuestion, setQaQuestion] = useState('');
   const [qaAnswer, setQaAnswer] = useState('');
+  const [qaLoading, setQaLoading] = useState(false);
+  const [speakingState, setSpeakingState] = useState<'idle' | 'loading' | 'playing'>('idle');
   const [loading, setLoading] = useState(false);
   const [showApiModal, setShowApiModal] = useState(false);
+  const speakSessionRef = useRef(0);
 
   const tgtMeta = getLanguageMeta(targetLang);
+  const activeSample = DOC_SAMPLES[selectedTemplate] ?? DOC_SAMPLES['OPD Prescription'];
 
   useEffect(() => {
-    const sample = SAMPLE_DOCS[selectedTemplate];
-    if (sample && extractedMd === sample.raw) {
-      setTranslatedMd(targetLang === 'ta' ? sample.translatedTa : sample.translatedHi);
+    const sample = DOC_SAMPLES[selectedTemplate];
+    if (!sample || lastFile) return;
+    const rawForRedact = redactPii ? sample.raw : sample.unredactedRaw;
+    setExtractedMd(rawForRedact);
+    if (pillar !== 'parse' && pillar !== 'translate') return;
+
+    if (targetLang === 'ta') {
+      setTranslatedMd(sample.translatedTa);
+      return;
     }
-  }, [targetLang, selectedTemplate, extractedMd]);
+    if (targetLang === 'hi') {
+      setTranslatedMd(sample.translatedHi);
+      return;
+    }
+    if (backendStatus === 'live') {
+      let cancelled = false;
+      void api
+        .translateStudioText({
+          text: rawForRedact,
+          src_lang: 'en',
+          target_lang: targetLang,
+          mode: 'translate',
+          domain: sample.domain,
+          tone: 'formal',
+        })
+        .then((res) => {
+          if (!cancelled && res.output_text) {
+            setTranslatedMd(res.output_text);
+          }
+        })
+        .catch(() => {
+          // Keep clean fallback text if live endpoint hiccups
+        });
+      return () => {
+        cancelled = true;
+      };
+    }
+    setTranslatedMd(`${rawForRedact}\n\n[${tgtMeta.nativeName} · ${tgtMeta.name} Output]`);
+  }, [targetLang, selectedTemplate, redactPii, backendStatus, pillar, lastFile, api, tgtMeta.name, tgtMeta.nativeName]);
+
+  const applyBackendPillarResult = (targetPillar: DocPillar, res: Record<string, unknown>, sample: typeof activeSample) => {
+    const nextFields = mapBackendFieldsToBBox(res, sample.fields);
+    setFields(nextFields);
+    if (nextFields[0]) setActiveFieldId(nextFields[0].id);
+
+    if (targetPillar === 'extract') {
+      const schemaEntries = Object.entries((res.extracted as Record<string, unknown>) || {});
+      const mdFromRes = String(res.markdown || extractedMd);
+      const summary = schemaEntries.map(([k, v]) => `- **${k}**: ${v === null ? 'null' : String(v)}`).join('\n');
+      const banner = `Extract (${String(res.template_id || sample.templateId)}) · ${String(res.fields_found ?? schemaEntries.length)}/${String(res.fields_total ?? schemaEntries.length)} grounded fields`;
+      setPillarBanner(banner);
+      setExtractedMd(mdFromRes);
+      setTranslatedMd(summary ? `### Schema Extraction (${String(res.template_id || sample.templateId)})\n${summary}\n\n---\n${mdFromRes}` : mdFromRes);
+      return banner;
+    }
+
+    if (targetPillar === 'classify') {
+      const pred = String(res.predicted_type || sample.classification.predictedType);
+      const confPct = Math.round(Number(res.confidence ?? sample.classification.confidence) * 100);
+      const reason = String(res.reasoning || sample.classification.reasoning);
+      const signals = Array.isArray(res.matched_signals) ? (res.matched_signals as string[]).join(', ') : '';
+      const scores = Array.isArray(res.scores)
+        ? (res.scores as Array<{ type?: string; confidence?: number }>)
+            .slice(0, 4)
+            .map((s) => `- \`${s.type}\`: ${Math.round(Number(s.confidence ?? 0) * 100)}%`)
+            .join('\n')
+        : '';
+      const banner = `Classified: ${pred} (${confPct}% confidence)${signals ? ` · Signals: ${signals}` : ''}`;
+      setPillarBanner(banner);
+      setTranslatedMd(`### Classification Verdict: \`${pred}\` (${confPct}%)\n**Reasoning:** ${reason}\n\n${scores ? `**Top Scores:**\n${scores}\n\n` : ''}${extractedMd}`);
+      return banner;
+    }
+
+    if (targetPillar === 'split') {
+      const segs = Array.isArray(res.segments) ? (res.segments as Array<Record<string, unknown>>) : [];
+      const segCount = Number(res.segment_count ?? segs.length);
+      const segList = segs
+        .map(
+          (s, idx) =>
+            `${idx + 1}. **${String(s.doc_type || 'document')}** (Pages ${String(s.start_page ?? 1)}–${String(s.end_page ?? 1)} · ${Math.round(Number(s.confidence ?? 0.95) * 100)}%)\n   - ${String(s.summary || '')}`,
+        )
+        .join('\n');
+      const banner = `Split Bundle Complete · ${segCount} segment${segCount === 1 ? '' : 's'} detected (${String(res.total_pages ?? 1)} page(s))`;
+      setPillarBanner(banner);
+      setTranslatedMd(segList ? `### Logical Document Segments (${segCount})\n${segList}` : String(res.markdown || extractedMd));
+      return banner;
+    }
+
+    if (targetPillar === 'translate') {
+      const translations = (res.translations && typeof res.translations === 'object' ? res.translations : {}) as Record<
+        string,
+        Record<string, unknown>
+      >;
+      const langRes = translations[targetLang] || Object.values(translations)[0] || {};
+      const outMd = String(langRes.translated_markdown || langRes.translated_text || res.source_markdown || translatedMd);
+      const srcMd = String(res.source_markdown || extractedMd);
+      const banner = `Batch Translate → ${tgtMeta.name} (${targetLang}) · ${String(langRes.mt_ms ?? res.total_ms ?? 'OK')} ms · 0 B stored`;
+      setPillarBanner(banner);
+      setExtractedMd(srcMd);
+      setTranslatedMd(outMd);
+      return banner;
+    }
+
+    const md = String(res.markdown || res.raw_text || extractedMd);
+    const tx = String(res.translated_markdown || res.translated_text || md);
+    const banner = `Parsed Layout (${String(res.doc_category || sample.domain)}) · Redacted ${String(res.redacted_count ?? 0)} PII · 0 B stored`;
+    setPillarBanner(banner);
+    setExtractedMd(md);
+    setTranslatedMd(tx);
+    return banner;
+  };
+
+  const executePillar = async (nextPillar: DocPillar, overrideFile?: File | null) => {
+    setPillar(nextPillar);
+    const fileToSend = overrideFile !== undefined ? overrideFile : lastFile;
+    const sample = activeSample;
+    const activeSourceText = redactPii ? sample.raw : sample.unredactedRaw;
+    const textPayload = lastFile ? extractedMd : activeSourceText;
+
+    if (backendStatus === 'live') {
+      setLoading(true);
+      setPillarBanner(`Running ${nextPillar.toUpperCase()} pipeline on Live AI...`);
+      try {
+        const res = await api.processDocument(
+          fileToSend ?? buildVirtualTextFile(selectedTemplate, textPayload),
+          {
+            targetLang,
+            domain: sample.domain,
+            redactPii,
+            translate: translateDoc,
+            pillar: nextPillar,
+            templateId: sample.templateId,
+            extractedMarkdown: textPayload,
+          },
+        );
+        const banner = applyBackendPillarResult(nextPillar, res, sample);
+        toast(banner);
+        setLoading(false);
+        return;
+      } catch (err) {
+        toast(err instanceof Error ? err.message : 'Switched to local interactive preview');
+      }
+      setLoading(false);
+    }
+
+    const preview = buildPreviewPillarOutput(nextPillar, sample, textPayload, targetLang, tgtMeta.name);
+    setFields(preview.fields);
+    setPillarBanner(preview.banner);
+    setTranslatedMd(preview.mdOut);
+    toast(preview.banner);
+  };
 
   const loadSample = (name: string) => {
     setSelectedTemplate(name);
-    const sample = SAMPLE_DOCS[name] ?? SAMPLE_DOCS['OPD Prescription'];
-    setExtractedMd(sample.raw);
-    setTranslatedMd(targetLang === 'ta' ? sample.translatedTa : sample.translatedHi);
+    setLastFile(null);
+    setPillar('parse');
+    setPillarBanner('');
+    const sample = DOC_SAMPLES[name] ?? DOC_SAMPLES['OPD Prescription'];
+    const rawText = redactPii ? sample.raw : sample.unredactedRaw;
+    setFields(sample.fields);
+    if (sample.fields[0]) setActiveFieldId(sample.fields[0].id);
+    setExtractedMd(rawText);
+    setTranslatedMd(targetLang === 'ta' ? sample.translatedTa : targetLang === 'hi' ? sample.translatedHi : rawText);
+    setQaAnswer('');
     toast(`Loaded Indian sample template: ${name}`);
   };
 
   const handleFile = async (file?: File) => {
     if (!file) return;
-    setLoading(true);
-    if (backendStatus === 'live') {
-      try {
-        const res = await api.processDocument(file, {
-          targetLang,
-          domain: selectedTemplate.toLowerCase().includes('opd') ? 'medical' : 'general',
-          redactPii,
-          translate: translateDoc,
-          pillar,
-        });
-        setExtractedMd(String(res.markdown || res.raw_text || JSON.stringify(res, null, 2)));
-        setTranslatedMd(String(res.translated_markdown || res.translated_text || res.markdown || ''));
-        toast(`Processed ${file.name} via Own GLM-OCR + Layout Pipeline (0 B disk)`);
-        setLoading(false);
-        return;
-      } catch (err) {
-        toast(err instanceof Error ? err.message : 'Preview fallback used');
-      }
-    }
-    setExtractedMd(`Parsed RAM-Only Document (${file.name}):\n${SAMPLE_DOCS['OPD Prescription'].raw}`);
-    setTranslatedMd(targetLang === 'ta' ? SAMPLE_DOCS['OPD Prescription'].translatedTa : SAMPLE_DOCS['OPD Prescription'].translatedHi);
-    setLoading(false);
-    toast(`Preview extracted ${file.name} (0 B disk retained)`);
+    setLastFile(file);
+    await executePillar(pillar, file);
   };
 
   const handleAskDoc = async () => {
     if (!qaQuestion.trim()) return;
+    audio.ensureContext();
+    setQaLoading(true);
     if (backendStatus === 'live') {
       try {
         const res = await api.qaDocument({
@@ -157,36 +231,70 @@ export const DocumentAiPage: React.FC = () => {
         });
         setQaAnswer(res.answer);
         if (res.audio_wav_b64) audio.playBase64Wav(res.audio_wav_b64);
+        setQaLoading(false);
         return;
-      } catch {
-        // Fallback below
+      } catch (err) {
+        toast(err instanceof Error ? err.message : 'Grounded Q&A preview used');
       }
     }
-    setQaAnswer(
-      `Grounded Answer (${tgtMeta.name}): Take Paracetamol 500mg twice daily after meals for 5 days; Counter #4 follow-up is 12 Dec 2026.`,
-    );
+    setQaAnswer(`Grounded Answer (${tgtMeta.name}): ${activeSample.qaHint}`);
+    setQaLoading(false);
+  };
+
+  const handleStopSpeaking = () => {
+    speakSessionRef.current += 1;
+    audio.stopPlayback();
+    setSpeakingState('idle');
   };
 
   const handleReadAloud = async () => {
-    const textToSpeak = (translateDoc ? translatedMd : extractedMd).slice(0, 600);
+    if (speakingState !== 'idle') {
+      handleStopSpeaking();
+      return;
+    }
+
+    // Unlock WebAudio synchronously inside the click gesture before any async fetch
+    audio.ensureContext();
+    const rawToSpeak = translateDoc ? translatedMd : extractedMd;
+    const chunks = splitSpeechChunks(rawToSpeak);
+    if (chunks.length === 0) {
+      toast('Nothing to read aloud yet — load or extract a document first.');
+      return;
+    }
+
     if (backendStatus === 'live') {
+      const sessionId = ++speakSessionRef.current;
+      setSpeakingState('loading');
+      toast(`Synthesizing 24 kHz ${tgtMeta.nativeName} voice...`);
       try {
-        const blob = await api.speakDocument({ text: textToSpeak, target_lang: targetLang });
-        const url = URL.createObjectURL(blob);
-        const el = new Audio(url);
-        el.onended = () => URL.revokeObjectURL(url);
-        void el.play();
+        for (let i = 0; i < chunks.length; i++) {
+          if (speakSessionRef.current !== sessionId) return;
+          const blob = await api.speakDocument({ text: chunks[i], target_lang: targetLang });
+          if (speakSessionRef.current !== sessionId) return;
+          const buf = await blob.arrayBuffer();
+          if (speakSessionRef.current !== sessionId) return;
+          setSpeakingState('playing');
+          const isLast = i === chunks.length - 1;
+          await audio.playWavBuffer(buf, () => {
+            if (isLast && speakSessionRef.current === sessionId) {
+              setSpeakingState('idle');
+            }
+          });
+        }
         toast(`Reading document aloud in ${tgtMeta.name} (24 kHz)`);
         return;
-      } catch {
-        // Fallback notice
+      } catch (err) {
+        setSpeakingState('idle');
+        toast(err instanceof Error ? `Read Aloud error: ${err.message}` : 'Read Aloud synthesis failed');
+        return;
       }
     }
-    toast(`24 kHz Voice Read-Aloud queued (${tgtMeta.nativeName}) — connect RTX server for live audio`);
+
+    toast(`24 kHz Voice Read-Aloud (${tgtMeta.nativeName}) — connect RTX server via start_vaanisetu_gpu.bat for live audio`);
   };
 
-  const downloadBlob = (content: string, filename: string, mime: string) => {
-    const blob = new Blob([content], { type: mime });
+  const downloadBlob = (content: BlobPart, filename: string, mime: string) => {
+    const blob = content instanceof Blob ? content : new Blob([content], { type: mime });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
@@ -194,6 +302,41 @@ export const DocumentAiPage: React.FC = () => {
     a.click();
     URL.revokeObjectURL(url);
     toast(`Exported ${filename} cleanly from RAM (0 B server storage)`);
+  };
+
+  const handleExportFormat = async (fmt: 'csv' | 'docx' | 'md' | 'json') => {
+    const slug = selectedTemplate.toLowerCase().replace(/[^a-z0-9]+/g, '_') || 'vaanisetu_document';
+    const csvText = fields.map((f) => `${f.label},${JSON.stringify(f.value)},${f.confidence}`).join('\n');
+    const fieldsDict = Object.fromEntries(fields.map((f) => [f.label, f.value]));
+
+    if (fmt === 'docx' && backendStatus === 'live') {
+      try {
+        const blob = await api.exportDocument({
+          export_format: 'docx',
+          filename: slug,
+          target_lang: targetLang,
+          target_language_name: tgtMeta.name,
+          doc_category: activeSample.classification.predictedType,
+          markdown: translateDoc ? translatedMd : extractedMd,
+          csv: csvText,
+          fields: fieldsDict,
+        });
+        downloadBlob(blob, `${slug}_${targetLang}.docx`, 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
+        return;
+      } catch (err) {
+        toast(err instanceof Error ? err.message : 'DOCX export fallback');
+      }
+    }
+
+    if (fmt === 'csv') {
+      downloadBlob(csvText, `${slug}.csv`, 'text/csv');
+    } else if (fmt === 'md') {
+      downloadBlob(translateDoc ? translatedMd : extractedMd, `${slug}_${targetLang}.md`, 'text/markdown');
+    } else if (fmt === 'docx') {
+      downloadBlob(translateDoc ? translatedMd : extractedMd, `${slug}_${targetLang}.md`, 'text/markdown');
+    } else {
+      downloadBlob(JSON.stringify({ template: selectedTemplate, pillar, fields, extractedMd, translatedMd }, null, 2), `${slug}_bbox.json`, 'application/json');
+    }
   };
 
   return (
@@ -204,38 +347,40 @@ export const DocumentAiPage: React.FC = () => {
             5-Pillar Sovereign Document AI · GLM-OCR + Stage-0 Office + Indian Checksums
           </span>
           <h1 className="font-display mt-1 text-3xl sm:text-5xl" style={{ color: 'var(--ink-primary)' }}>
-            Parse, Extract, Classify, Split &amp; Read Aloud
+            Parse, Extract, Classify, Split &amp; Translate
           </h1>
         </div>
 
-        {/* Custom Native Pills — Zero CanvasKit horizontal line artifact */}
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             data-testid="doc-pii-pill"
             onClick={() => setRedactPii((v) => !v)}
-            className="inline-flex items-center gap-1.5 rounded-full border px-3.5 py-2 text-xs font-bold transition"
+            className="inline-flex h-10 items-center gap-2 rounded-xl border px-3.5 text-xs font-bold leading-none transition"
             style={{
-              background: redactPii ? 'var(--brand-emerald-soft)' : 'var(--bg-surface)',
+              background: redactPii ? 'var(--brand-emerald-soft)' : 'var(--bg-subtle)',
               borderColor: redactPii ? 'var(--brand-emerald)' : 'var(--border-hairline)',
               color: redactPii ? 'var(--brand-emerald)' : 'var(--ink-secondary)',
             }}
           >
-            {redactPii && <Check className="h-3.5 w-3.5" />} Mask PII (DPDP)
+            <Check className="h-3.5 w-3.5 shrink-0" />
+            <span className="whitespace-nowrap">DPDP PII Redaction</span>
           </button>
 
           <button
             type="button"
             data-testid="doc-translate-pill"
             onClick={() => setTranslateDoc((v) => !v)}
-            className="indic-safe inline-flex items-center gap-1.5 rounded-full border px-3.5 py-2 text-xs font-bold transition"
+            className="inline-flex h-10 items-center gap-2 rounded-xl border px-3.5 text-xs font-bold leading-none transition"
             style={{
-              background: translateDoc ? 'var(--brand-saffron-soft)' : 'var(--bg-surface)',
-              borderColor: translateDoc ? 'var(--brand-saffron)' : 'var(--border-hairline)',
-              color: translateDoc ? 'var(--brand-saffron)' : 'var(--ink-secondary)',
+              background: translateDoc ? 'var(--ink-primary)' : 'var(--bg-subtle)',
+              borderColor: translateDoc ? 'transparent' : 'var(--border-hairline)',
+              color: translateDoc ? 'var(--bg-canvas)' : 'var(--ink-secondary)',
             }}
           >
-            {translateDoc && <Check className="h-3.5 w-3.5" />} Translate ({tgtMeta.nativeName})
+            <span className="indic-safe whitespace-nowrap leading-none">
+              ✓ Translate ({tgtMeta.nativeName})
+            </span>
           </button>
 
           <select
@@ -262,7 +407,7 @@ export const DocumentAiPage: React.FC = () => {
         </div>
       </div>
 
-      {/* 5-Pillar Mode Selector */}
+      {/* 5-Pillar Mode Selector — Actually runs live/preview execution on click */}
       <div className="mb-5 flex flex-wrap gap-2">
         {(
           [
@@ -276,7 +421,8 @@ export const DocumentAiPage: React.FC = () => {
           <button
             key={id}
             type="button"
-            onClick={() => setPillar(id)}
+            disabled={loading}
+            onClick={() => void executePillar(id)}
             className="rounded-full border px-4 py-2 text-xs font-bold transition"
             style={{
               background: pillar === id ? 'var(--ink-primary)' : 'var(--bg-surface)',
@@ -323,7 +469,11 @@ export const DocumentAiPage: React.FC = () => {
             />
             <UploadCloud className="mx-auto mb-2 h-8 w-8" style={{ color: 'var(--brand-saffron)' }} />
             <div className="text-sm font-extrabold" style={{ color: 'var(--ink-primary)' }}>
-              {loading ? 'Processing RAM-Only OCR & Checksums...' : 'Drop PDF, Blurry Scan, Camera Photo, Office Doc or ZIP (≤15 MiB)'}
+              {loading
+                ? 'Processing RAM-Only OCR & Checksums...'
+                : lastFile
+                  ? `Active File: ${lastFile.name} · Click to replace or switch pillar above`
+                  : 'Drop PDF, Blurry Scan, Camera Photo, Office Doc or ZIP (≤15 MiB)'}
             </div>
             <div className="mt-1 text-xs" style={{ color: 'var(--ink-muted)' }}>
               0 Bytes Written to Disk · Adaptive Laplacian Blur Restoration + Glare Dewarp
@@ -345,20 +495,18 @@ export const DocumentAiPage: React.FC = () => {
             style={{ borderColor: 'var(--border-strong)' }}
           >
             <div className="mb-3.5 text-xs font-extrabold tracking-wide text-[#14244B]">
-              {SAMPLE_DOCS[selectedTemplate]?.title || 'CITY CARE MULTI-SPECIALTY HOSPITAL · OPD PRESCRIPTION'}
+              {lastFile ? `UPLOADED DOCUMENT · ${lastFile.name.toUpperCase()}` : activeSample.title}
             </div>
 
             <div className="space-y-2.5 text-xs leading-relaxed">
               <div className="flex flex-wrap items-center gap-2">
-                {(['patient', 'pii'] as const).map((fid) => {
-                  const field = fields.find((item) => item.id === fid);
-                  if (!field) return null;
-                  const isAct = activeFieldId === fid;
+                {fields.slice(0, 2).map((field) => {
+                  const isAct = activeFieldId === field.id;
                   return (
                     <button
-                      key={fid}
+                      key={field.id}
                       type="button"
-                      onClick={() => setActiveFieldId(fid)}
+                      onClick={() => setActiveFieldId(field.id)}
                       aria-label={`Inspect bounding box for ${field.label}`}
                       className="rounded-md px-2.5 py-1.5 text-left transition-all"
                       style={{
@@ -366,31 +514,19 @@ export const DocumentAiPage: React.FC = () => {
                         background: isAct ? 'rgba(242, 100, 25, 0.16)' : 'rgba(37, 99, 235, 0.07)',
                       }}
                     >
-                      {fid === 'patient' ? (
-                        <>
-                          Patient: <strong>{field.value}</strong>
-                        </>
-                      ) : (
-                        <>
-                          Contact/ID: <strong>{field.value}</strong>
-                        </>
-                      )}
+                      {field.label}: <strong>{field.value}</strong>
                     </button>
                   );
                 })}
               </div>
 
-              {(['diagnosis', 'rx', 'gst'] as const).map((fid) => {
-                const field = fields.find((item) => item.id === fid);
-                if (!field) return null;
-                const isAct = activeFieldId === fid;
-                const prefix =
-                  fid === 'diagnosis' ? 'Diagnosis: ' : fid === 'rx' ? 'Rx 1: ' : 'Billing: ';
+              {fields.slice(2).map((field) => {
+                const isAct = activeFieldId === field.id;
                 return (
                   <button
-                    key={fid}
+                    key={field.id}
                     type="button"
-                    onClick={() => setActiveFieldId(fid)}
+                    onClick={() => setActiveFieldId(field.id)}
                     aria-label={`Inspect bounding box for ${field.label}`}
                     className="block w-full rounded-md px-2.5 py-1.5 text-left transition-all"
                     style={{
@@ -398,8 +534,7 @@ export const DocumentAiPage: React.FC = () => {
                       background: isAct ? 'rgba(242, 100, 25, 0.16)' : 'rgba(37, 99, 235, 0.07)',
                     }}
                   >
-                    {prefix}
-                    <strong>{field.value}</strong>
+                    {field.label}: <strong>{field.value}</strong>
                   </button>
                 );
               })}
@@ -410,6 +545,7 @@ export const DocumentAiPage: React.FC = () => {
         {/* Right: Structured Fields (Editable) + Side-by-Side Translation + Q&A + Exports */}
         <DocResultAndExportPanel
           pillar={pillar}
+          pillarBanner={pillarBanner}
           targetLang={targetLang}
           tgtMeta={tgtMeta}
           redactPii={redactPii}
@@ -425,11 +561,14 @@ export const DocumentAiPage: React.FC = () => {
           qaQuestion={qaQuestion}
           setQaQuestion={setQaQuestion}
           qaAnswer={qaAnswer}
+          qaLoading={qaLoading}
+          speakingState={speakingState}
           showApiModal={showApiModal}
           setShowApiModal={setShowApiModal}
           handleReadAloud={handleReadAloud}
+          handleStopSpeaking={handleStopSpeaking}
           handleAskDoc={handleAskDoc}
-          downloadBlob={downloadBlob}
+          handleExportFormat={handleExportFormat}
         />
       </div>
     </div>

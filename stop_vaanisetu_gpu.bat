@@ -1,0 +1,8 @@
+@echo off
+setlocal EnableExtensions EnableDelayedExpansion
+cd /d "%~dp0"
+chcp 65001 >nul
+
+REM VaaniSetu — Stop GPU Backend, Cloudflare Tunnel & Ollama VLM
+call "%~dp0start_vaanisetu_gpu.bat" --stop %*
+exit /b !ERRORLEVEL!

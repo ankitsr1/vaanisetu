@@ -1,5 +1,5 @@
 import React from 'react';
-import { Download, FileUp, MessageSquare, Sparkles, Volume2, X } from 'lucide-react';
+import { Download, FileUp, Loader2, MessageSquare, Sparkles, Square, Volume2, X } from 'lucide-react';
 import { LanguageMeta } from '../../data/languages';
 
 export interface DocBBoxField {
@@ -13,6 +13,7 @@ export interface DocBBoxField {
 
 interface DocResultAndExportPanelProps {
   pillar: string;
+  pillarBanner: string;
   targetLang: string;
   tgtMeta: LanguageMeta;
   redactPii: boolean;
@@ -28,15 +29,19 @@ interface DocResultAndExportPanelProps {
   qaQuestion: string;
   setQaQuestion: (v: string) => void;
   qaAnswer: string;
+  qaLoading: boolean;
+  speakingState: 'idle' | 'loading' | 'playing';
   showApiModal: boolean;
   setShowApiModal: (v: boolean) => void;
   handleReadAloud: () => Promise<void>;
+  handleStopSpeaking: () => void;
   handleAskDoc: () => Promise<void>;
-  downloadBlob: (text: string, filename: string, mime: string) => void;
+  handleExportFormat: (fmt: 'csv' | 'docx' | 'md' | 'json') => Promise<void>;
 }
 
 export const DocResultAndExportPanel: React.FC<DocResultAndExportPanelProps> = ({
   pillar,
+  pillarBanner,
   targetLang,
   tgtMeta,
   redactPii,
@@ -52,11 +57,14 @@ export const DocResultAndExportPanel: React.FC<DocResultAndExportPanelProps> = (
   qaQuestion,
   setQaQuestion,
   qaAnswer,
+  qaLoading,
+  speakingState,
   showApiModal,
   setShowApiModal,
   handleReadAloud,
+  handleStopSpeaking,
   handleAskDoc,
-  downloadBlob,
+  handleExportFormat,
 }) => (
   <>
     <div className="vs-card flex flex-col justify-between p-6">
@@ -65,15 +73,50 @@ export const DocResultAndExportPanel: React.FC<DocResultAndExportPanelProps> = (
           <h2 className="text-lg font-extrabold" style={{ color: 'var(--ink-primary)' }}>
             Structured Result ({pillar.toUpperCase()})
           </h2>
-          <button
-            type="button"
-            onClick={() => void handleReadAloud()}
-            className="inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-bold text-white"
-            style={{ background: 'var(--brand-saffron)' }}
-          >
-            <Volume2 className="h-3.5 w-3.5" /> Read Aloud (24 kHz)
-          </button>
+          {speakingState === 'idle' ? (
+            <button
+              type="button"
+              data-testid="doc-read-aloud-btn"
+              onClick={() => void handleReadAloud()}
+              className="inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-bold text-white"
+              style={{ background: 'var(--brand-saffron)' }}
+            >
+              <Volume2 className="h-3.5 w-3.5" /> Read Aloud (24 kHz)
+            </button>
+          ) : (
+            <button
+              type="button"
+              data-testid="doc-read-aloud-btn"
+              onClick={handleStopSpeaking}
+              className="inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-bold text-white"
+              style={{ background: speakingState === 'loading' ? 'var(--ink-primary)' : 'var(--brand-emerald)' }}
+            >
+              {speakingState === 'loading' ? (
+                <>
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" /> Synthesizing (24 kHz)...
+                </>
+              ) : (
+                <>
+                  <Square className="h-3 w-3 fill-current" /> Stop Reading
+                </>
+              )}
+            </button>
+          )}
         </div>
+
+        {pillarBanner && (
+          <div
+            data-testid="doc-pillar-banner"
+            className="mb-3 rounded-xl border px-3 py-2 text-xs font-bold"
+            style={{
+              background: 'var(--brand-emerald-soft)',
+              borderColor: 'var(--brand-emerald)',
+              color: 'var(--brand-emerald)',
+            }}
+          >
+            {pillarBanner}
+          </div>
+        )}
 
         {/* Interactive Synchronized Field Chips */}
         <div className="mb-4 grid gap-2 sm:grid-cols-2">
@@ -127,6 +170,7 @@ export const DocResultAndExportPanel: React.FC<DocResultAndExportPanelProps> = (
           </div>
           <textarea
             aria-label="Editable document output"
+            data-testid="doc-output-editor"
             value={translateDoc ? translatedMd : extractedMd}
             onChange={(e) => (translateDoc ? setTranslatedMd(e.target.value) : setExtractedMd(e.target.value))}
             rows={5}
@@ -141,26 +185,28 @@ export const DocResultAndExportPanel: React.FC<DocResultAndExportPanelProps> = (
             aria-label="Ask this document a question"
             value={qaQuestion}
             onChange={(e) => setQaQuestion(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') void handleAskDoc();
+            }}
             placeholder="Ask this document (e.g. What is the medicine dosage?)"
             className="vs-input text-xs"
           />
           <button
             type="button"
+            disabled={qaLoading}
             onClick={() => void handleAskDoc()}
             className="inline-flex shrink-0 items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-bold text-white"
             style={{ background: 'var(--ink-primary)', color: 'var(--bg-canvas)' }}
           >
-            <MessageSquare className="h-3.5 w-3.5" /> Ask Doc
+            {qaLoading ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <MessageSquare className="h-3.5 w-3.5" />} Ask Doc
           </button>
         </div>
+
         {qaAnswer && (
           <div
-            className="mb-4 rounded-xl border p-3 text-xs font-semibold"
-            style={{
-              background: 'var(--brand-emerald-soft)',
-              borderColor: 'rgba(16,185,129,0.28)',
-              color: 'var(--ink-primary)',
-            }}
+            data-testid="doc-qa-answer"
+            className="mb-4 rounded-xl p-3 text-xs font-medium"
+            style={{ background: 'var(--brand-emerald-soft)', color: 'var(--ink-primary)' }}
           >
             <Sparkles className="mr-1 inline h-3.5 w-3.5" style={{ color: 'var(--brand-emerald)' }} />
             {qaAnswer}
@@ -172,13 +218,7 @@ export const DocResultAndExportPanel: React.FC<DocResultAndExportPanelProps> = (
       <div className="flex flex-wrap gap-2">
         <button
           type="button"
-          onClick={() =>
-            downloadBlob(
-              fields.map((f) => `${f.label},${JSON.stringify(f.value)},${f.confidence}`).join('\n'),
-              'vaanisetu_extracted.csv',
-              'text/csv',
-            )
-          }
+          onClick={() => void handleExportFormat('csv')}
           className="inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold"
           style={{ borderColor: 'var(--border-strong)', color: 'var(--ink-primary)' }}
         >
@@ -186,7 +226,15 @@ export const DocResultAndExportPanel: React.FC<DocResultAndExportPanelProps> = (
         </button>
         <button
           type="button"
-          onClick={() => downloadBlob(translatedMd, 'vaanisetu_document.md', 'text/markdown')}
+          onClick={() => void handleExportFormat('docx')}
+          className="inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold"
+          style={{ borderColor: 'var(--border-strong)', color: 'var(--ink-primary)' }}
+        >
+          <Download className="h-3.5 w-3.5" /> Export .docx
+        </button>
+        <button
+          type="button"
+          onClick={() => void handleExportFormat('md')}
           className="inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold"
           style={{ borderColor: 'var(--border-strong)', color: 'var(--ink-primary)' }}
         >
@@ -194,9 +242,7 @@ export const DocResultAndExportPanel: React.FC<DocResultAndExportPanelProps> = (
         </button>
         <button
           type="button"
-          onClick={() =>
-            downloadBlob(JSON.stringify({ fields, extractedMd, translatedMd }, null, 2), 'vaanisetu_bbox.json', 'application/json')
-          }
+          onClick={() => void handleExportFormat('json')}
           className="inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold"
           style={{ borderColor: 'var(--border-strong)', color: 'var(--ink-primary)' }}
         >
@@ -210,14 +256,17 @@ export const DocResultAndExportPanel: React.FC<DocResultAndExportPanelProps> = (
         <div className="vs-card w-full max-w-2xl p-6" style={{ background: 'var(--bg-surface-solid)' }}>
           <div className="mb-3 flex items-center justify-between">
             <h3 className="text-base font-extrabold" style={{ color: 'var(--ink-primary)' }}>
-              Document AI REST &amp; MCP API (<code className="font-mono-tabular">/v1/documents/{pillar}</code>)
+              Document AI REST &amp; MCP API (<code className="font-mono-tabular">/v1/documents/{pillar === 'parse' ? 'process' : pillar === 'translate' ? 'translate-batch' : pillar}</code>)
             </h3>
             <button type="button" onClick={() => setShowApiModal(false)} aria-label="Close modal">
               <X className="h-5 w-5" />
             </button>
           </div>
-          <pre className="font-mono-tabular overflow-x-auto rounded-xl bg-[#0B1120] p-4 text-xs text-slate-200">{`curl -X POST http://127.0.0.1:8000/v1/documents/${pillar === 'parse' ? 'process' : pillar} \\
-  -F "file=@hospital_opd.pdf" \\
+          <pre
+            className="overflow-x-auto rounded-xl p-4 text-xs"
+            style={{ background: '#0F172A', color: '#E2E8F0' }}
+          >{`curl -X POST https://api.vaanisetu.quantummindnetwork.com/v1/documents/${pillar === 'parse' ? 'process' : pillar === 'translate' ? 'translate-batch' : pillar} \\
+  -F "file=@invoice_or_scan.pdf" \\
   -F "target_lang=${targetLang}" \\
   -F "redact_pii=${redactPii}"`}</pre>
         </div>

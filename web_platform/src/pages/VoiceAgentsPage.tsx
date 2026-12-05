@@ -144,6 +144,7 @@ export const VoiceAgentsPage: React.FC = () => {
   };
 
   const toggleLiveCall = () => {
+    audio.ensureContext();
     if (callActive) {
       callWsRef.current?.close();
       callWsRef.current = null;
@@ -579,11 +580,40 @@ export const VoiceAgentsPage: React.FC = () => {
               Upload DND-Filtered CSV Contact Batch (TRAI 09:00–21:00 IST Checked)
               <input
                 type="file"
-                accept=".csv"
+                accept=".csv,text/csv"
                 className="hidden"
-                onChange={(e) =>
-                  e.target.files?.[0] && toast(`Queued campaign CSV (${e.target.files[0].name}) on ${telephonyProvider}`)
-                }
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (!file) return;
+                  if (backendStatus === 'live') {
+                    void file
+                      .text()
+                      .then(async (csvText) => {
+                        const created = await api.createCampaign({
+                          name: file.name.replace(/\.csv$/i, ''),
+                          agent_id: selectedAgent.agent_id,
+                          provider: telephonyProvider,
+                          csv_content: csvText,
+                        });
+                        const camp = created.campaign || {};
+                        const cid = String(camp.campaign_id || '');
+                        if (cid) {
+                          const started = await api.startCampaign(cid);
+                          const st = started.campaign || {};
+                          toast(
+                            `Campaign ${cid} (${String(st.status || 'started')}) · Eligible: ${String(camp.eligible_count ?? 'ok')} · DND skipped: ${String(camp.dnd_skipped_count ?? 0)}`,
+                          );
+                        } else {
+                          toast(`Campaign queued (${file.name}) on ${telephonyProvider}`);
+                        }
+                      })
+                      .catch((err) => {
+                        toast(err instanceof Error ? err.message : 'Campaign CSV upload failed');
+                      });
+                    return;
+                  }
+                  toast(`Queued campaign CSV (${file.name}) on ${telephonyProvider}`);
+                }}
               />
             </label>
           </div>

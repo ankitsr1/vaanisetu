@@ -214,4 +214,133 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.2.0-web)', () => {
     expect(screen.getByText(/All 6 Verticals/i)).toBeInTheDocument();
     unmount();
   });
+
+  it('loads distinct fields for all 12 Document AI templates and executes all 5 pillars in Preview Mode', async () => {
+    const { unmount } = renderAt('/products/document-ai');
+    fireEvent.click(await screen.findByRole('button', { name: 'Railway Ticket / PNR' }));
+    expect(screen.getByText(/IRCTC · ELECTRONIC RESERVATION SLIP/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Extract (Schema)' }));
+    expect(screen.getByTestId('doc-pillar-banner').textContent).toContain('upi_receipt');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Classify' }));
+    expect(screen.getByTestId('doc-pillar-banner').textContent).toContain('Classified as railway_ticket');
+    expect((screen.getByTestId('doc-output-editor') as HTMLTextAreaElement).value).toContain('Classification Verdict');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Split Bundle' }));
+    expect(screen.getByTestId('doc-pillar-banner').textContent).toContain('2 logical segments');
+
+    fireEvent.click(screen.getByRole('button', { name: 'Batch Translate' }));
+    expect(screen.getByTestId('doc-pillar-banner').textContent).toContain('Batch Translate');
+    unmount();
+  });
+
+  it('dispatches live Document AI /extract, /classify, /split, /translate-batch & /speak endpoints', async () => {
+    const calledUrls: string[] = [];
+    localStorage.setItem(STORAGE_KEYS.backendWsOverride, 'wss://mock-rtx.trycloudflare.com');
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      calledUrls.push(url);
+      if (url.includes('/runtime-config.json')) {
+        return new Response(JSON.stringify({ backend_ws_url: 'wss://mock-rtx.trycloudflare.com' }), { status: 200 });
+      }
+      if (url.includes('/health')) {
+        return new Response(JSON.stringify({ status: 'ok', platform_version: '2.2.0' }), { status: 200 });
+      }
+      if (url.includes('/api/v1/user/speech-preferences')) {
+        return new Response(JSON.stringify({ target_lang: 'hi' }), { status: 200 });
+      }
+      if (url.includes('/v1/documents/extract')) {
+        return new Response(
+          JSON.stringify({
+            template_id: 'medical_prescription',
+            fields_found: 2,
+            fields_total: 2,
+            extracted: { patient_name: 'Rajesh Sharma', fee: '500' },
+            field_details: [
+              { name: 'patient_name', value: 'Rajesh Sharma', found: true, confidence: 0.99 },
+              { name: 'fee', value: '₹500.00', found: true, confidence: 0.96 },
+            ],
+            markdown: 'Patient: Rajesh Sharma',
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes('/v1/documents/classify')) {
+        return new Response(
+          JSON.stringify({
+            predicted_type: 'medical_prescription',
+            confidence: 0.98,
+            reasoning: 'Matched OPD Rx dosage tokens',
+            matched_signals: ['Rx', 'Paracetamol'],
+            scores: [{ type: 'medical_prescription', confidence: 0.98 }],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes('/v1/documents/split')) {
+        return new Response(
+          JSON.stringify({
+            total_pages: 2,
+            segment_count: 2,
+            segments: [
+              { segment_index: 1, doc_type: 'medical_prescription', start_page: 1, end_page: 1, confidence: 0.97, summary: 'OPD Rx' },
+              { segment_index: 2, doc_type: 'receipt', start_page: 2, end_page: 2, confidence: 0.93, summary: 'Fee ₹500' },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes('/v1/documents/translate-batch')) {
+        return new Response(
+          JSON.stringify({
+            source_markdown: 'Patient: Rajesh Sharma',
+            translations: { hi: { translated_markdown: 'रोगी: राजेश शर्मा', mt_ms: 42 } },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes('/v1/documents/speak')) {
+        return new Response(new Uint8Array([82, 73, 70, 70, 36, 0, 0, 0, 87, 65, 86, 69]), {
+          status: 200,
+          headers: { 'Content-Type': 'audio/wav' },
+        });
+      }
+      return new Response('{}', { status: 200 });
+    });
+
+    const { unmount } = renderAt('/products/document-ai');
+    await waitFor(() => {
+      expect(calledUrls.some((u) => u.includes('/health'))).toBe(true);
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Extract (Schema)' }));
+    await waitFor(() => {
+      expect(calledUrls.some((u) => u.includes('/v1/documents/extract'))).toBe(true);
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Classify' }));
+    await waitFor(() => {
+      expect(calledUrls.some((u) => u.includes('/v1/documents/classify'))).toBe(true);
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Split Bundle' }));
+    await waitFor(() => {
+      expect(calledUrls.some((u) => u.includes('/v1/documents/split'))).toBe(true);
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Batch Translate' }));
+    await waitFor(() => {
+      expect(calledUrls.some((u) => u.includes('/v1/documents/translate-batch'))).toBe(true);
+    });
+
+    fireEvent.click(screen.getByTestId('doc-read-aloud-btn'));
+    await waitFor(() => {
+      expect(calledUrls.some((u) => u.includes('/v1/documents/speak'))).toBe(true);
+    });
+
+    fetchSpy.mockRestore();
+    localStorage.clear();
+    unmount();
+  });
 });

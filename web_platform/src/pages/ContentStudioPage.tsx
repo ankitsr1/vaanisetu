@@ -144,6 +144,7 @@ export const ContentStudioPage: React.FC = () => {
   };
 
   const synthesizePreview = async () => {
+    audio.ensureContext();
     setWaveTick(8);
     if (backendStatus === 'live') {
       try {
@@ -172,6 +173,7 @@ export const ContentStudioPage: React.FC = () => {
   };
 
   const regenerateDubLine = async (id: string, text: string) => {
+    audio.ensureContext();
     if (backendStatus === 'live') {
       try {
         const res = await api.dubStudioLine({
@@ -562,13 +564,31 @@ export const ContentStudioPage: React.FC = () => {
                   accept="audio/*"
                   className="hidden"
                   onChange={(e) => {
-                    if (e.target.files?.[0]) {
-                      toast(
-                        dpdpConsent
-                          ? `Registered DPDP metadata profile "${cloneName}" (0 B raw audio saved)`
-                          : 'Enable DPDP speaker consent first',
-                      );
+                    const file = e.target.files?.[0];
+                    if (!file) return;
+                    if (!dpdpConsent) {
+                      toast('Enable DPDP speaker consent first');
+                      return;
                     }
+                    if (backendStatus === 'live') {
+                      void api
+                        .registerVoiceCloneProfile({
+                          file,
+                          profileName: cloneName,
+                          targetLang,
+                          dpdpConsentConfirmed: dpdpConsent,
+                        })
+                        .then((res) => {
+                          toast(
+                            `Registered "${String(res.profile_name || cloneName)}" (${String(res.profile_id || 'ok')} · ${String(res.duration_sec ?? '')}s · 0 B raw audio saved)`,
+                          );
+                        })
+                        .catch((err) => {
+                          toast(err instanceof Error ? err.message : 'Voice profile registration failed');
+                        });
+                      return;
+                    }
+                    toast(`Registered DPDP metadata profile "${cloneName}" (0 B raw audio saved)`);
                   }}
                 />
               </label>

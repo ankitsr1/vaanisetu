@@ -37,21 +37,30 @@ export class WebAudioEngine {
   private activeSources: Set<AudioBufferSourceNode> = new Set();
   private fftBins = new Uint8Array(64);
 
-  ensureContext(): AudioContext {
-    if (!this.ctx) {
+  ensureContext(): AudioContext | null {
+    if (!this.ctx && typeof window !== 'undefined') {
       const AudioCtor =
         window.AudioContext ||
-        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      this.ctx = new AudioCtor();
+        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (typeof AudioCtor === 'function') {
+        try {
+          this.ctx = new AudioCtor();
+        } catch {
+          return null;
+        }
+      }
     }
-    if (this.ctx.state === 'suspended') {
-      void this.ctx.resume();
+    if (this.ctx && this.ctx.state === 'suspended') {
+      void Promise.resolve(this.ctx.resume()).catch(() => undefined);
     }
     return this.ctx;
   }
 
   async startMicCapture(onPcm16Frame: (bytes: ArrayBuffer) => void): Promise<void> {
     const ctx = this.ensureContext();
+    if (!ctx) {
+      throw new Error('WebAudio AudioContext is unavailable in this browser environment');
+    }
     this.micStream = await navigator.mediaDevices.getUserMedia({
       audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
     });
@@ -100,6 +109,10 @@ export class WebAudioEngine {
 
   enqueuePcm16Chunk(bytes: ArrayBuffer, sampleRate = 24000, onEnded?: () => void): void {
     const ctx = this.ensureContext();
+    if (!ctx) {
+      onEnded?.();
+      return;
+    }
     const int16 = new Int16Array(bytes);
     if (int16.length === 0) return;
     const buffer = ctx.createBuffer(1, int16.length, sampleRate);
@@ -120,6 +133,8 @@ export class WebAudioEngine {
     src.start(startAt);
   }
 
+  private activeAudios = new Set<HTMLAudioElement>();
+
   stopPlayback(): void {
     this.activeSources.forEach((src) => {
       try {
@@ -129,15 +144,76 @@ export class WebAudioEngine {
       }
     });
     this.activeSources.clear();
+    this.activeAudios.forEach((el) => {
+      try {
+        el.pause();
+        el.currentTime = 0;
+      } catch {
+        // Ignore paused audio errors
+      }
+    });
+    this.activeAudios.clear();
     if (this.ctx) {
       this.nextPlayTime = this.ctx.currentTime;
     }
   }
 
+  /** Play a WAV ArrayBuffer cleanly via WebAudio PCM16 queue (gapless chunks) or HTMLAudio fallback. */
+  async playWavBuffer(bytes: ArrayBuffer, onEnded?: () => void): Promise<void> {
+    if (bytes.byteLength >= 44 && this.ensureContext()) {
+      const view = new DataView(bytes);
+      const isRiff = view.getUint32(0, false) === 0x52494646; // 'RIFF'
+      const audioFmt = view.getUint16(20, true);
+      const channels = view.getUint16(22, true);
+      const sampleRate = view.getUint32(24, true) || 24000;
+      const bitsPerSample = view.getUint16(34, true);
+      if (isRiff && audioFmt === 1 && bitsPerSample === 16 && channels === 1) {
+        let offset = 12;
+        while (offset + 8 <= bytes.byteLength) {
+          const chunkId = view.getUint32(offset, false);
+          const chunkSize = view.getUint32(offset + 4, true);
+          if (chunkId === 0x64617461) {
+            const dataStart = offset + 8;
+            const pcmSlice = bytes.slice(dataStart, Math.min(bytes.byteLength, dataStart + chunkSize));
+            if (pcmSlice.byteLength > 0) {
+              this.enqueuePcm16Chunk(pcmSlice, sampleRate, onEnded);
+              return;
+            }
+          }
+          offset += 8 + chunkSize + (chunkSize % 2);
+        }
+      }
+    }
+    if (typeof URL.createObjectURL !== 'function' || typeof Audio === 'undefined') {
+      onEnded?.();
+      return;
+    }
+    const url = URL.createObjectURL(new Blob([bytes], { type: 'audio/wav' }));
+    const audio = new Audio(url);
+    this.activeAudios.add(audio);
+    audio.onended = () => {
+      this.activeAudios.delete(audio);
+      URL.revokeObjectURL(url);
+      onEnded?.();
+    };
+    await Promise.resolve(audio.play()).catch(() => {
+      this.activeAudios.delete(audio);
+      URL.revokeObjectURL(url);
+      onEnded?.();
+    });
+  }
+
   playBase64Wav(b64: string, onEnded?: () => void): HTMLAudioElement {
     const audio = new Audio(`data:audio/wav;base64,${b64}`);
-    audio.onended = () => onEnded?.();
-    void Promise.resolve(audio.play()).catch(() => onEnded?.());
+    this.activeAudios.add(audio);
+    audio.onended = () => {
+      this.activeAudios.delete(audio);
+      onEnded?.();
+    };
+    void Promise.resolve(audio.play()).catch(() => {
+      this.activeAudios.delete(audio);
+      onEnded?.();
+    });
     return audio;
   }
 }
