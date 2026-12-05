@@ -516,7 +516,7 @@ export class VaaniApiClient {
     provider: string;
     csv_content: string;
   }): Promise<{ campaign: Record<string, unknown> }> {
-    return this.requestJson('/api/v1/agents/campaigns', {
+    return this.requestJson('/api/v1/campaigns', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -524,7 +524,7 @@ export class VaaniApiClient {
   }
 
   async startCampaign(campaignId: string): Promise<{ campaign: Record<string, unknown> }> {
-    return this.requestJson(`/api/v1/agents/campaigns/${encodeURIComponent(campaignId)}/start`, {
+    return this.requestJson(`/api/v1/campaigns/${encodeURIComponent(campaignId)}/start`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({}),

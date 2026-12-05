@@ -29,6 +29,7 @@ from backend.pipeline.interfaces import (
     PipelineTurnMetrics,
     TTSChunk,
     VADSegment,
+    synthesize_stream_resilient,
 )
 from backend.pipeline.punctuator import CadencePunctuator
 from backend.pipeline.register_agent import RegisterToneAdapter, normalize_indian_asr_text
@@ -251,14 +252,6 @@ class S2SSessionHandler:
             mt_t0 = time.perf_counter()
             mt_sig = inspect.signature(self.runtime.mt.translate)
             supports_bypass = "cache_bypass" in mt_sig.parameters
-            tts_sig = inspect.signature(self.runtime.tts.synthesize_stream)
-            tts_kwargs: dict[str, Any] = {
-                "tgt_lang": tgt_info.code,
-                "speaker": self.speaker,
-                "cancel_event": cancel_event,
-            }
-            if "cache_bypass" in tts_sig.parameters:
-                tts_kwargs["cache_bypass"] = self.cache_bypass
 
             def _run_mt(src_text: str) -> str:
                 if supports_bypass:
@@ -298,9 +291,13 @@ class S2SSessionHandler:
                                 break
                             if cancel_event.is_set():
                                 break
-                            for chunk in self.runtime.tts.synthesize_stream(
+                            for chunk in synthesize_stream_resilient(
+                                self.runtime.tts,
                                 clause_str,
-                                **tts_kwargs,
+                                tgt_lang=tgt_info.code,
+                                speaker=self.speaker,
+                                cancel_event=cancel_event,
+                                cache_bypass=self.cache_bypass,
                             ):
                                 loop.call_soon_threadsafe(chunk_queue.put_nowait, chunk)
                                 if cancel_event.is_set():
@@ -366,9 +363,13 @@ class S2SSessionHandler:
 
                 def _tts_producer() -> None:
                     try:
-                        for chunk in self.runtime.tts.synthesize_stream(
+                        for chunk in synthesize_stream_resilient(
+                            self.runtime.tts,
                             translated,
-                            **tts_kwargs,
+                            tgt_lang=tgt_info.code,
+                            speaker=self.speaker,
+                            cancel_event=cancel_event,
+                            cache_bypass=self.cache_bypass,
                         ):
                             loop.call_soon_threadsafe(chunk_queue.put_nowait, chunk)
                             if cancel_event.is_set():

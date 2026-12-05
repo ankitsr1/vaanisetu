@@ -51,6 +51,8 @@ $env:TORCH_HOME = $TorchCache
 $env:VAANISETU_DEVICE = "auto"
 $env:HF_HUB_DISABLE_XET = "1"
 $env:VAANISETU_PREWARM = "1"
+if (-not $env:VAANISETU_DOCS_PER_MIN) { $env:VAANISETU_DOCS_PER_MIN = "60" }
+if (-not $env:VAANISETU_WS_STARTS_PER_HOUR) { $env:VAANISETU_WS_STARTS_PER_HOUR = "120" }
 # Optional 1-line VLM activation (requires ~1.8 GB VRAM via `ollama pull glm-ocr:q8_0`):
 $GlmManifest = Join-Path $env:USERPROFILE ".ollama\models\manifests\registry.ollama.ai\library\glm-ocr\q8_0"
 if ((Test-Path $GlmManifest) -and -not $env:VAANISETU_GLM_OCR_URL) {

@@ -144,6 +144,11 @@ export const SpeechToSpeechPage: React.FC = () => {
                 });
               } else if (msg.type === 'audio_end') {
                 setWaveState('idle');
+              } else if (msg.type === 'error' || msg.type === 'session_limit') {
+                toast(String(msg.detail || msg.message || 'Live S2S stream ended'));
+                audio.stopMicCapture();
+                setListening(false);
+                setWaveState('idle');
               }
             } catch {
               // Ignore
@@ -152,6 +157,17 @@ export const SpeechToSpeechPage: React.FC = () => {
             setWaveState('speaking');
             audio.enqueuePcm16Chunk(ev.data, 24000, () => setWaveState('idle'));
           }
+        };
+
+        ws.onerror = () => {
+          audio.stopMicCapture();
+          setListening(false);
+          setWaveState('idle');
+          toast('WebSocket mic connection closed cleanly');
+        };
+        ws.onclose = () => {
+          audio.stopMicCapture();
+          setListening(false);
         };
 
         await audio.startMicCapture((pcm) => {

@@ -18,6 +18,7 @@ from backend.pipeline.audio_ingest import (
     decode_audio_bytes_to_pcm16,
     encode_pcm16_to_wav_bytes,
 )
+from backend.pipeline.interfaces import synthesize_stream_resilient
 from backend.pipeline.register_agent import RegisterToneAdapter, normalize_indian_asr_text
 from backend.security.guard import SecurityPolicy, SlidingWindowRateLimiter
 
@@ -168,7 +169,8 @@ def create_audio_translate_router(
 
                     def _collect_tts_pcm() -> bytes:
                         parts: list[bytes] = []
-                        for chunk in runtime.tts.synthesize_stream(
+                        for chunk in synthesize_stream_resilient(
+                            runtime.tts,
                             translated_text,
                             tgt_lang=tgt_info.code,
                             speaker=selected_speaker,

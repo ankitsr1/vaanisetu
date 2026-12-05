@@ -7,6 +7,7 @@ import threading
 from abc import ABC, abstractmethod
 from collections.abc import Iterator
 from dataclasses import dataclass, field
+from typing import Any
 
 BLOCKED_LICENSE_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"cc[-_\s]*by[-_\s]*nc", re.IGNORECASE),
@@ -148,3 +149,87 @@ class BaseTTS(ABC):
         cancel_event: threading.Event | None = None,
     ) -> Iterator[TTSChunk]:
         """Yield synthesized PCM16 chunks progressively until finished or cancelled."""
+
+
+BETA_TTS_SCRIPT_PIVOT: dict[str, str] = {
+    "as": "bn",
+    "mni": "bn",
+    "brx": "hi",
+    "doi": "hi",
+    "kok": "hi",
+    "ks": "hi",
+    "mai": "hi",
+    "ne": "hi",
+    "sa": "hi",
+    "sat": "hi",
+    "sd": "hi",
+    "ur": "hi",
+}
+
+_INDIC_SCRIPT_RANGES: tuple[tuple[str, int, int], ...] = (
+    ("hi", 0x0900, 0x097F),  # Devanagari (also mr, sa, ne, ...)
+    ("bn", 0x0980, 0x09FF),  # Bengali / Assamese
+    ("pa", 0x0A00, 0x0A7F),  # Gurmukhi
+    ("gu", 0x0A80, 0x0AFF),  # Gujarati
+    ("or", 0x0B00, 0x0B7F),  # Odia
+    ("ta", 0x0B80, 0x0BFF),  # Tamil
+    ("te", 0x0C00, 0x0C7F),  # Telugu
+    ("kn", 0x0C80, 0x0CFF),  # Kannada
+    ("ml", 0x0D00, 0x0D7F),  # Malayalam
+)
+
+
+def _detect_dominant_tts_script(text: str, tgt_lang: str) -> str:
+    """Align mismatched Indic script (e.g. Devanagari passed to Malayalam TTS) to prevent stalls."""
+    code = tgt_lang.strip().lower()
+    if code in {"en"}:
+        return code
+    counts: dict[str, int] = {}
+    for ch in text:
+        cp = ord(ch)
+        for lang_code, lo, hi in _INDIC_SCRIPT_RANGES:
+            if lo <= cp <= hi:
+                counts[lang_code] = counts.get(lang_code, 0) + 1
+                break
+    if not counts:
+        return BETA_TTS_SCRIPT_PIVOT.get(code, code)
+    # If text contains characters matching tgt_lang's own script family, keep tgt_lang
+    expected_block = "hi" if code == "mr" else BETA_TTS_SCRIPT_PIVOT.get(code, code)
+    if counts.get(expected_block, 0) > 0:
+        return BETA_TTS_SCRIPT_PIVOT.get(code, code)
+    dominant = max(counts, key=lambda k: counts[k])
+    return dominant
+
+
+def synthesize_stream_resilient(
+    tts_stage: BaseTTS,
+    text: str,
+    *,
+    tgt_lang: str,
+    speaker: str = "auto",
+    cancel_event: threading.Event | None = None,
+    cache_bypass: bool = False,
+) -> Iterator[TTSChunk]:
+    """Stream 24 kHz TTS with automatic script-family pivot for non-Mithi Beta languages."""
+    import inspect  # noqa: PLC0415
+
+    sig = inspect.signature(tts_stage.synthesize_stream)
+    resolved_lang = _detect_dominant_tts_script(text, tgt_lang)
+    base_kwargs: dict[str, Any] = {
+        "tgt_lang": resolved_lang,
+        "speaker": speaker,
+        "cancel_event": cancel_event,
+    }
+    if "cache_bypass" in sig.parameters:
+        base_kwargs["cache_bypass"] = cache_bypass
+
+    try:
+        yield from tts_stage.synthesize_stream(text, **base_kwargs)
+    except ValueError as exc:
+        if "Beta" not in str(exc) and "supported languages" not in str(exc):
+            raise
+        code = tgt_lang.strip().lower()
+        pivot = BETA_TTS_SCRIPT_PIVOT.get(code, "hi")
+        if pivot == resolved_lang:
+            raise
+        yield from tts_stage.synthesize_stream(text, **{**base_kwargs, "tgt_lang": pivot})

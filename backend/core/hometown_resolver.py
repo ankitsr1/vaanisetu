@@ -97,6 +97,7 @@ class HometownMatch:
 
 
 _PIN_RE = re.compile(r"^\d{2,6}$")
+_LOCALE_TAG_RE = re.compile(r"^([a-z]{2,3})[-_][a-z0-9]{2,8}(?:[-_][a-z0-9]{2,8})*$")
 
 
 def _norm(value: str) -> str:
@@ -180,9 +181,18 @@ class HometownResolver:
         """Return all 23 supported languages ordered consistently."""
         return list(self._languages.values())
 
+    def _lookup_lang_tag(self, raw_norm: str) -> LanguageInfo | None:
+        direct = self._lang_lookup.get(raw_norm)
+        if direct is not None:
+            return direct
+        m = _LOCALE_TAG_RE.match(raw_norm)
+        if m:
+            return self._lang_lookup.get(m.group(1))
+        return None
+
     def get_language(self, code_or_name: str) -> LanguageInfo:
-        """Resolve an explicit ISO code, name, or FLORES tag in O(1)."""
-        info = self._lang_lookup.get(_norm(code_or_name))
+        """Resolve an explicit ISO code, name, BCP-47 locale, or FLORES tag in O(1)."""
+        info = self._lookup_lang_tag(_norm(code_or_name))
         if info is None:
             supported = ", ".join(sorted(self._languages))
             raise ValueError(f"Unsupported language {code_or_name!r}. Supported: {supported}")
@@ -241,8 +251,8 @@ class HometownResolver:
         results: list[HometownMatch] = []
         seen: set[tuple[str, str]] = set()
 
-        # Check direct language name/code match first.
-        direct_lang = self._lang_lookup.get(cleaned)
+        # Check direct language name/code/locale match first.
+        direct_lang = self._lookup_lang_tag(cleaned)
         if direct_lang is not None:
             results.append(
                 HometownMatch(language=direct_lang, matched_by="language", score=1.0)
@@ -306,7 +316,7 @@ class HometownResolver:
         if _PIN_RE.match(cleaned):
             return self.resolve_pin(cleaned)
 
-        exact_lang = self._lang_lookup.get(cleaned)
+        exact_lang = self._lookup_lang_tag(cleaned)
         if exact_lang is not None:
             return HometownMatch(language=exact_lang, matched_by="language", score=1.0)
 

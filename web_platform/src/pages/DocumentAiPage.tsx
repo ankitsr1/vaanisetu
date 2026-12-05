@@ -38,13 +38,41 @@ export const DocumentAiPage: React.FC = () => {
   const [loading, setLoading] = useState(false);
   const [showApiModal, setShowApiModal] = useState(false);
   const speakSessionRef = useRef(0);
+  const lastFileKeyRef = useRef('');
 
   const tgtMeta = getLanguageMeta(targetLang);
   const activeSample = DOC_SAMPLES[selectedTemplate] ?? DOC_SAMPLES['OPD Prescription'];
 
   useEffect(() => {
+    if (lastFile) {
+      const nextKey = `${lastFile.name}:${lastFile.size}:${targetLang}:${String(redactPii)}`;
+      if (lastFileKeyRef.current && lastFileKeyRef.current !== nextKey && backendStatus === 'live') {
+        lastFileKeyRef.current = nextKey;
+        const sample = DOC_SAMPLES[selectedTemplate] ?? DOC_SAMPLES['OPD Prescription'];
+        void api
+          .processDocument(lastFile, {
+            targetLang,
+            domain: sample.domain,
+            redactPii,
+            translate: translateDoc,
+            pillar,
+            templateId: sample.templateId,
+            extractedMarkdown: extractedMd,
+          })
+          .then((res) => {
+            const md = String(res.markdown || res.raw_text || extractedMd);
+            const tx = String(res.translated_markdown || res.translated_text || '');
+            setExtractedMd(md);
+            if (tx) setTranslatedMd(tx);
+          })
+          .catch(() => {
+            // Keep existing output cleanly
+          });
+      }
+      return;
+    }
     const sample = DOC_SAMPLES[selectedTemplate];
-    if (!sample || lastFile) return;
+    if (!sample) return;
     const rawForRedact = redactPii ? sample.raw : sample.unredactedRaw;
     setExtractedMd(rawForRedact);
     if (pillar !== 'parse' && pillar !== 'translate') return;
@@ -212,6 +240,7 @@ export const DocumentAiPage: React.FC = () => {
 
   const handleFile = async (file?: File) => {
     if (!file) return;
+    lastFileKeyRef.current = `${file.name}:${file.size}:${targetLang}:${String(redactPii)}`;
     setLastFile(file);
     await executePillar(pillar, file);
   };
@@ -255,7 +284,7 @@ export const DocumentAiPage: React.FC = () => {
 
     // Unlock WebAudio synchronously inside the click gesture before any async fetch
     audio.ensureContext();
-    const rawToSpeak = translateDoc ? translatedMd : extractedMd;
+    const rawToSpeak = pillar !== 'parse' || translateDoc ? translatedMd : extractedMd;
     const chunks = splitSpeechChunks(rawToSpeak);
     if (chunks.length === 0) {
       toast('Nothing to read aloud yet — load or extract a document first.');
@@ -304,36 +333,40 @@ export const DocumentAiPage: React.FC = () => {
     toast(`Exported ${filename} cleanly from RAM (0 B server storage)`);
   };
 
-  const handleExportFormat = async (fmt: 'csv' | 'docx' | 'md' | 'json') => {
+  const handleExportFormat = async (fmt: 'csv' | 'xlsx' | 'docx' | 'md' | 'json') => {
     const slug = selectedTemplate.toLowerCase().replace(/[^a-z0-9]+/g, '_') || 'vaanisetu_document';
-    const csvText = fields.map((f) => `${f.label},${JSON.stringify(f.value)},${f.confidence}`).join('\n');
+    const csvRows = fields.map((f) => `${JSON.stringify(f.label)},${JSON.stringify(f.value)},${f.confidence}`);
+    const csvText = ['Field,Value,Confidence', ...csvRows].join('\n');
     const fieldsDict = Object.fromEntries(fields.map((f) => [f.label, f.value]));
+    const activeDocMd = pillar !== 'parse' || translateDoc ? translatedMd : extractedMd;
 
-    if (fmt === 'docx' && backendStatus === 'live') {
+    if ((fmt === 'docx' || fmt === 'xlsx') && backendStatus === 'live') {
       try {
         const blob = await api.exportDocument({
-          export_format: 'docx',
+          export_format: fmt,
           filename: slug,
           target_lang: targetLang,
           target_language_name: tgtMeta.name,
           doc_category: activeSample.classification.predictedType,
-          markdown: translateDoc ? translatedMd : extractedMd,
+          markdown: activeDocMd,
           csv: csvText,
           fields: fieldsDict,
         });
-        downloadBlob(blob, `${slug}_${targetLang}.docx`, 'application/vnd.openxmlformats-officedocument.wordprocessingml.document');
+        const mime =
+          fmt === 'xlsx'
+            ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+            : 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+        downloadBlob(blob, `${slug}_${targetLang}.${fmt}`, mime);
         return;
       } catch (err) {
-        toast(err instanceof Error ? err.message : 'DOCX export fallback');
+        toast(err instanceof Error ? err.message : `${fmt.toUpperCase()} export fallback used`);
       }
     }
 
-    if (fmt === 'csv') {
+    if (fmt === 'csv' || fmt === 'xlsx') {
       downloadBlob(csvText, `${slug}.csv`, 'text/csv');
-    } else if (fmt === 'md') {
-      downloadBlob(translateDoc ? translatedMd : extractedMd, `${slug}_${targetLang}.md`, 'text/markdown');
-    } else if (fmt === 'docx') {
-      downloadBlob(translateDoc ? translatedMd : extractedMd, `${slug}_${targetLang}.md`, 'text/markdown');
+    } else if (fmt === 'md' || fmt === 'docx') {
+      downloadBlob(activeDocMd, `${slug}_${targetLang}.md`, 'text/markdown');
     } else {
       downloadBlob(JSON.stringify({ template: selectedTemplate, pillar, fields, extractedMd, translatedMd }, null, 2), `${slug}_bbox.json`, 'application/json');
     }
@@ -463,7 +496,7 @@ export const DocumentAiPage: React.FC = () => {
           >
             <input
               type="file"
-              accept=".pdf,image/*,.docx,.xlsx,.pptx,.html,.txt,.md,.zip"
+              accept=".pdf,image/*,.docx,.xlsx,.pptx,.html,.txt,.md,.csv,.tsv,.json"
               className="hidden"
               onChange={(e) => void handleFile(e.target.files?.[0])}
             />

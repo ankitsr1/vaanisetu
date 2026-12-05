@@ -81,8 +81,12 @@ def create_app(
         max_requests=DEFAULT_WARMUP_PER_MIN_LIMIT,
         window_seconds=60.0,
     )
+    ws_starts_limit = max(
+        1,
+        int(os.environ.get("VAANISETU_WS_STARTS_PER_HOUR", str(DEFAULT_WS_STARTS_PER_HOUR_LIMIT))),
+    )
     ws_start_rl = SlidingWindowRateLimiter(
-        max_requests=DEFAULT_WS_STARTS_PER_HOUR_LIMIT,
+        max_requests=ws_starts_limit,
         window_seconds=3600.0,
     )
     shared_gpu_sem = gpu_semaphore or asyncio.Semaphore(

@@ -230,8 +230,15 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.2.0-web)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Split Bundle' }));
     expect(screen.getByTestId('doc-pillar-banner').textContent).toContain('2 logical segments');
 
+    // Turning off Translate Pill must still preserve non-parse pillar results in editor
+    fireEvent.click(screen.getByTestId('doc-translate-pill'));
+    expect((screen.getByTestId('doc-output-editor') as HTMLTextAreaElement).value).toContain('Multi-Document Bundle Split');
+    fireEvent.click(screen.getByTestId('doc-translate-pill'));
+
     fireEvent.click(screen.getByRole('button', { name: 'Batch Translate' }));
     expect(screen.getByTestId('doc-pillar-banner').textContent).toContain('Batch Translate');
+    expect(screen.getByRole('button', { name: /Export \.xlsx/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Export \.docx/i })).toBeInTheDocument();
     unmount();
   });
 

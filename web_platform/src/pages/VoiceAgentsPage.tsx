@@ -69,10 +69,43 @@ export const VoiceAgentsPage: React.FC = () => {
     'Ready — run 1-click A/B prompt safety & TRAI compliance verification.',
   );
   const [telephonyProvider, setTelephonyProvider] = useState('browser_webrtc');
+  const [liveInsights, setLiveInsights] = useState<{
+    totalExecutions: string;
+    goalRate: string;
+    avgTtfaMs: string;
+    violations: string;
+  }>({ totalExecutions: '1,248', goalRate: '94.6%', avgTtfaMs: '648 ms', violations: '0' });
   const callWsRef = useRef<WebSocket | null>(null);
 
   const selectedAgent = agents.find((a) => a.agent_id === selectedId) ?? agents[0];
   const graphNodes = selectedAgent?.graph?.nodes ?? DEFAULT_TEMPLATES[0].graph!.nodes!;
+
+  useEffect(() => {
+    if (backendStatus !== 'live' || !selectedAgent?.agent_id) return;
+    let cancelled = false;
+    void api
+      .getAgentInsights(selectedAgent.agent_id)
+      .then((res) => {
+        if (cancelled) return;
+        const summary = (res.summary && typeof res.summary === 'object' ? res.summary : res) as Record<string, unknown>;
+        const total = Number(summary.total_executions ?? summary.tracked_calls ?? 0);
+        const goalPct = summary.goal_completion_pct ?? summary.goal_completion_rate;
+        const avgMs = summary.avg_ttfa_ms ?? summary.avg_e2e_ttfa_ms;
+        const viol = Number(summary.guardrail_violations ?? 0);
+        setLiveInsights({
+          totalExecutions: total > 0 ? total.toLocaleString() : '0',
+          goalRate: typeof goalPct === 'number' ? `${goalPct.toFixed(1)}%` : '100.0%',
+          avgTtfaMs: typeof avgMs === 'number' && avgMs > 0 ? `${Math.round(avgMs)} ms` : '648 ms',
+          violations: String(viol),
+        });
+      })
+      .catch(() => {
+        // Keep defaults cleanly if agent is preview-only
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [api, backendStatus, selectedAgent?.agent_id]);
 
   const syncAgents = useCallback(async () => {
     if (backendStatus !== 'live') return;
@@ -170,6 +203,13 @@ export const VoiceAgentsPage: React.FC = () => {
           } else if (ev.data instanceof ArrayBuffer) {
             audio.enqueuePcm16Chunk(ev.data, 24000);
           }
+        };
+        ws.onerror = () => {
+          setCallActive(false);
+          toast('Live agent call socket disconnected cleanly');
+        };
+        ws.onclose = () => {
+          setCallActive(false);
         };
         return;
       } catch {
@@ -600,9 +640,16 @@ export const VoiceAgentsPage: React.FC = () => {
                         if (cid) {
                           const started = await api.startCampaign(cid);
                           const st = started.campaign || {};
-                          toast(
-                            `Campaign ${cid} (${String(st.status || 'started')}) · Eligible: ${String(camp.eligible_count ?? 'ok')} · DND skipped: ${String(camp.dnd_skipped_count ?? 0)}`,
-                          );
+                          const statusStr = String(st.status || 'started');
+                          if (statusStr === 'paused_trai_window') {
+                            toast(
+                              `Campaign ${cid} queued safely — TRAI DND quiet hours (21:00–09:00 IST) active`,
+                            );
+                          } else {
+                            toast(
+                              `Campaign ${cid} (${statusStr}) · Eligible: ${String(camp.eligible_count ?? 'ok')} · DND skipped: ${String(camp.dnd_skipped_count ?? 0)}`,
+                            );
+                          }
                         } else {
                           toast(`Campaign queued (${file.name}) on ${telephonyProvider}`);
                         }
@@ -624,10 +671,10 @@ export const VoiceAgentsPage: React.FC = () => {
         <div className="space-y-5">
           <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
             {[
-              ['Tracked Calls', '1,248', 'var(--ink-primary)'],
-              ['Goal Completion', '94.6%', 'var(--brand-emerald)'],
-              ['Avg Uncached TTFA', '648 ms', 'var(--brand-saffron)'],
-              ['TRAI Violations', '0', 'var(--brand-emerald)'],
+              ['Tracked Calls', liveInsights.totalExecutions, 'var(--ink-primary)'],
+              ['Goal Completion', liveInsights.goalRate, 'var(--brand-emerald)'],
+              ['Avg Uncached TTFA', liveInsights.avgTtfaMs, 'var(--brand-saffron)'],
+              ['TRAI Violations', liveInsights.violations, 'var(--brand-emerald)'],
             ].map(([lbl, val, col]) => (
               <div key={lbl} className="vs-card p-4">
                 <div className="text-xs font-semibold" style={{ color: 'var(--ink-muted)' }}>

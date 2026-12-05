@@ -14,7 +14,10 @@ from collections import deque
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
-from backend.pipeline.interfaces import validate_model_license
+from backend.pipeline.interfaces import (
+    synthesize_stream_resilient,
+    validate_model_license,
+)
 from backend.pipeline.visual_retriever import EnterpriseVisualRetriever
 
 
@@ -306,11 +309,13 @@ class InferenceGateway:
         ok = True
         try:
             buf = bytearray()
-            sig = inspect.signature(rt.tts.synthesize_stream)
-            kwargs: dict[str, Any] = {"tgt_lang": tgt_lang, "speaker": speaker}
-            if "cache_bypass" in sig.parameters:
-                kwargs["cache_bypass"] = cache_bypass
-            for chunk in rt.tts.synthesize_stream(text, **kwargs):
+            for chunk in synthesize_stream_resilient(
+                rt.tts,
+                text,
+                tgt_lang=tgt_lang,
+                speaker=speaker,
+                cache_bypass=cache_bypass,
+            ):
                 buf.extend(chunk.pcm16_bytes)
             sr = int(getattr(rt.tts, "sample_rate", 24_000))
             return bytes(buf), sr, round((time.perf_counter() - t0) * 1000.0, 2)

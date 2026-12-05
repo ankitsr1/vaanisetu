@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 from collections.abc import Callable
 from typing import Annotated, Any
 
@@ -113,8 +114,12 @@ def create_document_ai_router(
         resolver=shared_resolver, tone_adapter=shared_tone
     )
     shared_sem = gpu_semaphore or asyncio.Semaphore(1)
+    effective_docs_limit = max(
+        1,
+        int(os.environ.get("VAANISETU_DOCS_PER_MIN", str(DEFAULT_DOCS_PER_MIN_LIMIT))),
+    )
     doc_rl = rate_limiter or SlidingWindowRateLimiter(
-        max_requests=DEFAULT_DOCS_PER_MIN_LIMIT, window_seconds=60.0
+        max_requests=effective_docs_limit, window_seconds=60.0
     )
 
     def _guard_http(request: Request) -> None:

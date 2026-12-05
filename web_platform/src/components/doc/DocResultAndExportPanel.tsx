@@ -36,7 +36,7 @@ interface DocResultAndExportPanelProps {
   handleReadAloud: () => Promise<void>;
   handleStopSpeaking: () => void;
   handleAskDoc: () => Promise<void>;
-  handleExportFormat: (fmt: 'csv' | 'docx' | 'md' | 'json') => Promise<void>;
+  handleExportFormat: (fmt: 'csv' | 'xlsx' | 'docx' | 'md' | 'json') => Promise<void>;
 }
 
 export const DocResultAndExportPanel: React.FC<DocResultAndExportPanelProps> = ({
@@ -158,11 +158,15 @@ export const DocResultAndExportPanel: React.FC<DocResultAndExportPanelProps> = (
           })}
         </div>
 
-        {/* Translated Output Card */}
+        {/* Translated / Pillar Output Card */}
         <div className="mb-4 rounded-2xl border p-4" style={{ background: 'var(--bg-subtle)', borderColor: 'var(--border-hairline)' }}>
           <div className="mb-1.5 flex items-center justify-between">
             <span className="text-[11px] font-extrabold uppercase tracking-wider" style={{ color: 'var(--brand-emerald)' }}>
-              {translateDoc ? `Translated Output (${tgtMeta.nativeName})` : 'Parsed Original Text'}
+              {pillar !== 'parse'
+                ? `${pillar.toUpperCase()} Output (${tgtMeta.nativeName})`
+                : translateDoc
+                  ? `Translated Output (${tgtMeta.nativeName})`
+                  : 'Parsed Original Text'}
             </span>
             <span className="font-mono-tabular text-[11px]" style={{ color: 'var(--ink-muted)' }}>
               Null on absent fields ✓
@@ -171,8 +175,10 @@ export const DocResultAndExportPanel: React.FC<DocResultAndExportPanelProps> = (
           <textarea
             aria-label="Editable document output"
             data-testid="doc-output-editor"
-            value={translateDoc ? translatedMd : extractedMd}
-            onChange={(e) => (translateDoc ? setTranslatedMd(e.target.value) : setExtractedMd(e.target.value))}
+            value={pillar !== 'parse' || translateDoc ? translatedMd : extractedMd}
+            onChange={(e) =>
+              pillar !== 'parse' || translateDoc ? setTranslatedMd(e.target.value) : setExtractedMd(e.target.value)
+            }
             rows={5}
             className="indic-safe scrollbar-sleek min-h-[160px] max-h-[340px] w-full resize-y bg-transparent text-sm focus:outline-none"
             style={{ color: 'var(--ink-primary)', direction: tgtMeta.rtl ? 'rtl' : 'ltr' }}
@@ -222,7 +228,15 @@ export const DocResultAndExportPanel: React.FC<DocResultAndExportPanelProps> = (
           className="inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold"
           style={{ borderColor: 'var(--border-strong)', color: 'var(--ink-primary)' }}
         >
-          <Download className="h-3.5 w-3.5" /> Export .csv / Excel
+          <Download className="h-3.5 w-3.5" /> Export .csv
+        </button>
+        <button
+          type="button"
+          onClick={() => void handleExportFormat('xlsx')}
+          className="inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-bold"
+          style={{ borderColor: 'var(--border-strong)', color: 'var(--ink-primary)' }}
+        >
+          <Download className="h-3.5 w-3.5" /> Export .xlsx
         </button>
         <button
           type="button"

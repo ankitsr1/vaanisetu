@@ -318,7 +318,7 @@ def detect_document_format(data: bytes, filename: str = "") -> str:
             status_code=415,
         )
 
-    if ext in {"txt", "md", "csv", "tsv"}:
+    if ext in {"txt", "md", "csv", "tsv", "json"}:
         if b"\x00" in data:
             raise DocumentValidationError(
                 "Binary null bytes forbidden in text upload", status_code=415
@@ -1673,9 +1673,11 @@ class DocumentAIProcessor:
         cleaned = text.strip()[:MAX_SPEAK_CHARS]
         if not cleaned:
             return b"", int(getattr(tts_stage, "sample_rate", 24_000))
+        from backend.pipeline.interfaces import synthesize_stream_resilient  # noqa: PLC0415
+
         pcm_buf = bytearray()
-        for chunk in tts_stage.synthesize_stream(
-            cleaned, tgt_lang=target_lang_code, speaker=speaker
+        for chunk in synthesize_stream_resilient(
+            tts_stage, cleaned, tgt_lang=target_lang_code, speaker=speaker
         ):
             pcm_buf.extend(chunk.pcm16_bytes)
         sample_rate = int(getattr(tts_stage, "sample_rate", 24_000))
