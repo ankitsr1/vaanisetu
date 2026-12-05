@@ -129,7 +129,7 @@ def test_hf_pack_store_urls_upload_guard_and_sha256_verify(tmp_path: Path) -> No
         read_token="hf_" + "fgReadOnlyTokenValue123456",
         api=_FakeHfApi(role="fineGrained_ro"),
     )
-    with pytest.raises(PermissionError, match="repo.write"):
+    with pytest.raises(PermissionError, match=r"repo\.write"):
         fg_ro_store.upload_pack(sample_file, "mt_ct2_int8/model.bin")
 
     fg_rw_store = HuggingFacePackStore(

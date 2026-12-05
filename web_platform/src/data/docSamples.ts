@@ -332,9 +332,41 @@ export function splitSpeechChunks(text: string): string[] {
   return [firstChunk];
 }
 
+export function extractDocQualityBadges(res: Record<string, unknown>): string[] {
+  const badges: string[] = [];
+  if (res.ocr_engine) {
+    badges.push(`Engine: ${String(res.ocr_engine)}`);
+  }
+  const iq = res.image_quality as Record<string, unknown> | undefined;
+  if (iq) {
+    if (iq.blur_restored || iq.auto_enhanced || iq.blur_detected) {
+      badges.push(iq.blur_detected ? 'Blur Restored ✓' : 'Auto-Enhanced ✓');
+    }
+    if (iq.glare_detected) {
+      badges.push('Glare Dewarped ✓');
+    }
+  }
+  const vr = res.validation_report as Record<string, unknown> | undefined;
+  if (vr) {
+    if (Array.isArray(vr.checks)) {
+      for (const item of vr.checks as Array<Record<string, unknown>>) {
+        if (item && item.passed && item.label) {
+          badges.push(String(item.label));
+        }
+      }
+    }
+    if (vr.gstin_valid === true) badges.push('GSTIN Mod-36 Valid ✓');
+    if (vr.aadhaar_verhoeff_valid === true) badges.push('Aadhaar Verhoeff ✓');
+    if (vr.pan_format_valid === true) badges.push('PAN Valid ✓');
+    if (vr.tax_arithmetic_match === true) badges.push('Tax Math Match ✓');
+  }
+  return Array.from(new Set(badges)).slice(0, 5);
+}
+
 export function mapBackendFieldsToBBox(
   res: Record<string, unknown>,
   fallbackFields: DocBBoxField[],
+  preferFallback = true,
 ): DocBBoxField[] {
   const boxes = [
     { top: '19%', left: '4%', width: '40%', height: '10%' },
@@ -369,7 +401,61 @@ export function mapBackendFieldsToBBox(
       }));
   }
 
-  return fallbackFields;
+  if (preferFallback) {
+    return fallbackFields;
+  }
+
+  const scene = res.scene_details as Record<string, unknown> | undefined;
+  if (scene && typeof scene === 'object' && Object.keys(scene).length > 0) {
+    const entries: DocBBoxField[] = [];
+    if (scene.scene_summary) {
+      entries.push({ id: 'scene_sum', label: 'Scene Summary', value: String(scene.scene_summary), confidence: 0.92, box: boxes[0] });
+    }
+    if (Array.isArray(scene.visible_text_lines) && scene.visible_text_lines.length > 0) {
+      entries.push({ id: 'scene_txt', label: 'Visible Text', value: scene.visible_text_lines.slice(0, 3).join(' · '), confidence: 0.89, box: boxes[1] });
+    }
+    if (Array.isArray(scene.labels_and_brands) && scene.labels_and_brands.length > 0) {
+      entries.push({ id: 'scene_lbl', label: 'Labels & Brands', value: scene.labels_and_brands.join(', '), confidence: 0.88, box: boxes[2] });
+    }
+    if (entries.length > 0) return entries;
+  }
+
+  const bboxes = Array.isArray(res.bounding_boxes) ? (res.bounding_boxes as Array<Record<string, unknown>>) : [];
+  if (bboxes.length > 0) {
+    return bboxes.slice(0, 5).map((b, idx) => ({
+      id: `bbox_${idx}`,
+      label: String(b.field_key || `Line ${idx + 1}`),
+      value: String(b.text || '').slice(0, 140),
+      confidence: Number(b.confidence ?? 0.9),
+      box: boxes[idx % boxes.length],
+    }));
+  }
+
+  if (Array.isArray(res.segments) && res.segments.length > 0) {
+    return (res.segments as Array<Record<string, unknown>>).slice(0, 5).map((s, idx) => ({
+      id: `seg_${idx}`,
+      label: `Segment ${idx + 1} (${String(s.doc_type || 'doc')})`,
+      value: `Pages ${String(s.start_page ?? 1)}–${String(s.end_page ?? 1)} · ${String(s.summary || '')}`.slice(0, 120),
+      confidence: Number(s.confidence ?? 0.92),
+      box: boxes[idx % boxes.length],
+    }));
+  }
+
+  if (res.predicted_type) {
+    return [
+      {
+        id: 'cls_type',
+        label: 'Predicted Document Type',
+        value: String(res.predicted_type),
+        confidence: Number(res.confidence ?? 0.9),
+        checksumBadge: Array.isArray(res.matched_signals) ? (res.matched_signals as string[]).slice(0, 3).join(', ') : undefined,
+        box: boxes[0],
+      },
+    ];
+  }
+
+  const rawLine = String(res.markdown || res.raw_text || '').trim().split('\n')[0] || 'Processed in RAM cleanly';
+  return [{ id: 'doc_summary', label: 'Extracted Content', value: rawLine.slice(0, 140), confidence: 0.92, box: boxes[0] }];
 }
 
 export function buildPreviewPillarOutput(
@@ -379,7 +465,8 @@ export function buildPreviewPillarOutput(
   targetLang: string,
   langName: string,
 ): { banner: string; mdOut: string; fields: DocBBoxField[] } {
-  const nativeTx = targetLang === 'ta' ? sample.translatedTa : sample.translatedHi;
+  const nativeTx =
+    targetLang === 'en' ? extractedMd : targetLang === 'ta' ? sample.translatedTa : sample.translatedHi;
   if (pillar === 'extract') {
     const schemaSummary = sample.fields.map((f) => `- **${f.label}**: ${f.value} (${Math.round(f.confidence * 100)}%)`).join('\n');
     return {

@@ -60,9 +60,8 @@ def _resolve_py_imports(source: str, module_name: str, known_modules: set[str]) 
             else:
                 full_base = base
             candidates = [full_base]
-            for alias in node.names:
-                if full_base:
-                    candidates.append(f"{full_base}.{alias.name}")
+            if full_base:
+                candidates.extend(f"{full_base}.{alias.name}" for alias in node.names)
             for cand in candidates:
                 probe = cand
                 while probe:
@@ -158,7 +157,7 @@ def analyze_codebase(repo_root: Path = ROOT_DIR) -> dict[str, Any]:
         if mod.startswith("backend.")
         and not py_reverse.get(mod)
         and mod not in entrypoint_allow
-        and not py_modules[mod].name == "__init__.py"
+        and py_modules[mod].name != "__init__.py"
     )
 
     dart_root = repo_root / DART_SCAN_DIR

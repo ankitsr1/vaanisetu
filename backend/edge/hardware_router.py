@@ -211,13 +211,12 @@ class HardwareRouter:
         if (
             telemetry.total_ram_gb < TIER2_MIN_TOTAL_RAM_GB
             or telemetry.free_ram_gb < TIER2_MIN_FREE_RAM_GB
-        ):
-            if not network_degraded and not privacy_locked:
-                return self._build_cloud_decision(
-                    telemetry,
-                    f"Insufficient RAM ({telemetry.free_ram_gb:.1f}/"
-                    f"{telemetry.total_ram_gb:.1f} GB) for edge packs; using Cloud WS",
-                )
+        ) and not network_degraded and not privacy_locked:
+            return self._build_cloud_decision(
+                telemetry,
+                f"Insufficient RAM ({telemetry.free_ram_gb:.1f}/"
+                f"{telemetry.total_ram_gb:.1f} GB) for edge packs; using Cloud WS",
+            )
 
         # Failover path, privacy-only mode, or user preference for installed edge packs.
         allow_edge = network_degraded or telemetry.prefer_edge or privacy_locked

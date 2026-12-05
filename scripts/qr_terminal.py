@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import sys
 
 
@@ -32,10 +33,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("url", help="Target HTTPS URL (e.g. https://vaanisetu.pages.dev/?backend=...)")
     args = parser.parse_args(argv)
     if hasattr(sys.stdout, "reconfigure"):
-        try:
+        with contextlib.suppress(Exception):
             sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-        except Exception:  # noqa: BLE001
-            pass
     print(render_qr_ascii(args.url))
     return 0
 

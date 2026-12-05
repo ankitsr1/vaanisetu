@@ -34,6 +34,7 @@ function formatPackHeadline(pack: PackItem): string {
 
 export const EdgePacksPage: React.FC = () => {
   const [packs, setPacks] = useState<PackItem[]>([]);
+  const [manifestError, setManifestError] = useState<string | null>(null);
   const [roleFilter, setRoleFilter] = useState<'all' | 'asr' | 'mt' | 'tts'>('all');
   const [query, setQuery] = useState('');
   const [inspectPack, setInspectPack] = useState<PackItem | null>(null);
@@ -41,11 +42,19 @@ export const EdgePacksPage: React.FC = () => {
 
   useEffect(() => {
     void fetch('/assets/phase3_pack_manifest.json')
-      .then((r) => (r.ok ? r.json() : { packs: [] }))
-      .then((doc: { packs?: PackItem[] }) => {
-        if (Array.isArray(doc.packs)) setPacks(doc.packs);
+      .then((r) => {
+        if (!r.ok) throw new Error(`HTTP ${r.status} loading offline pack manifest`);
+        return r.json();
       })
-      .catch(() => {});
+      .then((doc: { packs?: PackItem[] }) => {
+        if (Array.isArray(doc.packs)) {
+          setPacks(doc.packs);
+          setManifestError(null);
+        }
+      })
+      .catch((err) => {
+        setManifestError(err instanceof Error ? err.message : 'Unable to load offline pack manifest.');
+      });
   }, []);
 
   const filtered = packs.filter((p) => {
@@ -86,6 +95,11 @@ export const EdgePacksPage: React.FC = () => {
       </div>
 
       {/* Hardware Tier Estimator + Benchmarks */}
+      {manifestError && (
+        <div className="mb-5 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-2.5 text-xs font-semibold text-amber-800 dark:text-amber-300">
+          {manifestError}
+        </div>
+      )}
       <div className="mb-6 grid gap-5 lg:grid-cols-2">
         <div className="vs-card p-6">
           <div className="mb-2 flex items-center justify-between">

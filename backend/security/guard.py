@@ -183,11 +183,9 @@ class SecurityPolicy:
         host = (parsed.hostname or "").lower()
         if parsed.scheme in {"http", "https"} and host in {"localhost", "127.0.0.1"}:
             return True
-        if parsed.scheme == "https" and (
+        return parsed.scheme == "https" and (
             host.endswith(".vaanisetu.pages.dev") or host.endswith(".bhashasetu-s2s.pages.dev")
-        ):
-            return True
-        return False
+        )
 
     def is_api_key_valid(self, provided_key: str | None) -> bool:
         """Verify S2S_API_KEY in constant time when configured (open if unset)."""

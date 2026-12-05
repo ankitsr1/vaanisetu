@@ -617,13 +617,13 @@ def render_blocks_html(blocks: list[DocumentBlock]) -> str:
             parts.append(f"<li>{html.escape(blk.text, quote=True)}</li>")
         elif blk.kind == "table" and blk.table is not None:
             parts.append("<table><thead><tr>")
-            for h_cell in blk.table.headers:
-                parts.append(f"<th>{html.escape(h_cell, quote=True)}</th>")
+            parts.extend(
+                f"<th>{html.escape(h_cell, quote=True)}</th>" for h_cell in blk.table.headers
+            )
             parts.append("</tr></thead><tbody>")
             for row in blk.table.rows:
                 parts.append("<tr>")
-                for cell in row:
-                    parts.append(f"<td>{html.escape(cell, quote=True)}</td>")
+                parts.extend(f"<td>{html.escape(cell, quote=True)}</td>" for cell in row)
                 parts.append("</tr>")
             parts.append("</tbody></table>")
         else:
@@ -688,7 +688,7 @@ def _image_to_preview_dict(
     if rgb.width > max_width:
         scale = max_width / float(rgb.width)
         rgb = rgb.resize(
-            (max_width, max(1, int(round(rgb.height * scale)))),
+            (max_width, max(1, round(rgb.height * scale))),
             Image.Resampling.LANCZOS,
         )
     buf = io.BytesIO()
@@ -1042,11 +1042,35 @@ def _build_local_scene_details(
     }
 
 
+def _should_invoke_vlm(
+    *,
+    text: str,
+    boxes: list[dict[str, Any]],
+    quality: dict[str, Any],
+    category: str,
+) -> bool:
+    """Skip slow VLM roundtrips when RapidOCR already extracted crisp high-confidence text."""
+    mode = os.environ.get("VAANISETU_VLM_MODE", "auto").strip().lower()
+    if mode == "always":
+        return True
+    if mode == "off":
+        return False
+    if category == "GENERAL_PICTURE" or bool(quality.get("is_blurry", False)):
+        return True
+    cleaned = text.strip()
+    if len(cleaned) < 40:
+        return True
+    if not boxes:
+        return True
+    avg_conf = sum(float(b.get("confidence", 0.0)) for b in boxes) / len(boxes)
+    return avg_conf < 0.78
+
+
 def _route_openai_vlm_endpoint(
     *,
     image: Image.Image,
     category: str,
-    timeout_s: float = 45.0,
+    timeout_s: float = 20.0,
 ) -> dict[str, Any] | None:
     """Stage 2 pluggable HTTP VLM caller for Ollama (GLM-OCR) or vLLM (PaddleOCR-VL-1.8).
 
@@ -1097,7 +1121,8 @@ def _route_openai_vlm_endpoint(
     payload = {
         "model": model_id,
         "temperature": 0.0,
-        "max_tokens": 1200,
+        "max_tokens": 768,
+        "keep_alive": "10m",
         "messages": [
             {
                 "role": "user",
@@ -1237,7 +1262,16 @@ class DocumentAIProcessor:
                         vlm_out = (
                             self._vlm_caller(enhanced, stage1_cat)
                             if self._vlm_caller is not None
-                            else _route_openai_vlm_endpoint(image=enhanced, category=stage1_cat)
+                            else (
+                                _route_openai_vlm_endpoint(image=enhanced, category=stage1_cat)
+                                if _should_invoke_vlm(
+                                    text=ocr_txt,
+                                    boxes=page_boxes,
+                                    quality=page_quality,
+                                    category=stage1_cat,
+                                )
+                                else None
+                            )
                         )
                         if vlm_out and str(vlm_out.get("text", "")).strip():
                             txt = str(vlm_out["text"]).strip()
@@ -1470,7 +1504,13 @@ class DocumentAIProcessor:
                 vlm_out = (
                     self._vlm_caller(enhanced, cat)
                     if self._vlm_caller is not None
-                    else _route_openai_vlm_endpoint(image=enhanced, category=cat)
+                    else (
+                        _route_openai_vlm_endpoint(image=enhanced, category=cat)
+                        if _should_invoke_vlm(
+                            text=text, boxes=bboxes, quality=q_dict, category=cat
+                        )
+                        else None
+                    )
                 )
                 scene_details: dict[str, Any] = {}
                 if vlm_out and str(vlm_out.get("text", "")).strip():
@@ -2846,12 +2886,11 @@ def _extract_field_from_analysis(
                         snippet = ln
                         break
 
-    if matched_val is not None:
-        if redact_pii:
-            matched_val, _ = redact_document_pii(matched_val)
-            matched_val = normalize_redacted_placeholders(matched_val)
-            snippet, _ = redact_document_pii(snippet)
-            snippet = normalize_redacted_placeholders(snippet)
+    if matched_val is not None and redact_pii:
+        matched_val, _ = redact_document_pii(matched_val)
+        matched_val = normalize_redacted_placeholders(matched_val)
+        snippet, _ = redact_document_pii(snippet)
+        snippet = normalize_redacted_placeholders(snippet)
 
     page: int | None = None
     bbox: list[float] | None = None
@@ -3033,7 +3072,7 @@ def _score_text_against_categories(
     results.sort(key=lambda r: (-r["_raw"], -r["confidence"], r["type"]))
     top = results[0]
     signals_txt = ", ".join(top["matched_signals"]) if top["matched_signals"] else "layout cues"
-    pct = int(round(top["confidence"] * 100))
+    pct = round(top["confidence"] * 100)
     reasoning = (
         f"Classified as {top['type']} ({pct}% confidence) based on signals: {signals_txt}."
     )

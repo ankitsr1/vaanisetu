@@ -13,12 +13,21 @@ from fastapi.testclient import TestClient
 from backend.api.ws_stream import create_app
 from backend.core.hometown_resolver import HometownResolver
 from backend.core.model_gateway import InferenceGateway
-from backend.pipeline.document_ai import DocumentAIProcessor, DocumentValidationError
+from backend.pipeline.document_ai import (
+    DocumentAIProcessor,
+    DocumentValidationError,
+    _should_invoke_vlm,
+)
 from backend.pipeline.interfaces import BaseTTS, TTSChunk, synthesize_stream_resilient
 from backend.pipeline.local_rtx_profile import (
     MITHI_SUPPORTED_LANGS,
     build_mock_runtime,
     floats_to_pcm16_bytes,
+)
+from backend.pipeline.register_agent import (
+    RegisterToneAdapter,
+    SpeechTone,
+    transliterate_indic_to_latin,
 )
 
 
@@ -137,3 +146,47 @@ def test_env_rate_limit_override_allows_interactive_bursts(
         for _ in range(15)
     ]
     assert all(code == 200 for code in statuses)
+
+
+def test_o_n_glossary_formal_tone_and_smart_vlm_routing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    adapter = RegisterToneAdapter()
+    assert adapter.parse_tone("formal") == SpeechTone.POLITE
+    normed = adapter.normalize_glossary(
+        "Pay opd fee via upi or atm with gst", domain="banking"
+    )
+    assert "UPI" in normed and "ATM" in normed and "GST" in normed and "OPD" in normed
+    assert transliterate_indic_to_latin("नमस्ते") == "nmste"
+
+    # Crisp high-confidence RapidOCR skips blocking VLM under auto mode
+    monkeypatch.setenv("VAANISETU_VLM_MODE", "auto")
+    crisp_boxes = [{"confidence": 0.94}, {"confidence": 0.91}]
+    assert (
+        _should_invoke_vlm(
+            text="BHARAT FREIGHT GST TAX INVOICE\nGSTIN: 09AABCU9603R1ZM\nTotal: Rs 11800",
+            boxes=crisp_boxes,
+            quality={"is_blurry": False},
+            category="GST_INVOICE",
+        )
+        is False
+    )
+    # Blurry or sparse OCR or general picture invokes VLM
+    assert (
+        _should_invoke_vlm(
+            text="blurred text",
+            boxes=[{"confidence": 0.55}],
+            quality={"is_blurry": True},
+            category="GST_INVOICE",
+        )
+        is True
+    )
+    assert (
+        _should_invoke_vlm(
+            text="A" * 80,
+            boxes=[{"confidence": 0.95}],
+            quality={"is_blurry": False},
+            category="GENERAL_PICTURE",
+        )
+        is True
+    )

@@ -69,7 +69,7 @@ class Phase2WSRow:
 def _resample_to_16k_pcm16(samples: list[float], orig_sr: int) -> tuple[bytes, float]:
     arr = np.asarray(samples, dtype=np.float32)
     if orig_sr != 16_000 and arr.size > 0:
-        new_len = max(1, int(round(arr.size * 16_000.0 / float(orig_sr))))
+        new_len = max(1, round(arr.size * 16_000.0 / float(orig_sr)))
         x_old = np.linspace(0.0, 1.0, num=arr.size, endpoint=False)
         x_new = np.linspace(0.0, 1.0, num=new_len, endpoint=False)
         arr = np.interp(x_new, x_old, arr).astype(np.float32)

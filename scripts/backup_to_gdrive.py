@@ -376,7 +376,7 @@ def pack_samples_into_webdataset_shards(
         def _open_shard(idx: int) -> None:
             nonlocal cur_tar_path, cur_tf, cur_bytes, cur_count
             cur_tar_path = tmp_dir / f"{shard_prefix}-{idx:05d}.tar"
-            cur_tf = tarfile.open(cur_tar_path, "w")
+            cur_tf = tarfile.open(cur_tar_path, "w")  # noqa: SIM115
             cur_bytes = 0
             cur_count = 0
 

@@ -89,3 +89,11 @@
 
 - **Zero-Defect Web RC Across All 7 Tabs:** Custom `_DocTogglePill` eliminating CanvasKit Devanagari chip clipping, returning-browser `prefs_schema_version=2` auto-migration to `Mode: S2S Translate`, idempotent agent deduplication + `DELETE /api/v1/agents/{id}`, Studio externalized label + scenario chips, and 5-pill single-row Home Trust Strip.
 - **Deterministic Indian ASR Lexicon & Early Clause-1 Split:** `normalize_indian_asr_text` + `first_max_words=3` clause overlap keeping live RTX 4060 uncached S2S sub-second (`648 ms` conversational `hi->ta`, `799 ms` `en->hi`), verified across **16/16** Eval Harness Gates.
+
+---
+
+## Stabilization & Latency Architecture Pass (`O(N)` Hot Paths & Flagship Web UX)
+
+- **Confidence-Gated Document VLM (`_should_invoke_vlm`):** Crisp RapidOCR extractions (`>= 40` chars, mean confidence `>= 0.78`, sharp frame, non-`GENERAL_PICTURE`) skip redundant `glm-ocr:q8_0` (`keep_alive="10m"`) HTTP roundtrips under `VAANISETU_VLM_MODE=auto`, reserving VLM compute strictly for blurry scans, sparse/low-confidence images, and natural photos.
+- **Zero-Allocation `O(N)` Text & Romanization Pipeline:** `RegisterToneAdapter.normalize_glossary` and `post_process_mt` now run single-pass precompiled regex matchers, and `transliterate_indic_to_latin` uses `str.translate(_INDIC_ROMAN_TRANS_TABLE)` in C instead of `O(K * N)` per-turn pattern loops.
+- **Document AI Workbench Parity & Honest Grounding:** Fixed `tone: "formal"` (`HTTP 400` root cause for English translation staying Hindi), added live uploaded image/PDF preview + Indian checksum/blur badges, `.zip`/`.json` ingestion + drag-and-drop, wrapped 12-template chips without horizontal clipping, and eliminated silent `.catch(() => {})` fallbacks on uploads and offline packs.

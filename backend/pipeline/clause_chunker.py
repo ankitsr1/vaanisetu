@@ -41,9 +41,10 @@ def split_clauses(text: str, *, min_clause_chars: int = 8) -> list[str]:
     merged: list[str] = []
     for part in raw_parts:
         non_ws = sum(1 for ch in part if not ch.isspace())
-        if merged and non_ws < min_clause_chars:
-            merged[-1] = f"{merged[-1]} {part}".strip()
-        elif merged and sum(1 for ch in merged[-1] if not ch.isspace()) < min_clause_chars:
+        if merged and (
+            non_ws < min_clause_chars
+            or sum(1 for ch in merged[-1] if not ch.isspace()) < min_clause_chars
+        ):
             merged[-1] = f"{merged[-1]} {part}".strip()
         else:
             merged.append(part)

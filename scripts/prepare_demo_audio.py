@@ -73,7 +73,7 @@ def _resample_and_trim_wav(src_path: Path, dst_path: Path) -> tuple[float, int]:
 
     if src_rate != TARGET_SAMPLE_RATE and samples.size > 1:
         dur = samples.size / src_rate
-        out_count = max(1, int(round(dur * TARGET_SAMPLE_RATE)))
+        out_count = max(1, round(dur * TARGET_SAMPLE_RATE))
         src_x = np.linspace(0.0, dur, samples.size, endpoint=False)
         dst_x = np.linspace(0.0, dur, out_count, endpoint=False)
         samples = np.interp(dst_x, src_x, samples)

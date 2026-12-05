@@ -99,6 +99,31 @@ DOMAIN_GLOSSARIES: dict[str, dict[str, str]] = {
     },
 }
 
+def _compile_glossary_matcher(
+    glossary: dict[str, str],
+) -> tuple[re.Pattern[str], dict[str, str]]:
+    """Precompile a single-pass O(L) alternation regex for canonical Indian domain terms."""
+    lower_lookup = {k.lower(): v for k, v in glossary.items()}
+    ordered_keys = sorted(lower_lookup, key=len, reverse=True)
+    pattern = re.compile(
+        r"\b(?:" + "|".join(re.escape(k) for k in ordered_keys) + r")\b",
+        flags=re.IGNORECASE,
+    )
+    return pattern, lower_lookup
+
+
+_DOMAIN_GLOSSARY_MATCHERS: dict[str, tuple[re.Pattern[str], dict[str, str]]] = {
+    dom: _compile_glossary_matcher(terms) for dom, terms in DOMAIN_GLOSSARIES.items()
+}
+_HI_POLITE_PRONOUN_MAP: dict[str, str] = {
+    "तुम": "आप",
+    "तुम्हारा": "आपका",
+    "तुम्हें": "आपको",
+}
+_HI_POLITE_PRONOUN_RE: re.Pattern[str] = re.compile(
+    r"\b(?:तुम|तुम्हारा|तुम्हें)\b"
+)
+
 _POLITE_ENDINGS_HI = ("है", "हैं", "था", "थी", "गा", "गी", "गे", "िए", "ें", "ो", "ओ", "ए")
 
 
@@ -155,18 +180,14 @@ _INDIC_ROMAN_CHAR_MAP: dict[str, str] = {
 }
 
 
+_INDIC_ROMAN_TRANS_TABLE = str.maketrans(_INDIC_ROMAN_CHAR_MAP)
+
+
 def transliterate_indic_to_latin(text: str) -> str:
-    """Deterministic zero-dependency Romanization for Indic scripts."""
+    """Deterministic C-speed O(N) zero-dependency Romanization for Indic scripts."""
     if not text:
         return ""
-    out: list[str] = []
-    for ch in text:
-        if ch in _INDIC_ROMAN_CHAR_MAP:
-            out.append(_INDIC_ROMAN_CHAR_MAP[ch])
-        else:
-            out.append(ch)
-    cleaned = "".join(out)
-    return re.sub(r"\s{2,}", " ", cleaned).strip()
+    return re.sub(r"\s{2,}", " ", text.translate(_INDIC_ROMAN_TRANS_TABLE)).strip()
 
 
 class RegisterToneAdapter:
@@ -184,6 +205,8 @@ class RegisterToneAdapter:
         cleaned = (raw_tone or "neutral").strip().lower()
         if cleaned == "natural":
             return SpeechTone.NEUTRAL
+        if cleaned == "formal":
+            return SpeechTone.POLITE
         for member in SpeechTone:
             if member.value == cleaned:
                 return member
@@ -228,14 +251,13 @@ class RegisterToneAdapter:
         return self.normalize_glossary(cleaned, domain=domain)
 
     def normalize_glossary(self, text: str, *, domain: str | None = None) -> str:
-        """Preserve canonical Indian digital/medical/travel/banking terms before MT."""
+        """Preserve canonical Indian terms before MT in a single O(N) precompiled regex pass."""
         parsed_domain = self.parse_domain(domain) if domain is not None else self.default_domain
-        glossary = DOMAIN_GLOSSARIES.get(parsed_domain.value, INDIAN_DOMAIN_GLOSSARY)
-        out = text
-        for lower_term, canonical in glossary.items():
-            pattern = re.compile(rf"\b{re.escape(lower_term)}\b", flags=re.IGNORECASE)
-            out = pattern.sub(canonical, out)
-        return out
+        matcher = _DOMAIN_GLOSSARY_MATCHERS.get(
+            parsed_domain.value, _DOMAIN_GLOSSARY_MATCHERS["general"]
+        )
+        pattern, lookup = matcher
+        return pattern.sub(lambda m: lookup[m.group(0).lower()], text)
 
     def prepare_for_mt(
         self,
@@ -263,9 +285,9 @@ class RegisterToneAdapter:
         lang = tgt_lang.strip().lower()
         if parsed == SpeechTone.POLITE:
             if lang == "hi":
-                cleaned = re.sub(r"\bतुम\b", "आप", cleaned)
-                cleaned = re.sub(r"\bतुम्हारा\b", "आपका", cleaned)
-                cleaned = re.sub(r"\bतुम्हें\b", "आपको", cleaned)
+                cleaned = _HI_POLITE_PRONOUN_RE.sub(
+                    lambda m: _HI_POLITE_PRONOUN_MAP[m.group(0)], cleaned
+                )
                 if not cleaned.endswith(("जी।", "जी", "।")) and cleaned.endswith(
                     _POLITE_ENDINGS_HI
                 ):

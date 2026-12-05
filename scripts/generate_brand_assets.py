@@ -109,10 +109,10 @@ def _crop_and_fit_square(
     else:
         src = fg_img.convert("RGBA")
 
-    max_dim = max(1, int(round(target_size * fill_ratio)))
+    max_dim = max(1, round(target_size * fill_ratio))
     scale = min(max_dim / src.width, max_dim / src.height)
-    new_w = max(1, int(round(src.width * scale)))
-    new_h = max(1, int(round(src.height * scale)))
+    new_w = max(1, round(src.width * scale))
+    new_h = max(1, round(src.height * scale))
     resized = src.resize((new_w, new_h), Image.Resampling.LANCZOS)
     x_off = (target_size - new_w) // 2
     y_off = (target_size - new_h) // 2
@@ -141,8 +141,8 @@ def _fit_lockup_card(
     inner_w = int(tw * 0.90)
     inner_h = int(th * 0.88)
     scale = min(inner_w / fg.width, inner_h / fg.height)
-    nw = max(1, int(round(fg.width * scale)))
-    nh = max(1, int(round(fg.height * scale)))
+    nw = max(1, round(fg.width * scale))
+    nh = max(1, round(fg.height * scale))
     resized = fg.resize((nw, nh), Image.Resampling.LANCZOS)
     canvas.alpha_composite(resized, ((tw - nw) // 2, (th - nh) // 2))
     return canvas
@@ -175,9 +175,9 @@ def _generate_og_image(
     arr = np.zeros((height, width, 4), dtype=np.uint8)
     for y in range(height):
         t = y / max(1, height - 1)
-        r = int(round(11 + (20 - 11) * t))
-        g = int(round(16 + (36 - 16) * t))
-        b = int(round(32 + (75 - 32) * t))
+        r = round(11 + (20 - 11) * t)
+        g = round(16 + (36 - 16) * t)
+        b = round(32 + (75 - 32) * t)
         arr[y, :] = (r, g, b, 255)
     canvas = Image.fromarray(arr, mode="RGBA")
 
@@ -199,7 +199,7 @@ def _generate_og_image(
     target_lw = 400
     scale = target_lw / lockup_rgba.width
     lw = target_lw
-    lh = max(1, int(round(lockup_rgba.height * scale)))
+    lh = max(1, round(lockup_rgba.height * scale))
     lockup_resized = lockup_rgba.resize((lw, lh), Image.Resampling.LANCZOS)
     canvas.alpha_composite(lockup_resized, (112, (height - lh) // 2))
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import subprocess
@@ -143,10 +144,8 @@ class IsolatedIndicTrans2MT(BaseMT):
             finally:
                 for stream in (proc.stdin, proc.stdout, proc.stderr):
                     if stream is not None:
-                        try:
+                        with contextlib.suppress(OSError):
                             stream.close()
-                        except OSError:
-                            pass
 
 
 def DEFAULT_MT_VENV_EXISTS() -> bool:

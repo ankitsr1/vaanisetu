@@ -89,7 +89,7 @@ def _load_one_valid_sample(lang: str, token: str) -> tuple[np.ndarray, int, str]
         if dur >= 2.0 and text:
             wav = np.asarray(arr, dtype=np.float32)
             if sr != 16_000:
-                new_len = max(1, int(round(wav.size * 16_000.0 / float(sr))))
+                new_len = max(1, round(wav.size * 16_000.0 / float(sr)))
                 x_old = np.linspace(0.0, 1.0, wav.size, endpoint=False)
                 x_new = np.linspace(0.0, 1.0, new_len, endpoint=False)
                 wav = np.interp(x_new, x_old, wav).astype(np.float32)
@@ -104,10 +104,7 @@ def _nemo_log_mel_features(
 ) -> np.ndarray:
     """Compute (1, 128, T) NeMo-style log-mel features cleanly in NumPy."""
     preemph = 0.97
-    if wav.size > 1:
-        sig = np.concatenate([[wav[0]], wav[1:] - preemph * wav[:-1]])
-    else:
-        sig = wav
+    sig = np.concatenate([[wav[0]], wav[1:] - preemph * wav[:-1]]) if wav.size > 1 else wav
     n_fft = 512
     hop = 160
     win_len = window_400.size

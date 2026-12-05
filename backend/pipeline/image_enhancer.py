@@ -158,7 +158,7 @@ def enhance_document_image(
             if scale > 1.05:
                 bgr = cv2.resize(
                     bgr,
-                    (max(1, int(round(w * scale))), max(1, int(round(h * scale)))),
+                    (max(1, round(w * scale)), max(1, round(h * scale))),
                     interpolation=cv2.INTER_CUBIC,
                 )
                 enhancements.append("upscale_300dpi")
@@ -185,7 +185,7 @@ def enhance_document_image(
         if short_side < target_min_short_side and max(w, h) < MAX_ENHANCED_DIM:
             scale = min(2.4, target_min_short_side / max(1, short_side))
             enhanced_img = enhanced_img.resize(
-                (int(round(w * scale)), int(round(h * scale))),
+                (round(w * scale), round(h * scale)),
                 Image.Resampling.LANCZOS,
             )
             enhancements.append("upscale_300dpi")

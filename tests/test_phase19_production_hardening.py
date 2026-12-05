@@ -263,34 +263,33 @@ def test_ws_stream_propagates_cache_bypass_and_config_ack() -> None:
         tts=_SpyTTS(),  # type: ignore[arg-type]
     )
     app = create_app(runtime=rt)
-    with TestClient(app) as client:
-        with client.websocket_connect(
-            "/v1/s2s/stream?target_lang=ta&cache_bypass=true",
-            headers={"Origin": "https://vaanisetu.pages.dev"},
-        ) as ws:
-            ws.send_text(json.dumps({"type": "config", "cache_bypass": True}))
-            ack: dict[str, object] | None = None
-            for _ in range(5):
-                msg = ws.receive()
-                if msg.get("text"):
-                    ev = json.loads(msg["text"])
-                    if ev.get("type") == "config_ack":
-                        ack = ev
-                        break
-            assert ack is not None
-            assert ack["cache_bypass"] is True
+    with TestClient(app) as client, client.websocket_connect(
+        "/v1/s2s/stream?target_lang=ta&cache_bypass=true",
+        headers={"Origin": "https://vaanisetu.pages.dev"},
+    ) as ws:
+        ws.send_text(json.dumps({"type": "config", "cache_bypass": True}))
+        ack: dict[str, object] | None = None
+        for _ in range(5):
+            msg = ws.receive()
+            if msg.get("text"):
+                ev = json.loads(msg["text"])
+                if ev.get("type") == "config_ack":
+                    ack = ev
+                    break
+        assert ack is not None
+        assert ack["cache_bypass"] is True
 
-            ws.send_bytes(b"\x00\x10" * 16_000)
-            ws.send_text(json.dumps({"type": "flush"}))
-            frames = []
-            for _ in range(10):
-                msg = ws.receive()
-                if msg.get("text"):
-                    ev = json.loads(msg["text"])
-                    frames.append(ev)
-                    if ev.get("type") == "metrics":
-                        break
-            assert any(ev.get("type") == "metrics" for ev in frames)
+        ws.send_bytes(b"\x00\x10" * 16_000)
+        ws.send_text(json.dumps({"type": "flush"}))
+        frames = []
+        for _ in range(10):
+            msg = ws.receive()
+            if msg.get("text"):
+                ev = json.loads(msg["text"])
+                frames.append(ev)
+                if ev.get("type") == "metrics":
+                    break
+        assert any(ev.get("type") == "metrics" for ev in frames)
     assert seen_bypass == [True, True]
 
 
@@ -330,26 +329,25 @@ def test_vram_telemetry_gateway_and_studio_dub_line() -> None:
 
 def test_agent_ws_supports_barge_in_interrupt() -> None:
     app = create_app(runtime=build_mock_runtime())
-    with TestClient(app) as client:
-        with client.websocket_connect(
-            "/api/v1/agents/agent_hospital_opd/call",
-            headers={"Origin": "https://vaanisetu.pages.dev"},
-        ) as ws:
-            ready = json.loads(ws.receive_text())
-            assert ready["type"] == "call_ready"
-            disclosure = json.loads(ws.receive_text())
-            assert disclosure["type"] == "agent_turn"
+    with TestClient(app) as client, client.websocket_connect(
+        "/api/v1/agents/agent_hospital_opd/call",
+        headers={"Origin": "https://vaanisetu.pages.dev"},
+    ) as ws:
+        ready = json.loads(ws.receive_text())
+        assert ready["type"] == "call_ready"
+        disclosure = json.loads(ws.receive_text())
+        assert disclosure["type"] == "agent_turn"
 
-            ws.send_text(json.dumps({"type": "barge_in"}))
-            barge_ack = None
-            for _ in range(6):
-                msg = ws.receive()
-                if msg.get("text"):
-                    ev = json.loads(msg["text"])
-                    if ev.get("type") == "barge_in_ack":
-                        barge_ack = ev
-                        break
-            assert barge_ack is not None
+        ws.send_text(json.dumps({"type": "barge_in"}))
+        barge_ack = None
+        for _ in range(6):
+            msg = ws.receive()
+            if msg.get("text"):
+                ev = json.loads(msg["text"])
+                if ev.get("type") == "barge_in_ack":
+                    barge_ack = ev
+                    break
+        assert barge_ack is not None
 
 
 def test_web_self_hosted_threejs_and_strict_csp_files() -> None:

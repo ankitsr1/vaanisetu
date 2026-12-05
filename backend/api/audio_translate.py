@@ -168,16 +168,17 @@ def create_audio_translate_router(
                     cancel_evt = threading.Event()
 
                     def _collect_tts_pcm() -> bytes:
-                        parts: list[bytes] = []
-                        for chunk in synthesize_stream_resilient(
-                            runtime.tts,
-                            translated_text,
-                            tgt_lang=tgt_info.code,
-                            speaker=selected_speaker,
-                            cancel_event=cancel_evt,
-                        ):
-                            if chunk.pcm16_bytes:
-                                parts.append(chunk.pcm16_bytes)
+                        parts = [
+                            chunk.pcm16_bytes
+                            for chunk in synthesize_stream_resilient(
+                                runtime.tts,
+                                translated_text,
+                                tgt_lang=tgt_info.code,
+                                speaker=selected_speaker,
+                                cancel_event=cancel_evt,
+                            )
+                            if chunk.pcm16_bytes
+                        ]
                         return b"".join(parts)
 
                     pcm_out = await asyncio.to_thread(_collect_tts_pcm)

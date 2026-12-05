@@ -77,8 +77,7 @@ def test_deep_security_body_cap_timing_safe_and_ws_ip_limit() -> None:
 
 def test_ws_control_frame_size_cap_closes_1009() -> None:
     app = create_app(runtime=build_mock_runtime())
-    with TestClient(app) as client:
-        with client.websocket_connect("/v1/s2s/stream?target_lang=ta") as ws:
+    with TestClient(app) as client, client.websocket_connect("/v1/s2s/stream?target_lang=ta") as ws:
             ready = ws.receive_json()
             assert ready["type"] == "ready"
             ws.send_text(json.dumps({"type": "config", "pad": "a" * 70_000}))

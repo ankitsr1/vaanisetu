@@ -132,7 +132,7 @@ def test_register_domain_glossaries_and_ws_domain_config_flow(monkeypatch) -> No
         seen_metrics = None
         while True:
             msg = ws.receive()
-            if "text" in msg and msg["text"]:
+            if msg.get("text"):
                 payload = json.loads(msg["text"])
                 if payload.get("type") == "metrics":
                     seen_metrics = payload

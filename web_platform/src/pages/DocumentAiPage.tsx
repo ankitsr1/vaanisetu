@@ -8,6 +8,7 @@ import {
   DocPillar,
   TEMPLATES_12,
   buildPreviewPillarOutput,
+  extractDocQualityBadges,
   mapBackendFieldsToBBox,
   splitSpeechChunks,
 } from '../data/docSamples';
@@ -28,7 +29,11 @@ export const DocumentAiPage: React.FC = () => {
   const [activeFieldId, setActiveFieldId] = useState('patient');
   const [extractedMd, setExtractedMd] = useState(DOC_SAMPLES['OPD Prescription'].raw);
   const [translatedMd, setTranslatedMd] = useState(
-    targetLang === 'ta' ? DOC_SAMPLES['OPD Prescription'].translatedTa : DOC_SAMPLES['OPD Prescription'].translatedHi,
+    targetLang === 'en'
+      ? DOC_SAMPLES['OPD Prescription'].raw
+      : targetLang === 'ta'
+        ? DOC_SAMPLES['OPD Prescription'].translatedTa
+        : DOC_SAMPLES['OPD Prescription'].translatedHi,
   );
   const [pillarBanner, setPillarBanner] = useState('');
   const [qaQuestion, setQaQuestion] = useState('');
@@ -37,8 +42,19 @@ export const DocumentAiPage: React.FC = () => {
   const [speakingState, setSpeakingState] = useState<'idle' | 'loading' | 'playing'>('idle');
   const [loading, setLoading] = useState(false);
   const [showApiModal, setShowApiModal] = useState(false);
+  const [pagePreviewUrl, setPagePreviewUrl] = useState<string>('');
+  const [docBadges, setDocBadges] = useState<string[]>([]);
+  const [dragActive, setDragActive] = useState(false);
   const speakSessionRef = useRef(0);
   const lastFileKeyRef = useRef('');
+
+  useEffect(() => {
+    return () => {
+      if (pagePreviewUrl.startsWith('blob:') && typeof URL.revokeObjectURL === 'function') {
+        URL.revokeObjectURL(pagePreviewUrl);
+      }
+    };
+  }, [pagePreviewUrl]);
 
   const tgtMeta = getLanguageMeta(targetLang);
   const activeSample = DOC_SAMPLES[selectedTemplate] ?? DOC_SAMPLES['OPD Prescription'];
@@ -65,8 +81,8 @@ export const DocumentAiPage: React.FC = () => {
             setExtractedMd(md);
             if (tx) setTranslatedMd(tx);
           })
-          .catch(() => {
-            // Keep existing output cleanly
+          .catch((err) => {
+            toast(err instanceof Error ? err.message : 'Unable to refresh uploaded file translation');
           });
       }
       return;
@@ -77,6 +93,10 @@ export const DocumentAiPage: React.FC = () => {
     setExtractedMd(rawForRedact);
     if (pillar !== 'parse' && pillar !== 'translate') return;
 
+    if (targetLang === 'en') {
+      setTranslatedMd(rawForRedact);
+      return;
+    }
     if (targetLang === 'ta') {
       setTranslatedMd(sample.translatedTa);
       return;
@@ -94,15 +114,17 @@ export const DocumentAiPage: React.FC = () => {
           target_lang: targetLang,
           mode: 'translate',
           domain: sample.domain,
-          tone: 'formal',
+          tone: 'polite',
         })
         .then((res) => {
           if (!cancelled && res.output_text) {
             setTranslatedMd(res.output_text);
           }
         })
-        .catch(() => {
-          // Keep clean fallback text if live endpoint hiccups
+        .catch((err) => {
+          if (!cancelled) {
+            setTranslatedMd(`${rawForRedact}\n\n[${tgtMeta.nativeName} · ${err instanceof Error ? err.message : 'Translation pending'}]`);
+          }
         });
       return () => {
         cancelled = true;
@@ -111,10 +133,22 @@ export const DocumentAiPage: React.FC = () => {
     setTranslatedMd(`${rawForRedact}\n\n[${tgtMeta.nativeName} · ${tgtMeta.name} Output]`);
   }, [targetLang, selectedTemplate, redactPii, backendStatus, pillar, lastFile, api, tgtMeta.name, tgtMeta.nativeName]);
 
-  const applyBackendPillarResult = (targetPillar: DocPillar, res: Record<string, unknown>, sample: typeof activeSample) => {
-    const nextFields = mapBackendFieldsToBBox(res, sample.fields);
+  const applyBackendPillarResult = (
+    targetPillar: DocPillar,
+    res: Record<string, unknown>,
+    sample: typeof activeSample,
+    hasUploadedFile: boolean,
+  ) => {
+    const nextFields = mapBackendFieldsToBBox(res, sample.fields, !hasUploadedFile);
     setFields(nextFields);
     if (nextFields[0]) setActiveFieldId(nextFields[0].id);
+    const badges = extractDocQualityBadges(res);
+    if (badges.length > 0) setDocBadges(badges);
+    const previews = Array.isArray(res.page_previews) ? (res.page_previews as Array<Record<string, unknown>>) : [];
+    if (previews[0]?.data_b64) {
+      const mime = String(previews[0].mime || 'image/jpeg');
+      setPagePreviewUrl(`data:${mime};base64,${String(previews[0].data_b64)}`);
+    }
 
     if (targetPillar === 'extract') {
       const schemaEntries = Object.entries((res.extracted as Record<string, unknown>) || {});
@@ -206,12 +240,18 @@ export const DocumentAiPage: React.FC = () => {
             extractedMarkdown: textPayload,
           },
         );
-        const banner = applyBackendPillarResult(nextPillar, res, sample);
+        const banner = applyBackendPillarResult(nextPillar, res, sample, Boolean(fileToSend));
         toast(banner);
         setLoading(false);
         return;
       } catch (err) {
-        toast(err instanceof Error ? err.message : 'Switched to local interactive preview');
+        const msg = err instanceof Error ? err.message : 'Live processing error';
+        toast(msg);
+        if (fileToSend) {
+          setPillarBanner(`Upload Error: ${msg}`);
+          setLoading(false);
+          return;
+        }
       }
       setLoading(false);
     }
@@ -226,6 +266,8 @@ export const DocumentAiPage: React.FC = () => {
   const loadSample = (name: string) => {
     setSelectedTemplate(name);
     setLastFile(null);
+    setPagePreviewUrl('');
+    setDocBadges([]);
     setPillar('parse');
     setPillarBanner('');
     const sample = DOC_SAMPLES[name] ?? DOC_SAMPLES['OPD Prescription'];
@@ -233,7 +275,7 @@ export const DocumentAiPage: React.FC = () => {
     setFields(sample.fields);
     if (sample.fields[0]) setActiveFieldId(sample.fields[0].id);
     setExtractedMd(rawText);
-    setTranslatedMd(targetLang === 'ta' ? sample.translatedTa : targetLang === 'hi' ? sample.translatedHi : rawText);
+    setTranslatedMd(targetLang === 'en' ? rawText : targetLang === 'ta' ? sample.translatedTa : targetLang === 'hi' ? sample.translatedHi : rawText);
     setQaAnswer('');
     toast(`Loaded Indian sample template: ${name}`);
   };
@@ -242,6 +284,12 @@ export const DocumentAiPage: React.FC = () => {
     if (!file) return;
     lastFileKeyRef.current = `${file.name}:${file.size}:${targetLang}:${String(redactPii)}`;
     setLastFile(file);
+    setDocBadges([]);
+    if (file.type.startsWith('image/') && typeof URL.createObjectURL === 'function') {
+      setPagePreviewUrl(URL.createObjectURL(file));
+    } else {
+      setPagePreviewUrl('');
+    }
     await executePillar(pillar, file);
   };
 
@@ -411,8 +459,9 @@ export const DocumentAiPage: React.FC = () => {
               color: translateDoc ? 'var(--bg-canvas)' : 'var(--ink-secondary)',
             }}
           >
+            <Check className="h-3.5 w-3.5 shrink-0" />
             <span className="indic-safe whitespace-nowrap leading-none">
-              ✓ Translate ({tgtMeta.nativeName})
+              Translate ({tgtMeta.nativeName})
             </span>
           </button>
 
@@ -469,7 +518,7 @@ export const DocumentAiPage: React.FC = () => {
       </div>
 
       {/* 12 Ready-to-Use Indian Workflow Templates */}
-      <div className="scrollbar-none mb-6 flex gap-2 overflow-x-auto pb-1">
+      <div className="mb-6 flex flex-wrap gap-2">
         {TEMPLATES_12.map((tpl) => (
           <button
             key={tpl}
@@ -491,12 +540,26 @@ export const DocumentAiPage: React.FC = () => {
         {/* Left: Upload Dropzone + Interactive Normalized Bounding Box Canvas */}
         <div className="vs-card p-6">
           <label
+            onDragOver={(e) => {
+              e.preventDefault();
+              setDragActive(true);
+            }}
+            onDragLeave={() => setDragActive(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setDragActive(false);
+              const dropped = e.dataTransfer?.files?.[0];
+              if (dropped) void handleFile(dropped);
+            }}
             className="mb-5 block cursor-pointer rounded-2xl border-2 border-dashed p-6 text-center transition"
-            style={{ background: 'var(--brand-saffron-soft)', borderColor: 'var(--brand-saffron)' }}
+            style={{
+              background: dragActive ? 'var(--brand-emerald-soft)' : 'var(--brand-saffron-soft)',
+              borderColor: dragActive ? 'var(--brand-emerald)' : 'var(--brand-saffron)',
+            }}
           >
             <input
               type="file"
-              accept=".pdf,image/*,.docx,.xlsx,.pptx,.html,.txt,.md,.csv,.tsv,.json"
+              accept=".pdf,image/*,.docx,.xlsx,.pptx,.html,.txt,.md,.csv,.tsv,.json,.zip"
               className="hidden"
               onChange={(e) => void handleFile(e.target.files?.[0])}
             />
@@ -527,9 +590,32 @@ export const DocumentAiPage: React.FC = () => {
             className="relative overflow-hidden rounded-2xl border bg-white p-5 text-slate-900"
             style={{ borderColor: 'var(--border-strong)' }}
           >
-            <div className="mb-3.5 text-xs font-extrabold tracking-wide text-[#14244B]">
-              {lastFile ? `UPLOADED DOCUMENT · ${lastFile.name.toUpperCase()}` : activeSample.title}
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-xs font-extrabold tracking-wide text-[#14244B]">
+              <span>{lastFile ? `UPLOADED DOCUMENT · ${lastFile.name.toUpperCase()}` : activeSample.title}</span>
+              {docBadges.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {docBadges.map((b) => (
+                    <span
+                      key={b}
+                      className="rounded-md px-2 py-0.5 text-[10px] font-bold"
+                      style={{ background: '#ECFDF5', color: '#047857' }}
+                    >
+                      {b}
+                    </span>
+                  ))}
+                </div>
+              )}
             </div>
+
+            {pagePreviewUrl && (
+              <div className="mb-3 overflow-hidden rounded-xl border border-slate-200 bg-slate-50">
+                <img
+                  src={pagePreviewUrl}
+                  alt={lastFile ? `Preview of ${lastFile.name}` : 'Uploaded document preview'}
+                  className="mx-auto max-h-56 w-auto object-contain"
+                />
+              </div>
+            )}
 
             <div className="space-y-2.5 text-xs leading-relaxed">
               <div className="flex flex-wrap items-center gap-2">

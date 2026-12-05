@@ -332,7 +332,7 @@ class IndicSpeakStreamingTTS(BaseTTS):
                     if wav_win.size > 0:
                         win_frames = max(1, end_frame - ctx_start)
                         stride = len(wav_win) / float(win_frames)
-                        drop_samples = int(round((emitted_frames - ctx_start) * stride))
+                        drop_samples = round((emitted_frames - ctx_start) * stride)
                         chunk_wav = wav_win[drop_samples:]
                         pcm = floats_to_pcm16_bytes(chunk_wav)
                         if pcm:

@@ -121,7 +121,7 @@ class SileroVADEndpointing(BaseVAD):
         self._frame_bytes = self.config.frame_samples * 2
         self._frame_sec = self.config.frame_samples / self.config.sample_rate
         pre_roll_frames = max(
-            1, int(round((self.config.pre_roll_ms / 1000.0) / self._frame_sec))
+            1, round((self.config.pre_roll_ms / 1000.0) / self._frame_sec)
         )
         self._pre_roll: deque[bytes] = deque(maxlen=pre_roll_frames)
         self._pending_tail = bytearray()
@@ -177,7 +177,7 @@ class SileroVADEndpointing(BaseVAD):
             if buffered_sec >= self.config.long_utterance_threshold_sec
             else self.config.base_silence_ms
         )
-        return max(1, int(round((silence_ms / 1000.0) / self._frame_sec)))
+        return max(1, round((silence_ms / 1000.0) / self._frame_sec))
 
     def _emit_current_segment(self, *, forced: bool) -> VADSegment | None:
         if not self._speech_buf:

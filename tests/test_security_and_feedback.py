@@ -94,21 +94,19 @@ def test_security_policy_origin_api_key_frame_size_and_https_url() -> None:
     client = TestClient(app)
 
     # Reject bad origin on WebSocket handshake
-    with pytest.raises(WebSocketDisconnect) as exc_origin:
-        with client.websocket_connect(
-            "/v1/s2s/stream?target_lang=hi&api_key=secret-phase5-key",
-            headers={"origin": "https://evil-phish.example.com"},
-        ):
-            pass
+    with pytest.raises(WebSocketDisconnect) as exc_origin, client.websocket_connect(
+        "/v1/s2s/stream?target_lang=hi&api_key=secret-phase5-key",
+        headers={"origin": "https://evil-phish.example.com"},
+    ):
+        pass
     assert exc_origin.value.code == 1008
 
     # Reject wrong API key
-    with pytest.raises(WebSocketDisconnect) as exc_key:
-        with client.websocket_connect(
-            "/v1/s2s/stream?target_lang=hi&api_key=wrong-key",
-            headers={"origin": "https://bhashasetu-s2s.pages.dev"},
-        ):
-            pass
+    with pytest.raises(WebSocketDisconnect) as exc_key, client.websocket_connect(
+        "/v1/s2s/stream?target_lang=hi&api_key=wrong-key",
+        headers={"origin": "https://bhashasetu-s2s.pages.dev"},
+    ):
+        pass
     assert exc_key.value.code == 1008
 
     # Reject oversized binary frame (> 64 KiB)

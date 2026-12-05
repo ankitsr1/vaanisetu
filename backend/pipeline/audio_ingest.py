@@ -103,7 +103,7 @@ def _resample_float_mono(
     mono = samples.astype(np.float32, copy=False)
     if src_rate != dst_rate:
         n_src = mono.shape[0]
-        n_dst = max(1, int(round(n_src * (dst_rate / float(src_rate)))))
+        n_dst = max(1, round(n_src * (dst_rate / float(src_rate))))
         x_old = np.linspace(0.0, 1.0, num=n_src, endpoint=False)
         x_new = np.linspace(0.0, 1.0, num=n_dst, endpoint=False)
         mono = np.interp(x_new, x_old, mono).astype(np.float32, copy=False)

@@ -335,12 +335,11 @@ def test_ws_hourly_session_rate_limit_and_max_session_cap() -> None:
         ) as ws:
             assert ws.receive_json()["type"] == "ready"
 
-    with pytest.raises(WebSocketDisconnect) as exc_info:
-        with client.websocket_connect(
-            "/v1/s2s/stream?target_lang=ta",
-            headers={"Origin": "https://vaanisetu.pages.dev", "X-Forwarded-For": "198.51.100.42"},
-        ) as ws:
-            ws.receive_json()
+    with pytest.raises(WebSocketDisconnect) as exc_info, client.websocket_connect(
+        "/v1/s2s/stream?target_lang=ta",
+        headers={"Origin": "https://vaanisetu.pages.dev", "X-Forwarded-For": "198.51.100.42"},
+    ) as ws:
+        ws.receive_json()
     assert exc_info.value.code == 1008
 
 

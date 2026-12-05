@@ -132,7 +132,7 @@ def load_wav_pcm16_frames(wav_path: Path, frame_bytes: int = 1024) -> list[bytes
         samples = samples.reshape(-1, n_channels).mean(axis=1)
 
     if src_rate != 16000 and samples.size > 0:
-        dst_count = max(1, int(round(samples.size * 16000 / src_rate)))
+        dst_count = max(1, round(samples.size * 16000 / src_rate))
         x_old = np.linspace(0.0, 1.0, num=samples.size, endpoint=False)
         x_new = np.linspace(0.0, 1.0, num=dst_count, endpoint=False)
         samples = np.interp(x_new, x_old, samples)

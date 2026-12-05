@@ -25,7 +25,18 @@ export const DevelopersPage: React.FC = () => {
       .then((snap) => {
         if (Array.isArray(snap.models) && snap.models.length > 0) setModels(snap.models);
       })
-      .catch(() => {});
+      .catch(() => {
+        setPlaygroundRes(
+          JSON.stringify(
+            {
+              mode: 'fallback_registry',
+              note: 'Live /api/v1/models/registry request unavailable; showing static verified registry.',
+            },
+            null,
+            2,
+          ),
+        );
+      });
   }, [api, backendStatus]);
 
   const probeRegistry = async () => {

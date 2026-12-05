@@ -67,55 +67,55 @@ def aggregate_phase3_csv(
     rows: list[dict[str, Any]] = []
     if mt_json.is_file():
         mt_data = json.loads(mt_json.read_text(encoding="utf-8"))
-        for p in mt_data.get("parity", []):
-            rows.append(
-                {
-                    "stage": "mt_ct2_int8",
-                    "tier": "MIDRANGE_EDGE",
-                    "model_or_repo": p["model_id"],
-                    "pair_or_lang": f"{p['src_lang']}->{p['tgt_lang']}",
-                    "metric_name": "chrf_pp",
-                    "metric_value": p["chrf_pp"],
-                    "latency_ms": p["int8_ms"],
-                    "rtf_or_drop": p["rel_drop"],
-                    "status": "ok" if p["passed"] else "error",
-                    "detail": p.get("error", ""),
-                }
-            )
+        rows.extend(
+            {
+                "stage": "mt_ct2_int8",
+                "tier": "MIDRANGE_EDGE",
+                "model_or_repo": p["model_id"],
+                "pair_or_lang": f"{p['src_lang']}->{p['tgt_lang']}",
+                "metric_name": "chrf_pp",
+                "metric_value": p["chrf_pp"],
+                "latency_ms": p["int8_ms"],
+                "rtf_or_drop": p["rel_drop"],
+                "status": "ok" if p["passed"] else "error",
+                "detail": p.get("error", ""),
+            }
+            for p in mt_data.get("parity", [])
+        )
     if asr_json.is_file():
         asr_data = json.loads(asr_json.read_text(encoding="utf-8"))
-        for r in asr_data.get("results", []):
-            rows.append(
-                {
-                    "stage": "edge_asr",
-                    "tier": r["tier"],
-                    "model_or_repo": r["repo_id"],
-                    "pair_or_lang": r["lang"],
-                    "metric_name": "wer",
-                    "metric_value": r["wer"],
-                    "latency_ms": r["cpu_infer_ms"],
-                    "rtf_or_drop": r["cpu_rtf"],
-                    "status": r["status"],
-                    "detail": r.get("error", "") or r.get("hypothesis_text", ""),
-                }
-            )
+        rows.extend(
+            {
+                "stage": "edge_asr",
+                "tier": r["tier"],
+                "model_or_repo": r["repo_id"],
+                "pair_or_lang": r["lang"],
+                "metric_name": "wer",
+                "metric_value": r["wer"],
+                "latency_ms": r["cpu_infer_ms"],
+                "rtf_or_drop": r["cpu_rtf"],
+                "status": r["status"],
+                "detail": r.get("error", "") or r.get("hypothesis_text", ""),
+            }
+            for r in asr_data.get("results", [])
+        )
     if tts_json.is_file():
         tts_data = json.loads(tts_json.read_text(encoding="utf-8"))
-        for r in tts_data.get("mithi_cpu", []):
-            rows.append(
-                {
-                    "stage": "edge_tts_mithi",
-                    "tier": r["tier"],
-                    "model_or_repo": r["repo_id"],
-                    "pair_or_lang": r["lang"],
-                    "metric_name": "audio_sec",
-                    "metric_value": r["audio_sec"],
-                    "latency_ms": r["cpu_infer_ms"],
-                    "rtf_or_drop": r["cpu_rtf"],
-                    "status": r["status"],
-                    "detail": r.get("wav_file", ""),
-                }
-            )
+        rows.extend(
+            {
+                "stage": "edge_tts_mithi",
+                "tier": r["tier"],
+                "model_or_repo": r["repo_id"],
+                "pair_or_lang": r["lang"],
+                "metric_name": "audio_sec",
+                "metric_value": r["audio_sec"],
+                "latency_ms": r["cpu_infer_ms"],
+                "rtf_or_drop": r["cpu_rtf"],
+                "status": r["status"],
+                "detail": r.get("wav_file", ""),
+            }
+            for r in tts_data.get("mithi_cpu", [])
+        )
         t1 = tts_data.get("indic_speak_tier1", {})
         if t1:
             vocos_mb = t1.get("vocos_int8_size_mb")

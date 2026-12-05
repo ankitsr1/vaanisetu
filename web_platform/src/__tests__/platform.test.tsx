@@ -5,6 +5,7 @@ import { PlatformProvider } from '../context/PlatformContext';
 import { AppRoutes } from '../App';
 import { STORAGE_KEYS, discoverBackendFromKV, validateBackendUrl } from '../lib/apiClient';
 import { resolveHometownOrPin } from '../data/languages';
+import { extractDocQualityBadges } from '../data/docSamples';
 import { computeMonthlyCosts } from '../components/SavingsCalculator';
 
 function renderAt(path: string) {
@@ -239,6 +240,11 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.2.0-web)', () => {
     expect(screen.getByTestId('doc-pillar-banner').textContent).toContain('Batch Translate');
     expect(screen.getByRole('button', { name: /Export \.xlsx/i })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Export \.docx/i })).toBeInTheDocument();
+
+    // Selecting English ('en') must render English output (never stale Hindi)
+    fireEvent.change(screen.getByLabelText('Document translation target language'), { target: { value: 'en' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Parse' }));
+    expect((screen.getByTestId('doc-output-editor') as HTMLTextAreaElement).value).toContain('PNR: 2841905521');
     unmount();
   });
 
@@ -349,5 +355,23 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.2.0-web)', () => {
     fetchSpy.mockRestore();
     localStorage.clear();
     unmount();
+  });
+
+  it('extracts backend validation_report.checks and image_quality telemetry badges cleanly', () => {
+    const badges = extractDocQualityBadges({
+      ocr_engine: 'rapidocr_onnx',
+      image_quality: { blur_detected: true, auto_enhanced: true, glare_detected: true },
+      validation_report: {
+        checks: [
+          { id: 'verhoeff_id', label: 'Verhoeff ID ✓', passed: true },
+          { id: 'gstin_mod36', label: 'GSTIN Mod-36 ✓', passed: false },
+        ],
+      },
+    });
+    expect(badges).toContain('Engine: rapidocr_onnx');
+    expect(badges).toContain('Blur Restored ✓');
+    expect(badges).toContain('Glare Dewarped ✓');
+    expect(badges).toContain('Verhoeff ID ✓');
+    expect(badges).not.toContain('GSTIN Mod-36 ✓');
   });
 });

@@ -12,6 +12,7 @@ Stages:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import csv
 import gc
 import importlib
@@ -425,12 +426,12 @@ def resample_linear(samples: Sequence[float], src_sr: int, dst_sr: int) -> list[
     if src_sr == dst_sr or len(samples) <= 1:
         return [float(x) for x in samples]
 
-    out_len = max(1, int(round(len(samples) * dst_sr / src_sr)))
+    out_len = max(1, round(len(samples) * dst_sr / src_sr))
     ratio = (len(samples) - 1) / max(1, out_len - 1)
     resampled: list[float] = []
     for idx in range(out_len):
         pos = idx * ratio
-        lo = int(math.floor(pos))
+        lo = math.floor(pos)
         hi = min(lo + 1, len(samples) - 1)
         frac = pos - lo
         resampled.append(float(samples[lo]) * (1.0 - frac) + float(samples[hi]) * frac)
@@ -443,7 +444,7 @@ def write_wav_pcm16(out_path: Path, samples: Sequence[float], sample_rate: int =
     pcm_frames = bytearray()
     for sample in samples:
         clamped = max(-1.0, min(1.0, float(sample)))
-        val = int(round(clamped * 32767.0))
+        val = round(clamped * 32767.0)
         pcm_frames.extend(val.to_bytes(2, byteorder="little", signed=True))
 
     with wave.open(str(out_path), "wb") as wf:
@@ -759,10 +760,8 @@ class IsolatedMTStage:
         finally:
             for stream in (proc.stdin, proc.stdout, proc.stderr):
                 if stream is not None:
-                    try:
+                    with contextlib.suppress(OSError):
                         stream.close()
-                    except OSError:
-                        pass
 
 
 class IndicSpeakTTSStage:

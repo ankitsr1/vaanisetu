@@ -15,7 +15,7 @@ import urllib.request
 from collections import OrderedDict
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import nullcontext
+from contextlib import nullcontext, suppress
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
@@ -282,10 +282,8 @@ class AutoDownloadCTranslate2MT(CTranslate2MT):
             ("नमस्ते", "hin_Deva", "tel_Telu"),
             ("confirmed my railway ticket from Kanpur to Chennai", "eng_Latn", "hin_Deva"),
         ):
-            try:
+            with suppress(Exception):
                 self.translate(sample_text, s_f, t_f, cache_bypass=True)
-            except Exception:  # noqa: BLE001
-                pass
 
     def translate(
         self,
@@ -375,24 +373,18 @@ class IndicConformerSherpaASR(BaseASR):
         with self._lock:
             self._ensure_recognizer(self.default_lang)
             if self.default_lang != "en":
-                try:
+                with suppress(Exception):
                     self._ensure_recognizer("en")
-                except Exception:  # noqa: BLE001
-                    pass
 
     def warmup(self) -> None:
         self._ensure_loaded()
         # Run a tiny silent probe on default + en recognizers to pre-allocate ONNX arenas.
         probe = [0.0] * 3200
-        try:
+        with suppress(Exception):
             self._decode_single_lang(self.default_lang, probe, 16_000)
-        except Exception:  # noqa: BLE001
-            pass
         if self.default_lang != "en":
-            try:
+            with suppress(Exception):
                 self._decode_single_lang("en", probe, 16_000)
-            except Exception:  # noqa: BLE001
-                pass
 
     def reset_session(self) -> None:
         self._hysteresis.reset()

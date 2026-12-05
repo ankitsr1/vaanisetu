@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 import sys
@@ -47,8 +48,8 @@ from backend.storage.sqlite_store import VaaniStateStore
 DEMO_HTML_PATH = Path(__file__).with_name("demo.html")
 
 __all__ = [
-    "BodySizeLimitMiddleware",
     "DEFAULT_WS_IDLE_TIMEOUT_SEC",
+    "BodySizeLimitMiddleware",
     "PipelineFactory",
     "PipelineRuntime",
     "S2SSessionHandler",
@@ -158,10 +159,8 @@ def create_app(
             rt.asr._ensure_loaded()
         if hasattr(rt.asr, "_ensure_recognizer"):
             for seed_lang in ("hi", "en"):
-                try:
+                with contextlib.suppress(Exception):
                     rt.asr._ensure_recognizer(seed_lang)
-                except Exception:  # noqa: BLE001
-                    pass
         if hasattr(rt.mt, "warmup"):
             rt.mt.warmup()
         if hasattr(rt.tts, "_ensure_loaded") and getattr(rt.tts, "_tts", None) is None:
@@ -172,10 +171,8 @@ def create_app(
         if sys.platform != "win32" or os.environ.get("VAANISETU_PROFILE", "") == "mock":
             return
         for mod_name in ("pyarrow", "pandas", "sklearn", "transformers.generation.utils"):
-            try:
+            with contextlib.suppress(Exception):
                 __import__(mod_name)
-            except Exception:  # noqa: BLE001
-                pass
 
     def _detect_gpu_label() -> str:
         try:
