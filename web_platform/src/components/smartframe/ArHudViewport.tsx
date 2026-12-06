@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { Camera, CameraOff, Eye, Layers, Mic, Radio, ScanLine, ShieldCheck, Sparkles } from 'lucide-react';
+import { formatLanguageBadge, formatLanguageDisplayName } from '../../data/languages';
 import { SMART_FRAME_SCENARIOS, SmartFrameScenarioSpec } from '../../data/smartFrameScenarios';
 import { SmartFrameAnalysisResponse, SmartFrameAnchor } from '../../lib/apiClient';
 import { useSmartFrameHudController } from './useSmartFrameHudController';
@@ -40,6 +41,7 @@ export const ArHudViewport: React.FC<ArHudViewportProps> = ({
     wsConnected,
     localScanning,
     liveSubtitle,
+    previewAnchors,
     langMeta,
     toggleCamera,
     toggleHudSocket,
@@ -54,37 +56,41 @@ export const ArHudViewport: React.FC<ArHudViewportProps> = ({
     onPushSyncLog,
   });
 
-  const activeAnchors: SmartFrameAnchor[] =
-    analysis?.ocr_anchors ??
-    scenario.anchors.map((a) => ({
-      anchor_id: a.anchor_id,
-      bbox: a.bbox,
-      source_text: a.source_text,
-      translated_text: a.translations[targetLang] ?? a.translations.hi ?? a.source_text,
-      confidence: 0.96,
-      z_depth_m: a.z_depth_m,
-    }));
+  const activeAnchors: SmartFrameAnchor[] = analysis?.ocr_anchors ?? previewAnchors;
   const activeObjects = analysis?.objects ?? scenario.detectedObjects;
-  const activeCues = analysis?.spatial_cues ?? [
-    {
-      cue_id: 'default',
-      severity: scenario.id === 'industrial' ? 'warning' : 'ok',
-      title: scenario.badge,
-      detail: activeAnchors[0]?.translated_text ?? scenario.subtitle,
-    },
-  ];
+  const activeCue = analysis?.spatial_cues?.[0] ?? {
+    cue_id: 'default',
+    severity: scenario.id === 'industrial' ? 'warning' : 'ok',
+    title: scenario.badge,
+    detail: activeAnchors[0]?.translated_text ?? scenario.subtitle,
+  };
+  const topDetObj = activeObjects[0];
+  const langShortLabel = formatLanguageDisplayName(langMeta);
+  const langUpperBadge = formatLanguageBadge(langMeta);
 
   return (
-    <div className="rounded-3xl border border-slate-700/70 bg-[#050814] p-4 text-slate-100 shadow-2xl sm:p-5">
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
-        <div className="flex items-center gap-2 text-xs font-bold">
-          <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-emerald-400" />
-          <span className="font-mono-tabular tracking-wider text-emerald-400">NEURAL LINK: ACTIVE</span>
-          <span className="font-mono-tabular hidden rounded bg-slate-800 px-2 py-0.5 text-[11px] text-slate-300 sm:inline">
+    <div className="vs-card p-4 sm:p-5">
+      {/* Cohesive Dual-Theme Telemetry Toolbar */}
+      <div
+        className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b pb-3"
+        style={{ borderColor: 'var(--border-hairline)' }}
+      >
+        <div className="flex flex-wrap items-center gap-2 text-xs font-bold">
+          <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-emerald-500" />
+          <span className="font-mono-tabular tracking-wider" style={{ color: 'var(--brand-emerald)' }}>
+            NEURAL LINK: ACTIVE
+          </span>
+          <span
+            className="font-mono-tabular hidden rounded-md px-2 py-0.5 text-[11px] sm:inline"
+            style={{ backgroundColor: 'var(--bg-subtle)', color: 'var(--ink-secondary)' }}
+          >
             SECURE_VOX_V2 · 0 B DISK
           </span>
           {bridgeRoomCode && (
-            <span className="font-mono-tabular rounded bg-cyan-500/20 px-2 py-0.5 text-[11px] text-cyan-300">
+            <span
+              className="font-mono-tabular rounded-md px-2 py-0.5 text-[11px]"
+              style={{ backgroundColor: 'var(--brand-blue-soft)', color: 'var(--brand-blue)' }}
+            >
               BRIDGE {bridgeRoomCode}
             </span>
           )}
@@ -94,17 +100,31 @@ export const ArHudViewport: React.FC<ArHudViewportProps> = ({
             type="button"
             onClick={() => void toggleCamera()}
             data-testid="smart-frame-camera-btn"
-            className="inline-flex items-center gap-1.5 rounded-full border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-bold text-slate-200 transition hover:border-cyan-400"
+            className="inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-bold transition-[transform,border-color,box-shadow,opacity] hover:opacity-90"
+            style={{
+              backgroundColor: 'var(--bg-subtle)',
+              borderColor: 'var(--border-strong)',
+              color: 'var(--ink-primary)',
+            }}
           >
-            {cameraActive ? <CameraOff className="h-3.5 w-3.5 text-rose-400" /> : <Camera className="h-3.5 w-3.5 text-cyan-400" />}
+            {cameraActive ? (
+              <CameraOff className="h-3.5 w-3.5 text-rose-500" />
+            ) : (
+              <Camera className="h-3.5 w-3.5" style={{ color: 'var(--brand-blue)' }} />
+            )}
             {cameraActive ? 'Pause Camera' : 'Enable Live Camera'}
           </button>
           <button
             type="button"
             onClick={toggleHudSocket}
-            className="inline-flex items-center gap-1.5 rounded-full border border-slate-700 bg-slate-900 px-3 py-1.5 text-xs font-bold text-slate-200 transition hover:border-emerald-400"
+            className="inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-bold transition-[transform,border-color,box-shadow,opacity] hover:opacity-90"
+            style={{
+              backgroundColor: wsConnected ? 'var(--brand-emerald-soft)' : 'var(--bg-subtle)',
+              borderColor: wsConnected ? 'var(--brand-emerald)' : 'var(--border-strong)',
+              color: wsConnected ? 'var(--brand-emerald)' : 'var(--ink-primary)',
+            }}
           >
-            <Radio className={`h-3.5 w-3.5 ${wsConnected ? 'text-emerald-400' : 'text-slate-400'}`} />
+            <Radio className="h-3.5 w-3.5" style={{ color: wsConnected ? 'var(--brand-emerald)' : 'var(--ink-muted)' }} />
             {wsConnected ? 'WS HUD Connected' : 'Connect WS HUD'}
           </button>
           <button
@@ -112,8 +132,8 @@ export const ArHudViewport: React.FC<ArHudViewportProps> = ({
             onClick={() => void handleScanFrame()}
             disabled={analyzing || localScanning}
             data-testid="smart-frame-scan-btn"
-            className="inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-bold text-white transition"
-            style={{ background: 'var(--brand-saffron)' }}
+            className="inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-bold text-white transition-[transform,box-shadow,opacity] hover:opacity-95"
+            style={{ backgroundColor: 'var(--brand-saffron)' }}
           >
             <ScanLine className="h-3.5 w-3.5" />
             {analyzing || localScanning ? 'Fusing Frame...' : 'Analyze Frame (RAM)'}
@@ -121,32 +141,63 @@ export const ArHudViewport: React.FC<ArHudViewportProps> = ({
         </div>
       </div>
 
-      <div className="mb-3 flex flex-wrap gap-1.5">
-        {SMART_FRAME_SCENARIOS.map((sc) => (
-          <button
-            key={sc.id}
-            type="button"
-            onClick={() => onSelectScenario(sc.id)}
-            className={`rounded-full px-3 py-1 text-xs font-bold transition ${
-              sc.id === scenario.id
-                ? 'bg-amber-500 text-slate-950'
-                : 'border border-slate-700 bg-slate-900/90 text-slate-300 hover:border-amber-400'
-            }`}
-          >
-            {sc.shortLabel}
-          </button>
-        ))}
+      {/* Balanced 6-Scenario Switcher Grid (no lone orphan row-2 pill) */}
+      <div className="mb-3 grid grid-cols-2 gap-1.5 sm:grid-cols-3 lg:grid-cols-6">
+        {SMART_FRAME_SCENARIOS.map((sc) => {
+          const active = sc.id === scenario.id;
+          return (
+            <button
+              key={sc.id}
+              type="button"
+              onClick={() => onSelectScenario(sc.id)}
+              className="truncate rounded-xl border px-2.5 py-1.5 text-center text-[11px] font-bold transition-[transform,border-color,box-shadow,opacity]"
+              style={{
+                backgroundColor: active ? 'var(--brand-saffron)' : 'var(--bg-subtle)',
+                borderColor: active ? 'var(--brand-saffron)' : 'var(--border-hairline)',
+                color: active ? '#FFFFFF' : 'var(--ink-secondary)',
+              }}
+              title={sc.shortLabel}
+            >
+              {sc.shortLabel}
+            </button>
+          );
+        })}
       </div>
 
-      <div className="relative aspect-[16/9] w-full overflow-hidden rounded-2xl border border-cyan-500/35 bg-[#040712]">
+      {/* Cohesive Optical Glass AR Viewfinder */}
+      <div
+        data-testid="ar-optical-viewfinder"
+        className="relative aspect-[16/9] w-full overflow-hidden rounded-2xl border bg-[#091122]"
+        style={{ borderColor: 'rgba(56, 189, 248, 0.35)' }}
+      >
         <video ref={videoRef} muted playsInline className={`h-full w-full object-cover ${cameraActive ? 'block' : 'hidden'}`} />
         <canvas ref={canvasRef} width={960} height={540} className={`h-full w-full object-cover ${cameraActive ? 'hidden' : 'block'}`} />
 
-        <div className="pointer-events-none absolute inset-3">
-          <div className="absolute left-0 top-0 h-5 w-5 border-l-2 border-t-2 border-cyan-400/80" />
-          <div className="absolute right-0 top-0 h-5 w-5 border-r-2 border-t-2 border-cyan-400/80" />
-          <div className="absolute bottom-0 left-0 h-5 w-5 border-b-2 border-l-2 border-cyan-400/80" />
-          <div className="absolute bottom-0 right-0 h-5 w-5 border-b-2 border-r-2 border-cyan-400/80" />
+        {/* Subtle Corner Reticles */}
+        <div className="pointer-events-none absolute inset-2.5">
+          <div className="absolute left-0 top-0 h-4 w-4 border-l-2 border-t-2 border-cyan-400/75" />
+          <div className="absolute right-0 top-0 h-4 w-4 border-r-2 border-t-2 border-cyan-400/75" />
+          <div className="absolute bottom-0 left-0 h-4 w-4 border-b-2 border-l-2 border-cyan-400/75" />
+          <div className="absolute bottom-0 right-0 h-4 w-4 border-b-2 border-r-2 border-cyan-400/75" />
+        </div>
+
+        {/* Dedicated Top HUD Header Strip — Prevents Collision With Borders or anc_01 */}
+        <div className="pointer-events-none absolute inset-x-4 top-3 flex items-center justify-between gap-2">
+          {layers.objects && topDetObj ? (
+            <span className="font-mono-tabular inline-flex items-center gap-1.5 rounded-lg border border-cyan-400/50 bg-slate-950/85 px-2.5 py-1 text-[10px] font-bold text-cyan-300 backdrop-blur-sm">
+              {topDetObj.label.replace(/_/g, ' ')} · {Math.round(topDetObj.confidence * 100)}%
+            </span>
+          ) : (
+            <span />
+          )}
+          {layers.cues && (
+            <span
+              className="inline-flex max-w-[260px] items-center gap-1 truncate rounded-lg border border-amber-400/50 bg-slate-950/85 px-2.5 py-1 text-[10px] font-bold text-amber-300 backdrop-blur-sm"
+              title={activeCue.detail}
+            >
+              <Sparkles className="h-3 w-3 shrink-0" /> {activeCue.title}
+            </span>
+          )}
         </div>
 
         {layers.objects &&
@@ -155,16 +206,12 @@ export const ArHudViewport: React.FC<ArHudViewportProps> = ({
               key={obj.object_id}
               style={{
                 left: `${obj.bbox[0] * 100}%`,
-                top: `${obj.bbox[1] * 100}%`,
+                top: `${Math.max(0.14, obj.bbox[1]) * 100}%`,
                 width: `${(obj.bbox[2] - obj.bbox[0]) * 100}%`,
-                height: `${(obj.bbox[3] - obj.bbox[1]) * 100}%`,
+                height: `${(obj.bbox[3] - Math.max(0.14, obj.bbox[1])) * 100}%`,
               }}
-              className="pointer-events-none absolute rounded-lg border border-dashed border-cyan-400/65 bg-cyan-500/5"
-            >
-              <span className="font-mono-tabular inline-block rounded-br bg-cyan-950/90 px-1.5 py-0.5 text-[10px] font-bold text-cyan-300">
-                {obj.label} · {Math.round(obj.confidence * 100)}%
-              </span>
-            </div>
+              className="pointer-events-none absolute rounded-lg border border-dashed border-cyan-400/55 bg-cyan-500/5"
+            />
           ))}
 
         {layers.signage &&
@@ -173,36 +220,27 @@ export const ArHudViewport: React.FC<ArHudViewportProps> = ({
               key={anc.anchor_id}
               style={{
                 left: `${anc.bbox[0] * 100}%`,
-                top: `${anc.bbox[1] * 100}%`,
+                top: `${Math.max(0.2, anc.bbox[1]) * 100}%`,
                 width: `${(anc.bbox[2] - anc.bbox[0]) * 100}%`,
                 minHeight: `${(anc.bbox[3] - anc.bbox[1]) * 100}%`,
               }}
-              className="pointer-events-none absolute flex flex-col justify-between rounded-lg border-2 border-amber-400/90 bg-slate-950/85 px-2.5 py-1.5 shadow-lg backdrop-blur-sm"
+              className="pointer-events-none absolute flex flex-col justify-between rounded-xl border border-amber-400/80 bg-slate-900/82 px-3 py-1.5 shadow-lg backdrop-blur-md"
             >
               <div className="flex items-center justify-between gap-2 text-[10px] font-bold text-amber-300">
                 <span className="font-mono-tabular">
                   {anc.anchor_id} · {anc.z_depth_m}m
                 </span>
-                <span className="font-mono-tabular">{langMeta.name}</span>
+                <span className="font-mono-tabular">{langShortLabel}</span>
               </div>
-              <div className="indic-safe text-xs font-extrabold text-white sm:text-sm">{anc.translated_text}</div>
+              <div className="indic-safe text-xs font-bold text-slate-50 sm:text-sm">{anc.translated_text}</div>
             </div>
           ))}
 
-        {layers.cues && activeCues[0] && (
-          <div className="pointer-events-none absolute right-4 top-4 max-w-[260px] rounded-xl border border-amber-400/50 bg-slate-950/88 px-3 py-2 text-[11px] backdrop-blur-md">
-            <div className="flex items-center gap-1 font-bold text-amber-300">
-              <Sparkles className="h-3 w-3 shrink-0" /> {activeCues[0].title}
-            </div>
-            <div className="mt-0.5 line-clamp-2 text-slate-300">{activeCues[0].detail}</div>
-          </div>
-        )}
-
         {layers.subtitles && (
-          <div className="absolute inset-x-4 bottom-3 rounded-2xl border border-slate-700/80 bg-slate-950/90 px-4 py-2.5 backdrop-blur-md">
+          <div className="absolute inset-x-3.5 bottom-3 rounded-xl border border-slate-700/80 bg-slate-950/90 px-3.5 py-2 backdrop-blur-md">
             <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] font-bold text-emerald-400">
               <span className="font-mono-tabular">
-                Q-TRANSLATE AI™ LIVE SUBTITLES · {langMeta.name.toUpperCase()} ({langMeta.nativeName})
+                Q-TRANSLATE AI™ LIVE SUBTITLES · {langUpperBadge}
               </span>
               <button
                 type="button"
@@ -212,15 +250,16 @@ export const ArHudViewport: React.FC<ArHudViewportProps> = ({
                 <Mic className="h-3 w-3" /> Push Subtitle Turn
               </button>
             </div>
-            <p className="mt-1 text-xs text-slate-400">{liveSubtitle.src}</p>
-            <p className="indic-safe text-sm font-extrabold text-white">{liveSubtitle.tx}</p>
+            <p className="mt-0.5 text-xs text-slate-400">{liveSubtitle.src}</p>
+            <p className="indic-safe text-xs font-extrabold text-white sm:text-sm">{liveSubtitle.tx}</p>
           </div>
         )}
       </div>
 
+      {/* Theme-Cohesive Layer Toggle Footer */}
       <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs">
         <div className="flex flex-wrap items-center gap-1.5">
-          <span className="inline-flex items-center gap-1 font-bold text-slate-400">
+          <span className="inline-flex items-center gap-1 font-bold" style={{ color: 'var(--ink-muted)' }}>
             <Layers className="h-3.5 w-3.5" /> HUD Layers:
           </span>
           {(
@@ -236,16 +275,19 @@ export const ArHudViewport: React.FC<ArHudViewportProps> = ({
               key={key}
               type="button"
               onClick={() => setLayers((prev) => ({ ...prev, [key]: !prev[key] }))}
-              className={`rounded-lg px-2.5 py-1 text-[11px] font-bold transition ${
-                layers[key] ? 'bg-cyan-500/20 text-cyan-300' : 'bg-slate-900 text-slate-500'
-              }`}
+              className="rounded-lg border px-2.5 py-1 text-[11px] font-bold transition-[transform,border-color,box-shadow,opacity]"
+              style={{
+                backgroundColor: layers[key] ? 'var(--brand-blue-soft)' : 'var(--bg-subtle)',
+                borderColor: layers[key] ? 'rgba(37, 99, 235, 0.35)' : 'var(--border-hairline)',
+                color: layers[key] ? 'var(--brand-blue)' : 'var(--ink-muted)',
+              }}
             >
               {layers[key] ? '✓ ' : ''}
               {label}
             </button>
           ))}
         </div>
-        <span className="font-mono-tabular inline-flex items-center gap-1 text-[11px] text-emerald-400">
+        <span className="font-mono-tabular inline-flex items-center gap-1 text-[11px] font-bold" style={{ color: 'var(--brand-emerald)' }}>
           <ShieldCheck className="h-3.5 w-3.5" /> <Eye className="h-3.5 w-3.5" /> RAM-Only 0 B Disk
         </span>
       </div>

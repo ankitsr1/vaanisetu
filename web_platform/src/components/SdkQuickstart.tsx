@@ -91,13 +91,10 @@ curl -X POST ${apiBase}/api/v1/agents/auto-build \\
   };
 
   return (
-    <div
-      className="overflow-hidden rounded-2xl border"
-      style={{ background: '#0B1120', borderColor: 'rgba(148, 163, 184, 0.22)', color: '#E2E8F0' }}
-    >
+    <div className="vs-card overflow-hidden">
       <div
         className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-3"
-        style={{ background: 'rgba(255,255,255,0.04)', borderColor: 'rgba(148,163,184,0.16)' }}
+        style={{ backgroundColor: 'var(--bg-subtle)', borderColor: 'var(--border-hairline)' }}
       >
         <div className="flex flex-wrap gap-1.5">
           {(Object.keys(snippets) as Array<keyof typeof snippets>).map((key) => (
@@ -105,10 +102,11 @@ curl -X POST ${apiBase}/api/v1/agents/auto-build \\
               key={key}
               type="button"
               onClick={() => setTab(key)}
-              className="rounded-full px-3 py-1 text-xs font-semibold transition"
+              className="rounded-full border px-3 py-1 text-xs font-semibold transition-[transform,border-color,box-shadow,opacity]"
               style={{
-                background: tab === key ? '#F26419' : 'rgba(255,255,255,0.08)',
-                color: '#FFFFFF',
+                backgroundColor: tab === key ? 'var(--brand-saffron)' : 'var(--bg-surface-solid)',
+                borderColor: tab === key ? 'var(--brand-saffron)' : 'var(--border-hairline)',
+                color: tab === key ? '#FFFFFF' : 'var(--ink-secondary)',
               }}
             >
               {snippets[key].label}
@@ -118,14 +116,21 @@ curl -X POST ${apiBase}/api/v1/agents/auto-build \\
         <button
           type="button"
           onClick={copyCode}
-          className="inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-semibold text-slate-200 hover:bg-white/10"
-          style={{ borderColor: 'rgba(148,163,184,0.28)' }}
+          className="inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-semibold transition-[transform,border-color,box-shadow,opacity] hover:opacity-90"
+          style={{
+            backgroundColor: 'var(--bg-surface-solid)',
+            borderColor: 'var(--border-strong)',
+            color: 'var(--ink-primary)',
+          }}
         >
           <Copy className="h-3.5 w-3.5" />
           Copy Snippet
         </button>
       </div>
-      <pre className="font-mono-tabular overflow-x-auto p-5 text-xs leading-relaxed text-slate-200">
+      <pre
+        className="font-mono-tabular overflow-x-auto p-5 text-xs leading-relaxed"
+        style={{ backgroundColor: 'var(--bg-subtle)', color: 'var(--ink-primary)' }}
+      >
         {snippets[tab].code}
       </pre>
     </div>

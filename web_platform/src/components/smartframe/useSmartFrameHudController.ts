@@ -1,8 +1,17 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { getLanguageMeta } from '../../data/languages';
-import { SmartFrameScenarioSpec, drawScenarioCanvas } from '../../data/smartFrameScenarios';
+import { formatLanguageDisplayName, getLanguageMeta } from '../../data/languages';
+import {
+  SmartFrameScenarioSpec,
+  drawScenarioCanvas,
+  resolveScenarioAnchorTranslation,
+  resolveScenarioSubtitleTranslation,
+} from '../../data/smartFrameScenarios';
 import { usePlatform } from '../../context/usePlatform';
 import { SmartFrameAnalysisResponse, SmartFrameAnchor } from '../../lib/apiClient';
+import {
+  buildSmartFramePreviewResult,
+  captureVideoOrCanvasBlob,
+} from './smartFrameHudHelpers';
 
 interface UseHudControllerArgs {
   scenario: SmartFrameScenarioSpec;
@@ -30,6 +39,11 @@ export function useSmartFrameHudController({
   const [cameraActive, setCameraActive] = useState(false);
   const [wsConnected, setWsConnected] = useState(false);
   const [localScanning, setLocalScanning] = useState(false);
+  const [liveTranslatedPreview, setLiveTranslatedPreview] = useState<{
+    key: string;
+    anchors: Record<string, string>;
+    subtitle: string;
+  } | null>(null);
   const [pushedSubtitle, setPushedSubtitle] = useState<{
     scenarioId: string;
     lang: string;
@@ -38,17 +52,91 @@ export function useSmartFrameHudController({
   } | null>(null);
 
   const langMeta = getLanguageMeta(targetLang);
-  const firstAnc = scenario.anchors[0];
+  const langLabel = formatLanguageDisplayName(langMeta);
+  const previewKey = `${scenario.id}:${targetLang}`;
+
+  useEffect(() => {
+    const code = targetLang.trim().toLowerCase();
+    const hasAllStatic =
+      Boolean(scenario.subtitleTranslations[code]) &&
+      scenario.anchors.every((a) => Boolean(a.translations[code]));
+    if (backendStatus !== 'live' || hasAllStatic || code === 'en') {
+      return;
+    }
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      const translateItems = async () => {
+        try {
+          const pairs = await Promise.all(
+            scenario.anchors.map(async (anc) => {
+              if (anc.translations[code]) return [anc.anchor_id, anc.translations[code] as string] as const;
+              const res = await api.translateStudioText(
+                {
+                  text: anc.source_text,
+                  src_lang: 'en',
+                  target_lang: code,
+                  mode: 'translate',
+                  domain: 'general',
+                  tone: 'neutral',
+                },
+                controller.signal,
+              );
+              return [anc.anchor_id, res.output_text || anc.source_text] as const;
+            }),
+          );
+          const subRes = scenario.subtitleTranslations[code]
+            ? scenario.subtitleTranslations[code]
+            : (
+                await api.translateStudioText(
+                  {
+                    text: scenario.subtitleTurnSample,
+                    src_lang: 'en',
+                    target_lang: code,
+                    mode: 'translate',
+                    domain: 'general',
+                    tone: 'neutral',
+                  },
+                  controller.signal,
+                )
+              ).output_text;
+          if (!controller.signal.aborted) {
+            setLiveTranslatedPreview({
+              key: `${scenario.id}:${code}`,
+              anchors: Object.fromEntries(pairs),
+              subtitle: subRes || scenario.subtitleTurnSample,
+            });
+          }
+        } catch {
+          // Fallback remains clean scenario translation lookup
+        }
+      };
+      void translateItems();
+    }, 120);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [api, backendStatus, scenario, targetLang]);
+
+  const defaultSubtitleTx =
+    (liveTranslatedPreview?.key === previewKey && liveTranslatedPreview.subtitle) ||
+    resolveScenarioSubtitleTranslation(scenario, targetLang, langMeta);
+
   const liveSubtitle =
     pushedSubtitle && pushedSubtitle.scenarioId === scenario.id && pushedSubtitle.lang === targetLang
       ? { src: pushedSubtitle.src, tx: pushedSubtitle.tx }
-      : {
-          src: scenario.subtitleTurnSample,
-          tx:
-            firstAnc?.translations[targetLang] ??
-            firstAnc?.translations.hi ??
-            `(${langMeta.nativeName}) ${scenario.subtitleTurnSample}`,
-        };
+      : { src: scenario.subtitleTurnSample, tx: defaultSubtitleTx };
+
+  const previewAnchors: SmartFrameAnchor[] = scenario.anchors.map((a) => ({
+    anchor_id: a.anchor_id,
+    bbox: a.bbox,
+    source_text: a.source_text,
+    translated_text:
+      (liveTranslatedPreview?.key === previewKey && liveTranslatedPreview.anchors[a.anchor_id]) ||
+      resolveScenarioAnchorTranslation(a, targetLang, langMeta),
+    confidence: 0.96,
+    z_depth_m: a.z_depth_m,
+  }));
 
   useEffect(() => {
     if (!cameraActive && canvasRef.current) {
@@ -99,30 +187,11 @@ export function useSmartFrameHudController({
     }
   };
 
-  const captureFrameBlob = (): Promise<Blob | null> =>
-    new Promise((resolve) => {
-      const work = document.createElement('canvas');
-      work.width = 960;
-      work.height = 540;
-      const ctx = work.getContext?.('2d');
-      if (!ctx || typeof work.toBlob !== 'function') {
-        resolve(null);
-        return;
-      }
-      if (cameraActive && videoRef.current && videoRef.current.readyState >= 2) {
-        ctx.drawImage(videoRef.current, 0, 0, work.width, work.height);
-      } else if (canvasRef.current) {
-        drawScenarioCanvas(canvasRef.current, scenario);
-        ctx.drawImage(canvasRef.current, 0, 0, work.width, work.height);
-      }
-      work.toBlob((blob) => resolve(blob), 'image/jpeg', 0.85);
-    });
-
   const handleScanFrame = async () => {
     setLocalScanning(true);
     audio.ensureContext();
     try {
-      const blob = await captureFrameBlob();
+      const blob = await captureVideoOrCanvasBlob(cameraActive, videoRef.current, canvasRef.current, scenario);
       if (wsConnected && hudWsRef.current?.readyState === WebSocket.OPEN && blob) {
         const buf = await blob.arrayBuffer();
         hudWsRef.current.send(buf);
@@ -147,43 +216,9 @@ export function useSmartFrameHudController({
       setLocalScanning(false);
     }
 
-    const previewAnchors: SmartFrameAnchor[] = scenario.anchors.map((a) => ({
-      anchor_id: a.anchor_id,
-      bbox: a.bbox,
-      source_text: a.source_text,
-      translated_text: a.translations[targetLang] ?? a.translations.hi ?? `(${langMeta.nativeName}) ${a.source_text}`,
-      confidence: 0.96,
-      z_depth_m: a.z_depth_m,
-    }));
-    const previewLogs = [
-      { tag: 'Q-Vision AI', msg: `POV simulation locked ${previewAnchors.length} anchors (0 B disk)` },
-      { tag: 'Q-Translate AI', msg: `Aligned signage into ${langMeta.name} (${langMeta.nativeName})` },
-      { tag: 'Q-AR Nexus', msg: `Interactive POV preview refreshed for ${scenario.shortLabel}` },
-    ];
-    onAnalysisResult({
-      scenario: scenario.id,
-      detected_format: 'jpg',
-      target_lang: targetLang,
-      target_language_name: langMeta.name,
-      ocr_engine: 'interactive_hud_preview',
-      objects: scenario.detectedObjects,
-      ocr_anchors: previewAnchors,
-      spatial_cues: [
-        {
-          cue_id: 'cue_preview',
-          severity: scenario.id === 'industrial' ? 'warning' : 'ok',
-          title: `${scenario.badge} · Spatial Lock`,
-          detail: previewAnchors[0]?.translated_text ?? scenario.subtitle,
-        },
-      ],
-      scene_summary: previewAnchors.map((a) => a.source_text).join(' | '),
-      translated_summary: previewAnchors.map((a) => a.translated_text).join(' | '),
-      redacted_count: scenario.id === 'medical_opd' ? 1 : 0,
-      stage_ms: { preprocess_ms: 4.2, detect_ms: 8.6, ocr_ms: 48.0, mt_ms: 36.0, total_ms: 96.8 },
-      bytes_stored_on_disk: 0,
-      ar_cog_sync_log: previewLogs,
-    });
-    previewLogs.forEach((l) => onPushSyncLog(l.tag, l.msg));
+    const preview = buildSmartFramePreviewResult(scenario, targetLang, langMeta, previewAnchors);
+    onAnalysisResult(preview.result);
+    preview.logs.forEach((l) => onPushSyncLog(l.tag, l.msg));
   };
 
   const toggleHudSocket = () => {
@@ -243,9 +278,8 @@ export function useSmartFrameHudController({
       );
       return;
     }
-    const tx = firstAnc?.translations[targetLang] ?? firstAnc?.translations.hi ?? `[${langMeta.nativeName}] ${scenario.subtitleTurnSample}`;
-    setPushedSubtitle({ scenarioId: scenario.id, lang: targetLang, src: scenario.subtitleTurnSample, tx });
-    onPushSyncLog('Q-Translate AI', `Simulated Q-Translate turn -> ${langMeta.name}`);
+    setPushedSubtitle({ scenarioId: scenario.id, lang: targetLang, src: scenario.subtitleTurnSample, tx: defaultSubtitleTx });
+    onPushSyncLog('Q-Translate AI', `Simulated Q-Translate turn -> ${langLabel}`);
   };
 
   return {
@@ -255,6 +289,7 @@ export function useSmartFrameHudController({
     wsConnected,
     localScanning,
     liveSubtitle,
+    previewAnchors,
     langMeta,
     toggleCamera,
     toggleHudSocket,

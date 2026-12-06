@@ -341,6 +341,8 @@ def test_smart_frame_rest_agent_mesh_and_ws_hud() -> None:
         mj = mesh_ok.json()
         assert mj["bytes_stored_on_disk"] == 0
         assert "9810012345" not in mj["answer"]
+        assert len(mj["voice_cue"]) <= 120
+        assert len(mj["answer"]) <= 140
         assert bool(mj.get("audio_wav_b64"))
 
         # WS /api/v1/smart-frame/hud bidirectional telemetry & 256 KiB cap

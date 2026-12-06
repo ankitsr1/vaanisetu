@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { CheckCircle2, Cpu, Download, Search, ShieldCheck, X } from 'lucide-react';
-import { getLanguageMeta } from '../data/languages';
+import { formatLanguageDisplayName, getLanguageMeta } from '../data/languages';
 
 interface PackItem {
   pack_id: string;
@@ -23,11 +23,11 @@ function formatPackHeadline(pack: PackItem): string {
   if (id.includes('mithi')) return 'Offline Neural Voice · Mithi v1 Flash (24 kHz)';
   if (id.includes('indic-speak') || pack.role === 'tts') {
     const lang = getLanguageMeta(pack.languages[0] || 'hi');
-    return `Offline Neural Voice · ${lang.name} (${lang.nativeName})`;
+    return `Offline Neural Voice · ${formatLanguageDisplayName(lang)}`;
   }
   if (pack.role === 'asr') {
     const lang = getLanguageMeta(pack.languages[0] || 'hi');
-    return `Offline Speech Recognition · ${lang.name} (${lang.nativeName})`;
+    return `Offline Speech Recognition · ${formatLanguageDisplayName(lang)}`;
   }
   if (pack.role === 'bundle') {
     const langs = pack.languages.map((l) => getLanguageMeta(l).name).join(' + ');

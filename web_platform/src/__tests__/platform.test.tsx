@@ -971,6 +971,16 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.2.0-web)', () => {
     expect(await screen.findByTestId('ar-cog-sync-log')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Hospital OPD Rounds/i })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Logistics GST Picking/i })).toBeInTheDocument();
+    expect(screen.getByTestId('smart-frame-city-presets').textContent).toContain('Kanpur');
+    expect(document.body.textContent).not.toContain('`VS-XXXX`');
+    expect(document.body.textContent).not.toContain('English (India) (English)');
+
+    const langSelect = screen.getByLabelText('Smart Frame target language') as HTMLSelectElement;
+    fireEvent.change(langSelect, { target: { value: 'en' } });
+    expect(screen.getByText(/AR Output Language · English \(India\)/i)).toBeInTheDocument();
+    expect(screen.getByTestId('ar-optical-viewfinder').textContent).toContain('Caution: 415V 3-phase main breaker');
+    expect(screen.getByTestId('ar-optical-viewfinder').textContent).not.toContain('सावधानी');
+    expect(screen.getByTestId('ar-optical-viewfinder').textContent).toContain('Q-TRANSLATE AI™ LIVE SUBTITLES · ENGLISH (INDIA)');
 
     fireEvent.click(screen.getByRole('button', { name: /Hospital OPD Rounds/i }));
     fireEvent.click(screen.getByTestId('smart-frame-scan-btn'));
@@ -980,6 +990,7 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.2.0-web)', () => {
 
     fireEvent.click(screen.getByTestId('smart-frame-mesh-ask-btn'));
     expect(await screen.findByTestId('smart-frame-mesh-answer')).toBeInTheDocument();
+    expect(screen.getByTestId('smart-frame-voice-toggle').className).toContain('whitespace-nowrap');
     expect(screen.getByTestId('smart-frame-mesh-answer').textContent).toContain('0 B DISK');
     unmount();
   });

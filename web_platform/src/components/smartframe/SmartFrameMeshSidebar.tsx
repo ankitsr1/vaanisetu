@@ -1,8 +1,11 @@
 import React, { useState } from 'react';
 import { Bot, Cpu, Send, ShieldCheck, Terminal, Volume2 } from 'lucide-react';
 import { SmartFrameAnalysisResponse, SmartFrameMeshResponse } from '../../lib/apiClient';
-import { SmartFrameScenarioSpec } from '../../data/smartFrameScenarios';
-import { getLanguageMeta } from '../../data/languages';
+import {
+  SmartFrameScenarioSpec,
+  resolveScenarioAnchorTranslation,
+} from '../../data/smartFrameScenarios';
+import { formatLanguageDisplayName, getLanguageMeta } from '../../data/languages';
 import { usePlatform } from '../../context/usePlatform';
 
 interface SmartFrameMeshSidebarProps {
@@ -31,6 +34,7 @@ export const SmartFrameMeshSidebar: React.FC<SmartFrameMeshSidebarProps> = ({
 
   const question = questionState.scenarioId === scenario.id ? questionState.text : scenario.quickQuestion;
   const langMeta = getLanguageMeta(targetLang);
+  const langDisplay = formatLanguageDisplayName(langMeta);
 
   const runMeshQuery = async (customQ?: string) => {
     const queryText = (customQ ?? question).trim();
@@ -66,17 +70,15 @@ export const SmartFrameMeshSidebar: React.FC<SmartFrameMeshSidebarProps> = ({
       }
     }
 
-    const fallbackTx =
-      scenario.anchors[0]?.translations[targetLang] ??
-      scenario.anchors[0]?.translations.hi ??
-      scenario.anchors[0]?.source_text ??
-      sceneSummary;
+    const fallbackTx = scenario.anchors[0]
+      ? resolveScenarioAnchorTranslation(scenario.anchors[0], targetLang, langMeta)
+      : sceneSummary;
     setMeshResult({
       question: queryText,
       target_lang: targetLang,
       target_language_name: langMeta.name,
       grounded: true,
-      answer: `${fallbackTx} · (${scenario.badge})`,
+      answer: `${fallbackTx} (${scenario.badge})`,
       answer_source: sceneSummary,
       quotes: detectedTexts.slice(0, 2),
       scenario: scenario.id,
@@ -84,7 +86,7 @@ export const SmartFrameMeshSidebar: React.FC<SmartFrameMeshSidebarProps> = ({
       bytes_stored_on_disk: 0,
       processing_ms: 42.0,
     });
-    onPushSyncLog('Q-AR Nexus', `Grounded Mesh preview answered in ${langMeta.name}`);
+    onPushSyncLog('Q-AR Nexus', `Grounded Mesh preview answered in ${langDisplay}`);
     setAsking(false);
   };
 
@@ -98,83 +100,95 @@ export const SmartFrameMeshSidebar: React.FC<SmartFrameMeshSidebarProps> = ({
 
   return (
     <div className="flex flex-col gap-4">
-      {/* AR_COG_SYNC_LOG Console */}
-      <div className="rounded-2xl border border-slate-700/70 bg-[#070b18] p-4 text-xs text-slate-200 shadow-lg">
-        <div className="mb-2 flex items-center justify-between border-b border-slate-800 pb-2">
-          <span className="font-mono-tabular flex items-center gap-1.5 font-bold text-cyan-300">
+      {/* Dual-Theme Harmonized AR_COG_SYNC_LOG Console */}
+      <div className="vs-card p-4 text-xs">
+        <div
+          className="mb-2.5 flex items-center justify-between border-b pb-2"
+          style={{ borderColor: 'var(--border-hairline)' }}
+        >
+          <span className="font-mono-tabular flex items-center gap-1.5 font-bold" style={{ color: 'var(--brand-blue)' }}>
             <Terminal className="h-3.5 w-3.5" /> AR_COG_SYNC_LOG
           </span>
-          <span className="font-mono-tabular text-[10px] text-emerald-400">
+          <span className="font-mono-tabular text-[10px] font-bold" style={{ color: 'var(--brand-emerald)' }}>
             {analysis ? 'LIVE RTX TELEMETRY' : 'INTERACTIVE HUD'}
           </span>
         </div>
         <div
           data-testid="ar-cog-sync-log"
-          className="font-mono-tabular max-h-40 space-y-1.5 overflow-y-auto text-[11px]"
+          className="font-mono-tabular max-h-40 space-y-1.5 overflow-y-auto rounded-xl border p-3 text-[11px]"
+          style={{
+            backgroundColor: 'var(--bg-subtle)',
+            borderColor: 'var(--border-hairline)',
+          }}
         >
           {syncLogs.map((entry) => (
             <div key={entry.id} className="leading-snug">
-              <span className="text-amber-400">[{entry.tag}]</span>{' '}
-              <span className="text-slate-300">{entry.msg}</span>
+              <span className="font-bold" style={{ color: 'var(--brand-saffron)' }}>[{entry.tag}]</span>{' '}
+              <span style={{ color: 'var(--ink-secondary)' }}>{entry.msg}</span>
             </div>
           ))}
         </div>
       </div>
 
-      {/* Wearable AI Agent Mesh Assistant */}
+      {/* Wearable AI Agent Mesh Assistant — Unclipped Input + Single-Line Voice Pill */}
       <div className="vs-card p-5">
-        <div className="mb-3 flex items-center justify-between">
+        <div className="mb-3 flex items-center justify-between gap-2">
           <h3 className="flex items-center gap-2 text-sm font-extrabold" style={{ color: 'var(--ink-primary)' }}>
-            <Bot className="h-4 w-4" style={{ color: 'var(--brand-saffron)' }} />
-            Wearable AI Agent Mesh
+            <Bot className="h-4 w-4 shrink-0" style={{ color: 'var(--brand-saffron)' }} />
+            <span>Wearable AI Agent Mesh</span>
           </h3>
           <button
             type="button"
+            data-testid="smart-frame-voice-toggle"
             onClick={() => setSpeakAnswer((v) => !v)}
-            className="inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-[11px] font-bold"
+            className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2.5 py-1 text-[11px] font-bold"
             style={{
-              background: speakAnswer ? 'var(--brand-emerald-soft)' : 'var(--bg-subtle)',
+              backgroundColor: speakAnswer ? 'var(--brand-emerald-soft)' : 'var(--bg-subtle)',
               color: speakAnswer ? 'var(--brand-emerald)' : 'var(--ink-muted)',
             }}
           >
-            <Volume2 className="h-3 w-3" /> 24 kHz Voice: {speakAnswer ? 'ON' : 'OFF'}
+            <Volume2 className="h-3 w-3 shrink-0" /> 24 kHz Voice: {speakAnswer ? 'ON' : 'OFF'}
           </button>
         </div>
 
-        <button
-          type="button"
-          onClick={() => {
-            setQuestionState({ scenarioId: scenario.id, text: scenario.quickQuestion });
-            void runMeshQuery(scenario.quickQuestion);
+        <input
+          type="text"
+          value={question}
+          onChange={(e) => setQuestionState({ scenarioId: scenario.id, text: e.target.value })}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') void runMeshQuery();
           }}
-          className="mb-2.5 w-full rounded-xl border px-3 py-1.5 text-left text-xs font-semibold transition-[transform,border-color,box-shadow,opacity] hover:opacity-90"
-          style={{
-            backgroundColor: 'var(--bg-subtle)',
-            borderColor: 'var(--border-hairline)',
-            color: 'var(--brand-saffron)',
-          }}
-        >
-          Quick Ask: “{scenario.quickQuestion}”
-        </button>
+          placeholder="Ask hands-free question about active FOV..."
+          aria-label="Wearable Agent Mesh question"
+          className="vs-input w-full text-xs"
+        />
 
-        <div className="flex gap-2">
-          <input
-            type="text"
-            value={question}
-            onChange={(e) => setQuestionState({ scenarioId: scenario.id, text: e.target.value })}
-            placeholder="Ask hands-free question about active FOV..."
-            aria-label="Wearable Agent Mesh question"
-            className="vs-input text-xs"
-          />
+        <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={() => {
+              setQuestionState({ scenarioId: scenario.id, text: scenario.quickQuestion });
+              void runMeshQuery(scenario.quickQuestion);
+            }}
+            className="min-w-0 flex-1 truncate rounded-xl border px-2.5 py-1.5 text-left text-[11px] font-semibold transition-[transform,border-color,box-shadow,opacity] hover:opacity-90"
+            style={{
+              backgroundColor: 'var(--bg-subtle)',
+              borderColor: 'var(--border-hairline)',
+              color: 'var(--brand-saffron)',
+            }}
+            title={scenario.quickQuestion}
+          >
+            Quick Ask: “{scenario.quickQuestion}”
+          </button>
           <button
             type="button"
             onClick={() => void runMeshQuery()}
             disabled={asking}
             data-testid="smart-frame-mesh-ask-btn"
-            className="inline-flex shrink-0 items-center gap-1 rounded-xl px-3.5 text-xs font-bold text-white"
-            style={{ background: 'var(--brand-saffron)' }}
+            className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl px-4 py-1.5 text-xs font-bold text-white"
+            style={{ backgroundColor: 'var(--brand-saffron)' }}
           >
-            <Send className="h-3.5 w-3.5" /> {asking ? '...' : 'Ask'}
+            <Send className="h-3.5 w-3.5" /> {asking ? 'Thinking...' : 'Ask Mesh'}
           </button>
         </div>
 
@@ -182,7 +196,7 @@ export const SmartFrameMeshSidebar: React.FC<SmartFrameMeshSidebarProps> = ({
           <div
             data-testid="smart-frame-mesh-answer"
             className="mt-3 rounded-xl border p-3 text-xs"
-            style={{ background: 'var(--bg-subtle)', borderColor: 'var(--border-hairline)' }}
+            style={{ backgroundColor: 'var(--bg-subtle)', borderColor: 'var(--border-hairline)' }}
           >
             <div className="mb-1 flex items-center justify-between text-[10px] font-bold">
               <span className="font-mono-tabular" style={{ color: 'var(--brand-emerald)' }}>
@@ -206,7 +220,7 @@ export const SmartFrameMeshSidebar: React.FC<SmartFrameMeshSidebarProps> = ({
           Measured Session vs Target Edge Spec
         </div>
         <div className="grid grid-cols-2 gap-2">
-          <div className="rounded-xl p-2.5" style={{ background: 'var(--bg-subtle)' }}>
+          <div className="rounded-xl p-2.5" style={{ backgroundColor: 'var(--bg-subtle)' }}>
             <div className="text-[10px] font-bold uppercase" style={{ color: 'var(--ink-muted)' }}>
               Measured ({analysis ? 'Live RTX' : 'Preview'})
             </div>
@@ -217,7 +231,7 @@ export const SmartFrameMeshSidebar: React.FC<SmartFrameMeshSidebarProps> = ({
               OCR {stages.ocr_ms} · MT {stages.mt_ms} ms
             </div>
           </div>
-          <div className="rounded-xl p-2.5" style={{ background: 'var(--bg-subtle)' }}>
+          <div className="rounded-xl p-2.5" style={{ backgroundColor: 'var(--bg-subtle)' }}>
             <div className="text-[10px] font-bold uppercase" style={{ color: 'var(--ink-muted)' }}>
               Edge Target (Orin / NX)
             </div>

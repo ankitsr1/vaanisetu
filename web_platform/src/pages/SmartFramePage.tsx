@@ -3,6 +3,7 @@ import { Eye, Glasses, Headphones, Layers, MapPin, ShieldCheck, Sparkles } from 
 import {
   HOMETOWN_PRESETS,
   LANGUAGES_23,
+  formatLanguageDisplayName,
   getLanguageMeta,
   resolveHometownOrPin,
 } from '../data/languages';
@@ -75,7 +76,6 @@ export const SmartFramePage: React.FC = () => {
 
   return (
     <div className="mx-auto max-w-[1260px] px-4 py-8 sm:px-6">
-      {/* Flagship Header */}
       <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
         <div>
           <span
@@ -99,7 +99,7 @@ export const SmartFramePage: React.FC = () => {
             rel="noopener noreferrer"
             className="inline-flex items-center gap-1.5 rounded-full border px-4 py-2 text-xs font-bold no-underline"
             style={{
-              background: 'var(--bg-surface-solid)',
+              backgroundColor: 'var(--bg-surface-solid)',
               borderColor: 'var(--border-strong)',
               color: 'var(--ink-primary)',
             }}
@@ -109,15 +109,15 @@ export const SmartFramePage: React.FC = () => {
           </a>
           <span
             className="font-mono-tabular inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-xs font-bold"
-            style={{ background: 'var(--brand-emerald-soft)', color: 'var(--brand-emerald)' }}
+            style={{ backgroundColor: 'var(--brand-emerald-soft)', color: 'var(--brand-emerald)' }}
           >
             <ShieldCheck className="h-3.5 w-3.5" /> 0 AGPL · NVIDIA Orin / Xavier NX Ready
           </span>
         </div>
       </div>
 
-      {/* Hometown / Output Language + Bridge Room Sync Strip */}
-      <div className="vs-card mb-6 grid items-end gap-3 p-4 md:grid-cols-4">
+      {/* Hometown / PIN (with Grouped City Presets) · Output Language · Bridge Sync */}
+      <div className="vs-card mb-6 grid items-start gap-4 p-4 md:grid-cols-3">
         <div>
           <label className="mb-1 flex items-center gap-1 text-[11px] font-bold uppercase" style={{ color: 'var(--ink-muted)' }}>
             <MapPin className="h-3.5 w-3.5" /> Hometown / PIN
@@ -136,17 +136,38 @@ export const SmartFramePage: React.FC = () => {
             <button
               type="button"
               onClick={applyHometown}
-              className="rounded-xl px-3 text-xs font-bold text-white"
-              style={{ background: 'var(--brand-saffron)' }}
+              className="rounded-xl px-3.5 text-xs font-bold text-white"
+              style={{ backgroundColor: 'var(--brand-saffron)' }}
             >
               Set
             </button>
+          </div>
+          <div data-testid="smart-frame-city-presets" className="mt-2 flex flex-wrap gap-1.5">
+            {HOMETOWN_PRESETS.slice(0, 4).map((preset) => (
+              <button
+                key={preset.city}
+                type="button"
+                onClick={() => {
+                  setPinQuery(preset.city);
+                  setTargetLang(preset.lang, preset.city);
+                  setAnalysis(null);
+                }}
+                className="rounded-full border px-2.5 py-0.5 text-[11px] font-semibold"
+                style={{
+                  backgroundColor: 'var(--bg-subtle)',
+                  borderColor: 'var(--border-hairline)',
+                  color: 'var(--ink-secondary)',
+                }}
+              >
+                {preset.city}
+              </button>
+            ))}
           </div>
         </div>
 
         <div>
           <label className="mb-1 block text-[11px] font-bold uppercase" style={{ color: 'var(--ink-muted)' }}>
-            AR Output Language ({tgtMeta.nativeName})
+            AR Output Language · {formatLanguageDisplayName(tgtMeta)}
           </label>
           <select
             aria-label="Smart Frame target language"
@@ -161,7 +182,7 @@ export const SmartFramePage: React.FC = () => {
           >
             {LANGUAGES_23.map((lang) => (
               <option key={lang.code} value={lang.code}>
-                {lang.name} ({lang.nativeName})
+                {formatLanguageDisplayName(lang)}
               </option>
             ))}
           </select>
@@ -180,31 +201,8 @@ export const SmartFramePage: React.FC = () => {
             className="vs-input font-mono-tabular text-xs"
           />
         </div>
-
-        <div className="flex flex-wrap gap-1.5">
-          {HOMETOWN_PRESETS.slice(0, 4).map((preset) => (
-            <button
-              key={preset.city}
-              type="button"
-              onClick={() => {
-                setPinQuery(preset.city);
-                setTargetLang(preset.lang, preset.city);
-                setAnalysis(null);
-              }}
-              className="rounded-full border px-2.5 py-1 text-[11px] font-semibold"
-              style={{
-                background: 'var(--bg-subtle)',
-                borderColor: 'var(--border-hairline)',
-                color: 'var(--ink-secondary)',
-              }}
-            >
-              {preset.city}
-            </button>
-          ))}
-        </div>
       </div>
 
-      {/* Main Optical HUD Viewport + Wearable Agent Mesh Sidebar */}
       <div className="mb-8 grid gap-6 lg:grid-cols-[1.45fr_0.55fr]">
         <ArHudViewport
           scenario={activeScenario}
@@ -231,7 +229,7 @@ export const SmartFramePage: React.FC = () => {
       <div className="mb-8 grid gap-5 md:grid-cols-3">
         {PILLARS.map(({ name, tag, summary, Icon, accent }) => (
           <div key={name} className="vs-card p-6">
-            <span className="font-mono-tabular inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-bold" style={{ background: 'var(--bg-subtle)', color: accent }}>
+            <span className="font-mono-tabular inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px] font-bold" style={{ backgroundColor: 'var(--bg-subtle)', color: accent }}>
               <Icon className="h-3.5 w-3.5" /> {tag}
             </span>
             <h2 className="mt-3 text-xl font-extrabold" style={{ color: 'var(--ink-primary)' }}>{name}</h2>
@@ -262,7 +260,7 @@ export const SmartFramePage: React.FC = () => {
               style={{ borderColor: sc.id === scenarioId ? 'var(--brand-saffron)' : 'var(--border-hairline)' }}
             >
               <div>
-                <span className="font-mono-tabular rounded-md px-2 py-0.5 text-[10px] font-bold" style={{ background: 'var(--bg-subtle)', color: sc.backdropAccent }}>{sc.badge}</span>
+                <span className="font-mono-tabular rounded-md px-2 py-0.5 text-[10px] font-bold" style={{ backgroundColor: 'var(--bg-subtle)', color: sc.backdropAccent }}>{sc.badge}</span>
                 <h3 className="mt-2.5 text-base font-extrabold" style={{ color: 'var(--ink-primary)' }}>{sc.title}</h3>
                 <p className="mt-1.5 text-xs leading-relaxed" style={{ color: 'var(--ink-muted)' }}>{sc.subtitle}</p>
               </div>

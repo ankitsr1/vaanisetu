@@ -2207,9 +2207,20 @@ class VaaniSetuEvalHarness:
 
         bt = chr(96)
         prose_backtick_re = re.compile(rf">[^<{{}}]*{bt}[^<{{}}]*<")
+        # Catch markdown literal backticks inside TS data strings (e.g. VS-XXXX code spans)
+        data_backtick_re = re.compile(rf"""(['"])[^\n'"]*{bt}[^\n'"]*\1""")
         tsx_files = list(web_src.rglob("*.tsx"))
-        no_literal_backticks_ok = not any(
-            prose_backtick_re.search(p.read_text(encoding="utf-8")) for p in tsx_files
+        ts_data_files = list((web_src / "data").rglob("*.ts"))
+        no_literal_backticks_ok = (
+            not any(prose_backtick_re.search(p.read_text(encoding="utf-8")) for p in tsx_files)
+            and not any(
+                data_backtick_re.search(p.read_text(encoding="utf-8")) for p in ts_data_files
+            )
+            and not any(
+                f"\\{bt}" in p.read_text(encoding="utf-8")
+                for p in ts_data_files
+                if p.name != "docSamples.ts"
+            )
         )
         no_xss_sinks_ok = not any(
             "dangerouslySetInnerHTML" in p.read_text(encoding="utf-8") for p in tsx_files
@@ -2920,14 +2931,29 @@ class VaaniSetuEvalHarness:
         hud_vp = sf_dir / "ArHudViewport.tsx"
         mesh_sb = sf_dir / "SmartFrameMeshSidebar.tsx"
         hud_hook = sf_dir / "useSmartFrameHudController.ts"
+        sf_data = self.repo_root / "web_platform" / "src" / "data" / "smartFrameScenarios.ts"
+        langs_data = self.repo_root / "web_platform" / "src" / "data" / "languages.ts"
         mobile_ci = (
             self.repo_root / ".github" / "workflows" / "build_mobile.yml"
         ).read_text(encoding="utf-8")
+        hud_vp_txt = hud_vp.read_text(encoding="utf-8") if hud_vp.is_file() else ""
+        mesh_sb_txt = mesh_sb.read_text(encoding="utf-8") if mesh_sb.is_file() else ""
+        sf_data_txt = sf_data.read_text(encoding="utf-8") if sf_data.is_file() else ""
+        langs_txt = langs_data.read_text(encoding="utf-8") if langs_data.is_file() else ""
+        data_bt_re = re.compile(rf"""(['"])[^\n'"]*{chr(96)}[^\n'"]*\1""")
         ui_and_freeze_ok = (
             all(
                 p.is_file() and len(p.read_text(encoding="utf-8").splitlines()) < 300
                 for p in (sf_page, hud_vp, mesh_sb, hud_hook)
             )
+            and "bg-[#050814]" not in hud_vp_txt
+            and "vs-card" in hud_vp_txt
+            and "vs-card" in mesh_sb_txt
+            and "whitespace-nowrap" in mesh_sb_txt
+            and "formatLanguageDisplayName" in langs_txt
+            and not data_bt_re.search(sf_data_txt)
+            and f"\\{chr(96)}" not in sf_data_txt
+            and "en:" in sf_data_txt
             and "branches:" not in mobile_ci
             and "tags:" in mobile_ci
         )

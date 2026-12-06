@@ -682,6 +682,23 @@ def analyze_ar_frame(
     )
 
 
+MAX_WEARABLE_CUE_SOURCE_CHARS = 90
+MAX_WEARABLE_VOICE_CHARS = 95
+_TTS_PLACEHOLDER_RE = re.compile(r"\[REDACTED[^\]]*\]", re.IGNORECASE)
+
+
+def _clamp_clean_cue(text: str, *, max_chars: int) -> str:
+    """Trim cue cleanly on sentence or word boundaries without mid-word truncation."""
+    collapsed = " ".join(text.replace("|", " · ").split()).strip(" ·-:")
+    if len(collapsed) <= max_chars:
+        return collapsed
+    first_sent = re.split(r"(?<=[.!?।॥])\s+", collapsed, maxsplit=1)[0].strip()
+    if 16 <= len(first_sent) <= max_chars:
+        return first_sent
+    clipped = collapsed[: max_chars + 1].rsplit(" ", 1)[0].strip()
+    return (clipped or collapsed[:max_chars]).rstrip(",;:")
+
+
 def invoke_wearable_agent_mesh(
     *,
     question: str,
@@ -697,31 +714,83 @@ def invoke_wearable_agent_mesh(
     resolver: HometownResolver | None = None,
     tone_adapter: RegisterToneAdapter | None = None,
 ) -> dict[str, Any]:
-    """Answer wearable voice/text queries grounded against live AR FOV detections."""
+    """Answer wearable voice/text queries with crisp <1.5s 1-sentence FOV cues (0 B disk)."""
+    t0 = time.perf_counter()
     shared_resolver = resolver or HometownResolver()
+    shared_tone = tone_adapter or RegisterToneAdapter()
     target_query = (hometown or "").strip() or (target_lang or "hi").strip()
     target_match = shared_resolver.resolve(target_query)
+    tgt_lang = target_match.language
+
+    clean_q = normalize_redacted_placeholders(redact_document_pii(question.strip())[0])
     corpus_lines: list[str] = []
-    if scene_summary.strip():
-        corpus_lines.append(f"Scene Summary: {scene_summary.strip()}")
     if detected_texts:
-        corpus_lines.extend(f"- Detected Text: {t.strip()}" for t in detected_texts if t.strip())
+        corpus_lines.extend(t.strip() for t in detected_texts if t.strip())
+    if scene_summary.strip():
+        corpus_lines.extend(seg.strip() for seg in scene_summary.split("|") if seg.strip())
     if objects:
         clean_objs = [" ".join(o.strip().split("_")) for o in objects if o.strip()]
         if clean_objs:
-            corpus_lines.append(f"Detected Objects: {', '.join(clean_objs)}")
-    extracted_md = "\n".join(corpus_lines) or "Live Smart AI Frame FOV active."
+            corpus_lines.append(f"Objects: {', '.join(clean_objs[:3])}")
+    extracted_md = "\n".join(dict.fromkeys(corpus_lines)) or "Live Smart AI Frame FOV active."
 
+    # Retrieve grounded quotes without running slow multi-sentence MT/TTS inside document Q&A
     qa_res = answer_document_question(
         extracted_markdown=extracted_md,
-        question=question,
-        target_lang=target_match.language.code,
-        mt_stage=mt_stage,
-        tts_stage=tts_stage,
-        speak_answer=speak_answer,
+        question=clean_q or "Summarize active field of view.",
+        target_lang=tgt_lang.code,
+        mt_stage=None,
+        tts_stage=None,
+        speak_answer=False,
         resolver=shared_resolver,
-        tone_adapter=tone_adapter,
+        tone_adapter=shared_tone,
     )
+    redacted_quotes = [
+        normalize_redacted_placeholders(redact_document_pii(q)[0])
+        for q in qa_res.get("quotes", [])
+        if str(q).strip()
+    ]
+    lead_span = redacted_quotes[0] if redacted_quotes else "Visual field clear."
+    lead_span = re.sub(
+        r"^(?:Scene Summary|Detected Text|Detected Objects)\s*:\s*",
+        "",
+        lead_span,
+        flags=re.IGNORECASE,
+    )
+    concise_source = _clamp_clean_cue(lead_span, max_chars=MAX_WEARABLE_CUE_SOURCE_CHARS)
+    concise_source = normalize_redacted_placeholders(redact_document_pii(concise_source)[0])
+
+    src_flores = detect_script_flores(concise_source)
+    if mt_stage is not None and src_flores != tgt_lang.flores_code:
+        answer_tx = DocumentAIProcessor._translate_single_segment_with_adapter(
+            tone_adapter=shared_tone,
+            text=concise_source,
+            mt_stage=mt_stage,
+            src_flores=src_flores,
+            tgt_flores=tgt_lang.flores_code,
+            domain="general",
+            cache={},
+            budget=[4],
+            deadline=time.perf_counter() + 4.0,
+        )
+        answer_tx = normalize_redacted_placeholders(redact_document_pii(answer_tx)[0])
+    else:
+        answer_tx = concise_source
+
+    voice_cue = _clamp_clean_cue(answer_tx, max_chars=MAX_WEARABLE_VOICE_CHARS)
+    tts_spoken = _TTS_PLACEHOLDER_RE.sub("masked", voice_cue)
+    wav_b64: str | None = None
+    sample_rate = 24_000
+    if speak_answer and tts_stage is not None and tts_spoken.strip():
+        wav_bytes, sample_rate = DocumentAIProcessor.synthesize_audio_wav(
+            text=tts_spoken,
+            tts_stage=tts_stage,
+            target_lang_code=tgt_lang.code,
+            speaker=tgt_lang.female_voice,
+        )
+        if wav_bytes:
+            wav_b64 = base64.b64encode(wav_bytes).decode("ascii")
+
     resolved_scen = classify_ar_scenario(extracted_md, requested_scenario=scenario)
     badge_map = {
         "industrial": "SAFETY_SOP_MESH",
@@ -732,10 +801,20 @@ def invoke_wearable_agent_mesh(
         "conference_captions": "BRIDGE_CAPTION_MESH",
     }
     return {
-        **qa_res,
+        "question": clean_q,
+        "target_lang": tgt_lang.code,
+        "target_language_name": tgt_lang.name,
+        "grounded": bool(qa_res.get("grounded")),
+        "answer": answer_tx,
+        "voice_cue": voice_cue,
+        "answer_source": concise_source,
+        "quotes": redacted_quotes,
+        "audio_wav_b64": wav_b64,
+        "sample_rate_hz": sample_rate,
         "scenario": resolved_scen,
         "action_badge": badge_map.get(resolved_scen, "WEARABLE_AGENT_MESH"),
         "third_party_ai_proxies": 0,
         "agpl_engines": 0,
         "bytes_stored_on_disk": 0,
+        "processing_ms": round((time.perf_counter() - t0) * 1000.0, 2),
     }

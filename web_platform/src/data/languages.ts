@@ -132,6 +132,32 @@ export function getLanguageMeta(code: string): LanguageMeta {
   return LANGUAGE_MAP.get(norm) ?? LANGUAGES_23[0];
 }
 
+export function formatLanguageDisplayName(lang: LanguageMeta): string {
+  const name = lang.name.trim();
+  const nativeName = lang.nativeName.trim();
+  if (
+    !nativeName ||
+    name.toLowerCase() === nativeName.toLowerCase() ||
+    name.toLowerCase().includes(nativeName.toLowerCase())
+  ) {
+    return name;
+  }
+  return `${name} (${nativeName})`;
+}
+
+export function formatLanguageBadge(lang: LanguageMeta): string {
+  const nameUpper = lang.name.trim().toUpperCase();
+  const nativeName = lang.nativeName.trim();
+  if (
+    !nativeName ||
+    nameUpper === nativeName.toUpperCase() ||
+    nameUpper.includes(nativeName.toUpperCase())
+  ) {
+    return nameUpper;
+  }
+  return `${nameUpper} (${nativeName})`;
+}
+
 export interface UseCasePlaybook {
   id: string;
   label: string;

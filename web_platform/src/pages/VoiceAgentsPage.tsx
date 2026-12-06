@@ -914,7 +914,14 @@ export const VoiceAgentsPage: React.FC = () => {
               <h2 className="mb-3 text-lg font-extrabold" style={{ color: 'var(--ink-primary)' }}>
                 Extracted Structured Slots JSON
               </h2>
-              <pre className="font-mono-tabular overflow-x-auto rounded-xl bg-[#0B1120] p-4 text-xs text-slate-200">{`{
+              <pre
+                className="font-mono-tabular overflow-x-auto rounded-xl border p-4 text-xs"
+                style={{
+                  backgroundColor: 'var(--bg-subtle)',
+                  borderColor: 'var(--border-hairline)',
+                  color: 'var(--ink-primary)',
+                }}
+              >{`{
   "execution_id": "call_opd_2026_01",
   "agent_id": "${selectedAgent?.agent_id || 'agent_hospital_opd'}",
   "detected_language": "${selectedAgent?.default_language || 'hi'}",

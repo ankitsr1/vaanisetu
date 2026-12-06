@@ -141,7 +141,14 @@ export const DevelopersPage: React.FC = () => {
             <Terminal className="h-4 w-4" style={{ color: 'var(--brand-saffron)' }} />
             Interactive Playground Output
           </div>
-          <pre className="font-mono-tabular overflow-x-auto rounded-xl bg-[#0B1120] p-4 text-xs text-emerald-300">
+          <pre
+            className="font-mono-tabular overflow-x-auto rounded-xl border p-4 text-xs"
+            style={{
+              backgroundColor: 'var(--bg-subtle)',
+              borderColor: 'var(--border-hairline)',
+              color: 'var(--brand-emerald)',
+            }}
+          >
             {playgroundRes}
           </pre>
         </div>
