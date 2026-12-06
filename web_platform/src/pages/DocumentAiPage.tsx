@@ -96,22 +96,7 @@ export const DocumentAiPage: React.FC = () => {
           })
           .then((res) => {
             if (ctrl.signal.aborted || activeDocReqRef.current !== ctrl) return;
-            const md = String(res.markdown || res.raw_text || extractedMd);
-            const tx = String(res.translated_markdown || res.translated_text || '');
-            const schemaEntries = Object.entries((res.extracted as Record<string, unknown>) || {});
-            setExtractedMd(md);
-            if (pillar === 'extract' && schemaEntries.length > 0) {
-              const summary = schemaEntries
-                .map(([k, v]) => `- **${k}**: ${v === null ? 'null' : String(v)}`)
-                .join('\n');
-              setTranslatedMd(
-                `### Schema Extraction (${String(res.template_id || detectedTemplateId || sample.templateId)})\n${summary}\n\n---\n${md}`,
-              );
-            } else if (tx) {
-              setTranslatedMd(tx);
-            } else if (!translateDoc || targetLang === 'en') {
-              setTranslatedMd(md);
-            }
+            applyBackendPillarResult(pillar, res, sample, true);
           })
           .catch((err) => {
             if (ctrl.signal.aborted || isAbortError(err)) return;
@@ -256,7 +241,7 @@ export const DocumentAiPage: React.FC = () => {
       const langRes = translations[targetLang] || Object.values(translations)[0] || {};
       const outMd = String(langRes.translated_markdown || langRes.translated_text || res.source_markdown || translatedMd);
       const srcMd = String(res.source_markdown || extractedMd);
-      const banner = `Batch Translate → ${tgtMeta.name} (${targetLang}) · ${String(langRes.mt_ms ?? res.total_ms ?? 'OK')} ms · 0 B stored`;
+      const banner = `Batch Translate → ${tgtMeta.name} (${targetLang}) · ${String(langRes.mt_ms ?? res.total_ms ?? res.processing_ms ?? 'OK')} ms · 0 B stored`;
       setPillarBanner(banner);
       setExtractedMd(srcMd);
       setTranslatedMd(outMd);
@@ -423,7 +408,9 @@ export const DocumentAiPage: React.FC = () => {
       clientOptBadgeRef.current = '';
       setDocBadges([]);
     }
-    if (readyFile.type.startsWith('image/') && typeof URL.createObjectURL === 'function') {
+    const isBrowserRenderableImg =
+      readyFile.type.startsWith('image/') && !/\.tiff?$/i.test(readyFile.name) && readyFile.type !== 'image/tiff';
+    if (isBrowserRenderableImg && typeof URL.createObjectURL === 'function') {
       setPagePreviewUrl(URL.createObjectURL(readyFile));
     } else {
       setPagePreviewUrl('');
@@ -713,7 +700,7 @@ export const DocumentAiPage: React.FC = () => {
           >
             <input
               type="file"
-              accept=".pdf,image/*,.docx,.xlsx,.pptx,.html,.txt,.md,.csv,.tsv,.json,.zip"
+              accept=".pdf,image/*,.tiff,.tif,.gif,.docx,.xlsx,.pptx,.html,.htm,.txt,.md,.csv,.tsv,.json,.zip"
               className="hidden"
               onChange={(e) => {
                 const selected = e.target.files?.[0];

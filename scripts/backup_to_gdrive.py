@@ -251,12 +251,11 @@ def resolve_archive_languages(
     raw = langs_arg.strip()
     if raw.lower() in {"all22", "all23", "all"}:
         # Preserve official 22 scheduled Indian languages + optional en only if 'all23'
-        out = [
+        return [
             lang.indicvoices_config
             for lang in all_langs
             if raw.lower() == "all23" or lang.code.lower() != "en"
         ]
-        return out
 
     resolved: list[str] = []
     for part in raw.split(","):

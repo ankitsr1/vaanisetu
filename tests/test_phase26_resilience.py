@@ -798,3 +798,133 @@ def test_pdf_lazy_worker_o1_memory_and_vlm_bounded_semaphore_budget(
     assert len(seen_deadlines) == 5
     assert all(d is not None for d in seen_deadlines)
     assert len({round(float(d), 2) for d in seen_deadlines if d is not None}) == 1
+
+
+def test_tiff_gif_csv_json_and_zip_work_across_all_five_pillars() -> None:
+    """Verify multi-frame TIFF, GIF, CSV/JSON formatting, BOM text, and ZIP across 5 pillars."""
+    from backend.storage.sqlite_store import VaaniStateStore  # noqa: PLC0415
+
+    store = VaaniStateStore(":memory:")
+    st = store.status()
+    assert st["engine"] == "sqlite3"
+    assert set(st["counts"].keys()) == {
+        "preferences",
+        "agents",
+        "agent_insights",
+        "campaigns",
+        "clone_profiles",
+    }
+
+    from PIL import Image  # noqa: PLC0415
+
+    # 1. Multi-frame TIFF + GIF payloads
+    tiff_buf = io.BytesIO()
+    frames = [
+        Image.new("RGB", (320, 200), (245, 245, 245)),
+        Image.new("RGB", (320, 200), (235, 240, 250)),
+    ]
+    frames[0].save(tiff_buf, format="TIFF", save_all=True, append_images=frames[1:])
+    gif_buf = io.BytesIO()
+    Image.new("RGB", (320, 200), (250, 248, 240)).save(gif_buf, format="GIF")
+
+    # 2. CSV (UTF-8-SIG BOM) & JSON documents
+    csv_bom = "\ufeffInvoice No,Grand Total,Vendor Phone\nINV-901,1180,+91-9811223344\n".encode()
+    json_doc = json.dumps(
+        {
+            "gstin": "27AAACP1234A1Z5",
+            "invoice_number": "INV-2026-42",
+            "grand_total": "1180.00",
+        }
+    ).encode("utf-8")
+
+    # 3. ZIP bundle used across Extract, Classify, and Batch Translate (previously 415!)
+    zip_bundle = io.BytesIO()
+    with zipfile.ZipFile(zip_bundle, "w") as zf:
+        zf.writestr(
+            "invoice.txt",
+            "TAX INVOICE\nGSTIN: 27AAACP1234A1Z5\nGrand Total: Rs. 1,180.00\n",
+        )
+        zf.writestr(
+            "rx.txt",
+            "MEDICAL PRESCRIPTION\nPatient: Asha Devi\nTab Paracetamol 650mg\n",
+        )
+
+    nested_zip = io.BytesIO()
+    with zipfile.ZipFile(nested_zip, "w") as zf:
+        zf.writestr("inner.zip", zip_bundle.getvalue())
+
+    app = create_app(runtime=build_mock_runtime())
+    hdrs = {"Origin": "https://vaanisetu.pages.dev", "X-VaaniSetu-Client-Id": "all-formats"}
+    with TestClient(app) as client:
+        t_resp = client.post(
+            "/v1/documents/process",
+            files={"file": ("fax.tiff", tiff_buf.getvalue(), "image/tiff")},
+            data={"target_lang": "en", "translate": "false"},
+            headers=hdrs,
+        )
+        assert t_resp.status_code == 200
+        assert t_resp.json()["detected_format"] == "tiff"
+        assert t_resp.json()["page_count"] == 2
+
+        g_resp = client.post(
+            "/v1/documents/process",
+            files={"file": ("scan.gif", gif_buf.getvalue(), "image/gif")},
+            data={"target_lang": "en", "translate": "false"},
+            headers=hdrs,
+        )
+        assert g_resp.status_code == 200
+        assert g_resp.json()["detected_format"] == "gif"
+
+        c_resp = client.post(
+            "/v1/documents/process",
+            files={"file": ("ledger.csv", csv_bom, "text/csv")},
+            data={"target_lang": "en", "translate": "false", "redact_pii": "true"},
+            headers=hdrs,
+        )
+        assert c_resp.status_code == 200
+        cj = c_resp.json()
+        assert len(cj["tables"]) >= 1
+        assert "9811223344" not in c_resp.text
+
+        j_resp = client.post(
+            "/v1/documents/extract",
+            files={"file": ("rec.json", json_doc, "application/json")},
+            data={"fields_schema": '["gstin", "invoice_number", "grand_total"]'},
+            headers=hdrs,
+        )
+        assert j_resp.status_code == 200
+        assert j_resp.json()["extracted"]["gstin"] == "27AAACP1234A1Z5"
+
+        # ZIP works on Extract, Classify, AND Batch Translate (not just Split/Process!)
+        z_ext = client.post(
+            "/v1/documents/extract",
+            files={"file": ("pack.zip", zip_bundle.getvalue(), "application/zip")},
+            data={"fields_schema": '["gstin", "grand_total"]'},
+            headers=hdrs,
+        )
+        assert z_ext.status_code == 200
+        assert z_ext.json()["extracted"]["gstin"] == "27AAACP1234A1Z5"
+
+        z_cls = client.post(
+            "/v1/documents/classify",
+            files={"file": ("pack.zip", zip_bundle.getvalue(), "application/zip")},
+            headers=hdrs,
+        )
+        assert z_cls.status_code == 200
+        assert z_cls.json()["predicted_type"]
+
+        z_tx = client.post(
+            "/v1/documents/translate-batch",
+            files={"file": ("pack.zip", zip_bundle.getvalue(), "application/zip")},
+            data={"target_langs": '["en", "hi"]'},
+            headers=hdrs,
+        )
+        assert z_tx.status_code == 200
+        assert set(z_tx.json()["translations"].keys()) == {"en", "hi"}
+
+        n_resp = client.post(
+            "/v1/documents/extract",
+            files={"file": ("nested.zip", nested_zip.getvalue(), "application/zip")},
+            headers=hdrs,
+        )
+        assert n_resp.status_code == 415

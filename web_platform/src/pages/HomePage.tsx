@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { LANGUAGES_23, getLanguageMeta } from '../data/languages';
 import { usePlatform } from '../context/PlatformContext';
@@ -27,6 +27,28 @@ export const HomePage: React.FC = () => {
   const [listening, setListening] = useState(false);
   const [liveTurn, setLiveTurn] = useState<{ src: string; tgt: string; meta: string } | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
+  const demoAudioRef = useRef<HTMLAudioElement | null>(null);
+  const timersRef = useRef<number[]>([]);
+
+  useEffect(() => {
+    return () => {
+      for (const t of timersRef.current) {
+        window.clearTimeout(t);
+      }
+      timersRef.current = [];
+      demoAudioRef.current?.pause();
+      demoAudioRef.current = null;
+      if (wsRef.current) {
+        try {
+          wsRef.current.close();
+        } catch {
+          // Ignore close failures during unmount
+        }
+        wsRef.current = null;
+      }
+      audio.stopMicCapture();
+    };
+  }, [audio]);
 
   const stopHeroLiveMic = () => {
     audio.stopMicCapture();
@@ -115,17 +137,19 @@ export const HomePage: React.FC = () => {
         setWaveState('listening');
         toast('Listening live via RTX GPU · Speak in any Indian language');
         return;
-      } catch {
+      } catch (err) {
         audio.stopMicCapture();
         setListening(false);
         setWaveState('idle');
+        toast(err instanceof Error ? `Mic unavailable: ${err.message}` : 'Unable to start live microphone');
+        return;
       }
     }
 
     const tgtMeta = getLanguageMeta(targetLang);
     setListening(true);
     setWaveState('listening');
-    setTimeout(() => {
+    const t1 = window.setTimeout(() => {
       setListening(false);
       setWaveState('speaking');
       setLiveTurn({
@@ -136,12 +160,16 @@ export const HomePage: React.FC = () => {
             : 'कल सुबह 10 बजे के लिए मेरी अस्पताल ओपीडी अपॉइंटमेंट की पुष्टि कीजिए।',
         meta: `Interactive Preview · Auto-LID EN → ${tgtMeta.code.toUpperCase()} · 0 B Audio Stored`,
       });
-      setTimeout(() => setWaveState('idle'), 1200);
+      const t2 = window.setTimeout(() => setWaveState('idle'), 1200);
+      timersRef.current.push(t2);
     }, 650);
+    timersRef.current.push(t1);
   };
 
   const playDemoSample = (url: string, label: string) => {
+    demoAudioRef.current?.pause();
     const el = new Audio(url);
+    demoAudioRef.current = el;
     setWaveState('speaking');
     el.onended = () => setWaveState('idle');
     void el

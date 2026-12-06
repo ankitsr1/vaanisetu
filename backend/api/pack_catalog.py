@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
@@ -120,9 +120,9 @@ def create_edge_router(
 
     @router.get("/packs")
     async def get_edge_packs(
-        tier: str | None = Query(default=None),
-        lang: str | None = Query(default=None),
-        role: str | None = Query(default=None),
+        tier: Annotated[str | None, Query()] = None,
+        lang: Annotated[str | None, Query()] = None,
+        role: Annotated[str | None, Query()] = None,
     ) -> dict[str, Any]:
         manifest = shared_catalog.get_manifest()
         filtered = shared_catalog.list_packs(tier=tier, lang=lang, role=role)

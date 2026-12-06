@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import threading
 import time
 import uuid
@@ -420,7 +421,7 @@ def create_voice_agents_router(
                     gateway.registry.record_call("asr_indicconformer", asr_res.asr_ms)
                     await _send_agent_step(asr_res.text)
         except WebSocketDisconnect:
-            pass
+            logging.getLogger(__name__).debug("Voice agent call WebSocket disconnected")
 
     @router.get("/telephony/providers")
     async def get_telephony_providers(request: Request) -> dict[str, Any]:

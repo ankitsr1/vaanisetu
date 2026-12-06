@@ -499,6 +499,12 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.2.0-web)', () => {
     });
     expect(screen.getByTestId('doc-pillar-banner').textContent).not.toMatch(/failed|aborted/i);
 
+    // Changing language while active on Classify must keep Classification Verdict intact
+    fireEvent.change(screen.getByLabelText('Document translation target language'), { target: { value: 'bn' } });
+    await waitFor(() => {
+      expect((screen.getByTestId('doc-output-editor') as HTMLTextAreaElement).value).toContain('Classification Verdict');
+    });
+
     fetchSpy.mockRestore();
     localStorage.clear();
     unmount();

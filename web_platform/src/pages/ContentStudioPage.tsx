@@ -162,7 +162,8 @@ export const ContentStudioPage: React.FC = () => {
         toast(`Synthesized ${res.sample_rate_hz} Hz preview in ${res.tts_ms} ms`);
         return;
       } catch (err) {
-        toast(err instanceof Error ? err.message : 'Preview waveform played');
+        toast(err instanceof Error ? err.message : 'Preview synthesis failed');
+        return;
       }
     }
     const demoWav = buildPreviewWavBase64();

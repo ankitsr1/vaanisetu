@@ -182,7 +182,7 @@ _INDIC_SCRIPT_RANGES: tuple[tuple[str, int, int], ...] = (
 def _detect_dominant_tts_script(text: str, tgt_lang: str) -> str:
     """Align mismatched Indic script (e.g. Devanagari passed to Malayalam TTS) to prevent stalls."""
     code = tgt_lang.strip().lower()
-    if code in {"en"}:
+    if code == "en":
         return code
     counts: dict[str, int] = {}
     for ch in text:
@@ -197,8 +197,7 @@ def _detect_dominant_tts_script(text: str, tgt_lang: str) -> str:
     expected_block = "hi" if code == "mr" else BETA_TTS_SCRIPT_PIVOT.get(code, code)
     if counts.get(expected_block, 0) > 0:
         return BETA_TTS_SCRIPT_PIVOT.get(code, code)
-    dominant = max(counts, key=lambda k: counts[k])
-    return dominant
+    return max(counts, key=lambda k: counts[k])
 
 
 def synthesize_stream_resilient(

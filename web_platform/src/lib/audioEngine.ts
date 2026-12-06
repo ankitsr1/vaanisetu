@@ -1,6 +1,6 @@
 /** Browser Web Audio Engine: 16 kHz PCM16 capture + AnalyserNode FFT + 24 kHz PCM16 playback. */
 
-export function downsampleToPcm16(input: Float32Array, sourceRate: number, targetRate = 16000): Int16Array {
+function downsampleToPcm16(input: Float32Array, sourceRate: number, targetRate = 16000): Int16Array {
   if (sourceRate <= targetRate) {
     const out = new Int16Array(input.length);
     for (let i = 0; i < input.length; i++) {

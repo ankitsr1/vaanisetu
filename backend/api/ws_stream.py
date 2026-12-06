@@ -5,11 +5,12 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import logging
 import os
 import sys
 import time
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
 from fastapi import FastAPI, HTTPException, Query, Request, WebSocket
 from fastapi.middleware.cors import CORSMiddleware
@@ -188,8 +189,8 @@ def create_app(
 
             if torch.cuda.is_available():
                 return torch.cuda.get_device_name(0)
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as exc:  # noqa: BLE001
+            logging.getLogger(__name__).debug("GPU device query failed: %s", exc)
         return os.environ.get("VAANISETU_DEVICE", "auto")
 
     @app.get("/warmup")
@@ -231,8 +232,8 @@ def create_app(
 
     @app.get("/v1/hometowns")
     async def search_hometowns(
-        q: str = Query(default=""),
-        limit: int = Query(default=10, ge=1, le=50),
+        q: Annotated[str, Query()] = "",
+        limit: Annotated[int, Query(ge=1, le=50)] = 10,
     ) -> dict[str, Any]:
         matches = shared_resolver.search(q, limit=limit)
         return {"query": q, "matches": [m.to_dict() for m in matches]}

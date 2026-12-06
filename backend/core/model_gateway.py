@@ -7,6 +7,7 @@ through VaaniSetu's own self-hosted / local / L4 checkpoints (`0` external SaaS 
 from __future__ import annotations
 
 import inspect
+import logging
 import os
 import threading
 import time
@@ -43,8 +44,8 @@ def get_vram_telemetry() -> dict[str, Any]:
                 "pressure_pct": round((used_gb / max(0.1, total_gb)) * 100.0, 1),
                 "within_budget": used_gb <= budget_gb or free_gb >= 0.4,
             }
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as exc:  # noqa: BLE001
+        logging.getLogger(__name__).debug("CUDA VRAM telemetry unavailable: %s", exc)
     return {
         "cuda_available": False,
         "device_name": os.environ.get("VAANISETU_DEVICE", "cpu"),

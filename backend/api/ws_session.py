@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import json
+import logging
 import os
 import threading
 import time
@@ -616,7 +617,7 @@ class S2SSessionHandler:
                         {"type": "error", "detail": f"Unsupported control type {kind!r}"}
                     )
         except WebSocketDisconnect:
-            pass
+            logging.getLogger(__name__).debug("S2S WebSocket client disconnected cleanly")
         finally:
             self.trigger_barge_in()
             self.runtime.asr.reset_session()
@@ -665,7 +666,7 @@ class BodySizeLimitMiddleware:
                     await resp(scope, receive, send)
                     return
             except ValueError:
-                pass
+                logging.getLogger(__name__).debug("Ignoring invalid Content-Length header")
 
         received = 0
 
@@ -676,7 +677,7 @@ class BodySizeLimitMiddleware:
                 body = message.get("body", b"")
                 received += len(body)
                 if received > limit:
-                    raise _PayloadTooLargeError()
+                    raise _PayloadTooLargeError
             return message
 
         try:

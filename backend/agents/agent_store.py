@@ -601,7 +601,7 @@ class AgentStore:
             }
         )
 
-        created = self.create_agent(
+        return self.create_agent(
             {
                 "name": short_title,
                 "domain": detected_domain,
@@ -629,7 +629,6 @@ class AgentStore:
                 },
             }
         )
-        return created
 
     def record_execution(self, agent_id: str, execution: dict[str, Any]) -> None:
         with self._lock:

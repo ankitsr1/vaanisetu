@@ -16,6 +16,7 @@ import csv
 import html
 import io
 import json
+import logging
 import math
 import os
 import re
@@ -60,6 +61,10 @@ MAX_ZIP_ENTRIES = 25
 MAX_TRANSLATE_BATCH_LANGS = 5
 
 _PAN_RE = re.compile(r"\b[A-Z]{5}[0-9]{4}[A-Z]\b")
+_GSTIN_RE = re.compile(r"\b[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]\b")
+_IFSC_RE = re.compile(r"\b[A-Z]{4}0[A-Z0-9]{6}\b")
+_PINCODE_RE = re.compile(r"(?:PIN|Pin|Postal)?\s*[:\-]?\s*\b([1-9][0-9]{5})\b")
+_ALNUM_TOKEN_RE = re.compile(r"[a-z0-9]{3,}")
 _MANGLED_REDACTED_RE = re.compile(r"\[\s*REDACTED\s*[_\s]+\s*([A-Z0-9_]+)\s*\]", re.I)
 _DOC_PII_UNION_RE = re.compile(
     rf"(?P<SKIP>{_EXISTING_REDACTED_RE.pattern})"
@@ -262,6 +267,86 @@ def _validate_ooxml_zip(data: bytes, expected_member: str) -> None:
         raise DocumentValidationError(f"Invalid Office archive: {exc}", status_code=415) from exc
 
 
+def _decode_text_bytes(data: bytes, *, context: str = "Text") -> str:
+    """Decode UTF-8/UTF-8-SIG/UTF-16 BOM or clean CP1252 text bytes securely."""
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        try:
+            decoded = data.decode("utf-16")
+        except UnicodeDecodeError as exc:
+            raise DocumentValidationError(
+                f"{context} upload has malformed UTF-16 byte order", status_code=415
+            ) from exc
+    elif data.startswith(b"\xef\xbb\xbf") or b"\x00" not in data:
+        try:
+            decoded = data.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            decoded = data.decode("cp1252")
+            printable = sum(1 for c in decoded if c.isprintable() or c in "\r\n\t")
+            if decoded and (printable / len(decoded)) < 0.85:
+                raise DocumentValidationError(
+                    f"{context} upload must be valid UTF-8 or readable text",
+                    status_code=415,
+                ) from None
+    else:
+        raise DocumentValidationError(
+            f"Binary null bytes forbidden in {context.lower()} upload", status_code=415
+        )
+    return decoded
+
+
+def _format_structured_text_by_ext(decoded: str, filename: str) -> str:
+    """Convert CSV/TSV into Markdown pipe tables and JSON into clean Key: Value lines."""
+    ext = filename.lower().rsplit(".", 1)[-1] if "." in filename else ""
+    stripped = decoded.strip()
+    if not stripped:
+        return ""
+    if ext in {"csv", "tsv"}:
+        delim = "\t" if ext == "tsv" else ","
+        try:
+            rows = [
+                [cell.strip() for cell in row]
+                for row in csv.reader(io.StringIO(stripped), delimiter=delim)
+                if any(cell.strip() for cell in row)
+            ]
+        except csv.Error:
+            rows = []
+        if len(rows) >= 2 and len(rows[0]) >= 2:
+            headers = rows[0]
+            body = rows[1:]
+            tbl_md = _build_markdown_table(headers, body)
+            if len(headers) == 2:
+                kv = "\n".join(f"{r[0]}: {r[1]}" for r in body if len(r) >= 2 and r[0])
+                return f"{tbl_md}\n\n{kv}".strip()
+            return tbl_md
+    if ext == "json":
+        try:
+            parsed = json.loads(stripped)
+            lines: list[str] = []
+            if isinstance(parsed, dict):
+                for k, v in parsed.items():
+                    if isinstance(v, (str, int, float, bool)) and str(v).strip():
+                        lines.append(f"{k}: {v}")
+                    elif isinstance(v, (dict, list)):
+                        lines.append(f"{k}: {json.dumps(v, ensure_ascii=False)}")
+                if lines:
+                    return "\n".join(lines)
+            elif isinstance(parsed, list) and parsed and isinstance(parsed[0], dict):
+                hdrs = list(
+                    dict.fromkeys(
+                        k for row in parsed[:50] if isinstance(row, dict) for k in row
+                    )
+                )
+                body_rows = [
+                    [str(row.get(h, "")) if isinstance(row, dict) else "" for h in hdrs]
+                    for row in parsed[:100]
+                ]
+                if hdrs:
+                    return _build_markdown_table(hdrs, body_rows)
+        except json.JSONDecodeError:
+            pass
+    return stripped
+
+
 def detect_document_format(data: bytes, filename: str = "") -> str:
     """Validate uploaded document bytes via strict magic-byte signature verification."""
     if not data:
@@ -291,6 +376,10 @@ def detect_document_format(data: bytes, filename: str = "") -> str:
         return "webp"
     if len(data) >= 26 and data[:2] == b"BM" and ext == "bmp":
         return "bmp"
+    if data.startswith((b"II*\x00", b"MM\x00*")):
+        return "tiff"
+    if data.startswith((b"GIF87a", b"GIF89a")):
+        return "gif"
 
     if data.startswith(b"PK\x03\x04"):
         ooxml_markers = {
@@ -307,16 +396,7 @@ def detect_document_format(data: bytes, filename: str = "") -> str:
         )
 
     if ext in {"html", "htm"}:
-        if b"\x00" in data:
-            raise DocumentValidationError(
-                "Binary null bytes forbidden in HTML upload", status_code=415
-            )
-        try:
-            _ = data.decode("utf-8")
-        except UnicodeDecodeError as exc:
-            raise DocumentValidationError(
-                "HTML upload must be UTF-8 encoded", status_code=415
-            ) from exc
+        _ = _decode_text_bytes(data, context="HTML")
         return "html"
 
     if lower_head.startswith(b"<html"):
@@ -326,16 +406,7 @@ def detect_document_format(data: bytes, filename: str = "") -> str:
         )
 
     if ext in {"txt", "md", "csv", "tsv", "json"}:
-        if b"\x00" in data:
-            raise DocumentValidationError(
-                "Binary null bytes forbidden in text upload", status_code=415
-            )
-        try:
-            decoded = data.decode("utf-8")
-        except UnicodeDecodeError as exc:
-            raise DocumentValidationError(
-                "Text upload must be valid UTF-8 encoding", status_code=415
-            ) from exc
+        decoded = _decode_text_bytes(data, context="Text")
         if re.search(r"<\s*(?:script|svg|iframe|object)\b", decoded, re.I):
             raise DocumentValidationError(
                 "HTML/SVG active markup rejected in text document upload",
@@ -344,7 +415,8 @@ def detect_document_format(data: bytes, filename: str = "") -> str:
         return "text"
 
     raise DocumentValidationError(
-        "Unsupported file type. Upload PDF, PNG, JPG, WEBP, DOCX, XLSX, PPTX, HTML, or TXT/MD.",
+        "Unsupported file type. Upload PDF, PNG, JPG, WEBP, TIFF, GIF, "
+        "DOCX, XLSX, PPTX, HTML, ZIP, or TXT/MD/CSV/JSON.",
         status_code=415,
     )
 
@@ -358,12 +430,11 @@ def normalize_redacted_placeholders(text: str) -> str:
         text,
     )
     # Collapse accidental MT-emitted repeats like '[REDACTED_EMAIL] @[REDACTED_EMAIL]'
-    norm = re.sub(
+    return re.sub(
         r"(\[REDACTED_[A-Z0-9_]+\])\s*(?:@\s*)?\1",
         r"\1",
         norm,
     )
-    return norm
 
 
 def redact_document_pii(text: str) -> tuple[str, int]:
@@ -833,8 +904,10 @@ class RapidOcrBackend:
                             self._execution_provider = "CUDAExecutionProvider"
                             self._engine = eng
                             return self._engine
-                    except Exception:  # noqa: BLE001
-                        pass
+                    except Exception as cuda_exc:  # noqa: BLE001
+                        logging.getLogger(__name__).debug(
+                            "RapidOCR CUDA init fell back to CPU: %s", cuda_exc
+                        )
 
                 self._engine = RapidOCR()
                 self._execution_provider = "CPUExecutionProvider"
@@ -2104,6 +2177,217 @@ class DocumentAIProcessor:
             records, total_pages=total_pages, engine_used=engine_used, page_range=page_range
         )
 
+    def _extract_zip_content(
+        self,
+        data: bytes,
+        *,
+        domain: str,
+        page_range: str | None = None,
+        vlm_deadline: float | None = None,
+    ) -> tuple[
+        str,
+        int,
+        str,
+        dict[str, Any],
+        dict[str, Any],
+        list[dict[str, Any]],
+        list[dict[str, Any]],
+        list[dict[str, Any]],
+    ]:
+        entries = safe_extract_zip_entries(data)
+        zip_deadline = (
+            vlm_deadline if vlm_deadline is not None else compute_batch_vlm_deadline(len(entries))
+        )
+
+        def _extract_member(item: tuple[int, tuple[str, bytes]]) -> dict[str, Any]:
+            idx, (member_name, member_bytes) = item
+            sub_fmt = detect_document_format(member_bytes, member_name)
+            if sub_fmt == "zip":
+                raise DocumentValidationError(
+                    "Nested ZIP archives are not permitted", status_code=415
+                )
+            sub_res = self._extract_raw_content(
+                member_bytes,
+                fmt=sub_fmt,
+                filename=member_name,
+                domain=domain,
+                page_range=page_range,
+                vlm_deadline=zip_deadline,
+            )
+            txt, _pg, eng, qual, scene, idx_items, boxes, previews = sub_res
+            for box in boxes:
+                box["page"] = idx
+            return {
+                "idx": idx,
+                "name": member_name,
+                "text": txt,
+                "engine": eng,
+                "quality": qual,
+                "scene": scene,
+                "idx_items": idx_items,
+                "boxes": boxes,
+                "previews": previews[:1],
+            }
+
+        if len(entries) <= 1:
+            part_results = [_extract_member((1, entries[0]))]
+        else:
+            with ThreadPoolExecutor(max_workers=min(4, len(entries))) as pool:
+                part_results = list(pool.map(_extract_member, enumerate(entries, start=1)))
+
+        texts: list[str] = []
+        last_quality: dict[str, Any] = {}
+        last_scene: dict[str, Any] = {}
+        page_index: list[dict[str, Any]] = []
+        bboxes: list[dict[str, Any]] = []
+        previews: list[dict[str, Any]] = []
+        engines: list[str] = []
+        for part in part_results:
+            if part["text"]:
+                texts.append(f"## {part['name']}\n\n{part['text']}")
+            if part["quality"]:
+                last_quality = dict(part["quality"])
+            if part["scene"]:
+                last_scene = dict(part["scene"])
+            page_index.extend(part["idx_items"])
+            bboxes.extend(part["boxes"])
+            if len(previews) < MAX_PREVIEW_PAGES and part["previews"]:
+                pdict = dict(part["previews"][0])
+                pdict["page"] = part["idx"]
+                previews.append(pdict)
+            if part["engine"] and part["engine"] not in engines:
+                engines.append(part["engine"])
+
+        return (
+            "\n\n---\n\n".join(texts).strip(),
+            len(part_results),
+            engines[0] if len(engines) == 1 else "zip_parallel_batch",
+            last_quality,
+            last_scene,
+            page_index,
+            bboxes[:MAX_BBOX_ITEMS],
+            previews,
+        )
+
+    def _extract_image_content(
+        self,
+        data: bytes,
+        *,
+        fmt: str,
+        filename: str,
+        domain: str,
+        vlm_deadline: float | None = None,
+    ) -> tuple[
+        str,
+        int,
+        str,
+        dict[str, Any],
+        dict[str, Any],
+        list[dict[str, Any]],
+        list[dict[str, Any]],
+        list[dict[str, Any]],
+    ]:
+        try:
+            with Image.open(io.BytesIO(data)) as im:
+                n_frames = min(MAX_DOC_PAGES, int(getattr(im, "n_frames", 1)))
+                if fmt != "tiff" or n_frames <= 1:
+                    enhanced, q_report = enhance_document_image(im)
+                    q_dict = q_report.to_dict()
+                    text, engine, bboxes = self._run_ocr_with_boxes(
+                        enhanced, page=1, already_enhanced=True
+                    )
+                    cat = classify_document_category(
+                        text, fmt=fmt, domain=domain, ocr_engine=engine
+                    )
+                    vlm_out = (
+                        self._vlm_caller(enhanced, cat)
+                        if self._vlm_caller is not None
+                        else (
+                            _route_openai_vlm_endpoint(
+                                image=enhanced, category=cat, deadline=vlm_deadline
+                            )
+                            if _should_invoke_vlm(
+                                text=text, boxes=bboxes, quality=q_dict, category=cat
+                            )
+                            else None
+                        )
+                    )
+                    scene_details: dict[str, Any] = {}
+                    if vlm_out and str(vlm_out.get("text", "")).strip():
+                        text = str(vlm_out["text"]).strip()
+                        engine = str(vlm_out.get("engine_used", engine))
+                        raw_scene = vlm_out.get("scene_details")
+                        if isinstance(raw_scene, dict) and raw_scene:
+                            scene_details = raw_scene
+                        vlm_boxes = vlm_out.get("vlm_boxes") or []
+                        if not bboxes:
+                            bboxes = (
+                                list(vlm_boxes)
+                                if isinstance(vlm_boxes, list) and vlm_boxes
+                                else self._synthesize_text_bboxes(text, page=1, confidence=0.9)
+                            )
+                    if cat == "GENERAL_PICTURE" and not scene_details:
+                        scene_details = _build_local_scene_details(
+                            text, quality=q_dict, filename=filename
+                        )
+                        if not text.strip():
+                            text = str(scene_details["scene_summary"])
+                    if not bboxes and text.strip():
+                        bboxes = self._synthesize_text_bboxes(text, page=1, confidence=0.82)
+                    preview_dict = _image_to_preview_dict(1, enhanced)
+                    enhanced.close()
+                    return (
+                        text.strip(),
+                        1,
+                        engine,
+                        q_dict,
+                        scene_details,
+                        [_score_page_relevance(text, page_num=1, fmt=fmt)],
+                        bboxes[:MAX_BBOX_ITEMS],
+                        [preview_dict],
+                    )
+
+                # Multi-frame scanned TIFF: decode sequentially O(1) RAM per frame
+                tiff_texts: list[str] = []
+                tiff_boxes: list[dict[str, Any]] = []
+                tiff_previews: list[dict[str, Any]] = []
+                tiff_index: list[dict[str, Any]] = []
+                last_q: dict[str, Any] = {}
+                last_eng = "rapidocr_onnx"
+                for f_idx in range(n_frames):
+                    im.seek(f_idx)
+                    enhanced, q_report = enhance_document_image(im)
+                    last_q = q_report.to_dict()
+                    ftxt, last_eng, fboxes = self._run_ocr_with_boxes(
+                        enhanced, page=f_idx + 1, already_enhanced=True
+                    )
+                    if ftxt.strip():
+                        tiff_texts.append(ftxt.strip())
+                    tiff_boxes.extend(fboxes)
+                    tiff_index.append(
+                        _score_page_relevance(ftxt, page_num=f_idx + 1, fmt=fmt)
+                    )
+                    if f_idx < MAX_PREVIEW_PAGES:
+                        tiff_previews.append(_image_to_preview_dict(f_idx + 1, enhanced))
+                    enhanced.close()
+                joined_tiff = "\n\n".join(tiff_texts).strip()
+                if not tiff_boxes and joined_tiff:
+                    tiff_boxes = self._synthesize_text_bboxes(joined_tiff, page=1)
+                return (
+                    joined_tiff,
+                    n_frames,
+                    last_eng,
+                    last_q,
+                    {},
+                    tiff_index,
+                    tiff_boxes[:MAX_BBOX_ITEMS],
+                    tiff_previews,
+                )
+        except Exception as exc:
+            raise DocumentValidationError(
+                f"Corrupted or unreadable image payload: {exc}", status_code=400
+            ) from exc
+
     def _extract_raw_content(
         self,
         data: bytes,
@@ -2128,7 +2412,8 @@ class DocumentAIProcessor:
                 data, domain=domain, page_range=page_range, vlm_deadline=vlm_deadline
             )
         if fmt == "text":
-            txt = data.decode("utf-8").strip()
+            decoded = _decode_text_bytes(data, context="Text")
+            txt = _format_structured_text_by_ext(decoded, filename)
             return (
                 txt,
                 1,
@@ -2141,7 +2426,7 @@ class DocumentAIProcessor:
             )
         if fmt == "html":
             parser = _SafeHtmlExtractor()
-            parser.feed(data.decode("utf-8"))
+            parser.feed(_decode_text_bytes(data, context="HTML"))
             parser.close()
             txt = parser.get_text()
             return (
@@ -2154,8 +2439,13 @@ class DocumentAIProcessor:
                 self._synthesize_text_bboxes(txt, page=1, confidence=0.97),
                 [],
             )
-        if fmt == "docx":
-            txt, pg, eng = _extract_docx_bytes(data)
+        office_extractors = {
+            "docx": _extract_docx_bytes,
+            "xlsx": _extract_xlsx_bytes,
+            "pptx": _extract_pptx_bytes,
+        }
+        if fmt in office_extractors:
+            txt, pg, eng = office_extractors[fmt](data)
             return (
                 txt,
                 pg,
@@ -2166,88 +2456,9 @@ class DocumentAIProcessor:
                 self._synthesize_text_bboxes(txt, page=1, confidence=0.97),
                 [],
             )
-        if fmt == "xlsx":
-            txt, pg, eng = _extract_xlsx_bytes(data)
-            return (
-                txt,
-                pg,
-                eng,
-                {},
-                {},
-                [_score_page_relevance(txt, page_num=1, fmt=fmt)],
-                self._synthesize_text_bboxes(txt, page=1, confidence=0.97),
-                [],
-            )
-        if fmt == "pptx":
-            txt, pg, eng = _extract_pptx_bytes(data)
-            return (
-                txt,
-                pg,
-                eng,
-                {},
-                {},
-                [_score_page_relevance(txt, page_num=1, fmt=fmt)],
-                self._synthesize_text_bboxes(txt, page=1, confidence=0.97),
-                [],
-            )
-        try:
-            with Image.open(io.BytesIO(data)) as im:
-                enhanced, q_report = enhance_document_image(im)
-                q_dict = q_report.to_dict()
-                text, engine, bboxes = self._run_ocr_with_boxes(
-                    enhanced, page=1, already_enhanced=True
-                )
-                cat = classify_document_category(
-                    text, fmt=fmt, domain=domain, ocr_engine=engine
-                )
-                vlm_out = (
-                    self._vlm_caller(enhanced, cat)
-                    if self._vlm_caller is not None
-                    else (
-                        _route_openai_vlm_endpoint(
-                            image=enhanced, category=cat, deadline=vlm_deadline
-                        )
-                        if _should_invoke_vlm(
-                            text=text, boxes=bboxes, quality=q_dict, category=cat
-                        )
-                        else None
-                    )
-                )
-                scene_details: dict[str, Any] = {}
-                if vlm_out and str(vlm_out.get("text", "")).strip():
-                    text = str(vlm_out["text"]).strip()
-                    engine = str(vlm_out.get("engine_used", engine))
-                    raw_scene = vlm_out.get("scene_details")
-                    if isinstance(raw_scene, dict) and raw_scene:
-                        scene_details = raw_scene
-                    vlm_boxes = vlm_out.get("vlm_boxes") or []
-                    if not bboxes:
-                        if isinstance(vlm_boxes, list) and vlm_boxes:
-                            bboxes = list(vlm_boxes)
-                        else:
-                            bboxes = self._synthesize_text_bboxes(text, page=1, confidence=0.9)
-                if cat == "GENERAL_PICTURE" and not scene_details:
-                    scene_details = _build_local_scene_details(
-                        text, quality=q_dict, filename=filename
-                    )
-                    if not text.strip():
-                        text = str(scene_details["scene_summary"])
-                if not bboxes and text.strip():
-                    bboxes = self._synthesize_text_bboxes(text, page=1, confidence=0.82)
-                return (
-                    text.strip(),
-                    1,
-                    engine,
-                    q_dict,
-                    scene_details,
-                    [_score_page_relevance(text, page_num=1, fmt=fmt)],
-                    bboxes[:MAX_BBOX_ITEMS],
-                    [_image_to_preview_dict(1, enhanced)],
-                )
-        except Exception as exc:
-            raise DocumentValidationError(
-                f"Corrupted or unreadable image payload: {exc}", status_code=400
-            ) from exc
+        return self._extract_image_content(
+            data, fmt=fmt, filename=filename, domain=domain, vlm_deadline=vlm_deadline
+        )
 
     def _translate_single_segment(
         self,
@@ -2662,6 +2873,66 @@ class DocumentAIProcessor:
             mt_stage=mt_stage,
             tts_stage=tts_stage,
             extracted_tuple=extracted,
+        )
+
+    def process_document_or_zip(
+        self,
+        *,
+        data: bytes,
+        filename: str = "document.txt",
+        target_lang: str = "hi",
+        domain: str = "general",
+        schema_mode: str = "auto",
+        page_range: str | None = None,
+        redact_pii: bool = True,
+        translate: bool = True,
+        generate_audio: bool = False,
+        mt_stage: BaseMT | None = None,
+        tts_stage: BaseTTS | None = None,
+        vlm_deadline: float | None = None,
+    ) -> DocumentAnalysisResult:
+        """Process either a single document or a multi-document ZIP bundle cleanly."""
+        if data.startswith(b"PK\x03\x04") and filename.lower().endswith(".zip"):
+            t0 = time.perf_counter()
+            schema_clean = resolve_schema_mode(schema_mode)
+            domain_clean = domain.strip().lower()
+            tone_domain = (
+                "general"
+                if domain_clean in {"picture", "scene", "id", "id_kyc"}
+                else domain
+            )
+            self.tone_adapter.parse_domain(tone_domain)
+            self.resolver.resolve(target_lang)
+            extracted = self._extract_zip_content(
+                data, domain=domain_clean, page_range=page_range, vlm_deadline=vlm_deadline
+            )
+            return self._finalize_extracted_to_result(
+                t0=t0,
+                fmt="zip",
+                filename=filename,
+                target_lang=target_lang,
+                domain_clean=domain_clean,
+                schema_clean=schema_clean,
+                redact_pii=redact_pii,
+                translate=translate,
+                generate_audio=generate_audio,
+                mt_stage=mt_stage,
+                tts_stage=tts_stage,
+                extracted_tuple=extracted,
+            )
+        return self.process_document(
+            data=data,
+            filename=filename,
+            target_lang=target_lang,
+            domain=domain,
+            schema_mode=schema_mode,
+            page_range=page_range,
+            redact_pii=redact_pii,
+            translate=translate,
+            generate_audio=generate_audio,
+            mt_stage=mt_stage,
+            tts_stage=tts_stage,
+            vlm_deadline=vlm_deadline,
         )
 
 
@@ -3551,144 +3822,143 @@ def _norm_key(key: str) -> str:
     return re.sub(r"[^a-z0-9]+", "_", key.strip().lower()).strip("_")
 
 
+def _match_field_kv_or_table(
+    norm_name: str,
+    candidate_keys: list[str],
+    kv_norm: dict[str, tuple[str, str]],
+    tables: list[dict[str, Any]],
+) -> tuple[str | None, float, str]:
+    """Match schema field directly against extracted KV pairs or tables."""
+    for ck in candidate_keys:
+        if ck in kv_norm and kv_norm[ck][1].strip():
+            val = kv_norm[ck][1].strip()
+            return val, 0.96, f"{kv_norm[ck][0]}: {val}"
+
+    name_words = [w for w in re.split(r"[_\s]+", norm_name) if len(w) >= 3]
+    for k_norm, (orig_k, orig_v) in kv_norm.items():
+        if not orig_v.strip():
+            continue
+        if norm_name in k_norm or k_norm in norm_name or (
+            name_words and all(w in k_norm for w in name_words)
+        ):
+            val = orig_v.strip()
+            return val, 0.88, f"{orig_k}: {val}"
+
+    for tbl in tables:
+        hdrs = [str(h) for h in tbl.get("headers", [])]
+        for row in tbl.get("rows", []):
+            if len(row) >= 2:
+                rk = _norm_key(str(row[0]))
+                rv = str(row[1]).strip()
+                if rv and any(ck and ck in rk for ck in candidate_keys):
+                    return rv, 0.85, f"{row[0]}: {rv}"
+            for ci, header in enumerate(hdrs):
+                if ci < len(row) and str(row[ci]).strip():
+                    hk = _norm_key(header)
+                    if any(ck and ck in hk for ck in candidate_keys):
+                        val = str(row[ci]).strip()
+                        return val, 0.82, f"{header}: {val}"
+    return None, 0.0, ""
+
+
+def _match_field_pattern_or_line(
+    raw_name: str,
+    desc: str,
+    norm_name: str,
+    raw_text: str,
+    redact_pii: bool,
+) -> tuple[str | None, float, str]:
+    """Fallback schema field matcher using precompiled Indian patterns and line keys."""
+    if "gstin" in norm_name:
+        m = _GSTIN_RE.search(raw_text)
+        if m:
+            return m.group(0), 0.94, m.group(0)
+    elif "ifsc" in norm_name:
+        m = _IFSC_RE.search(raw_text)
+        if m:
+            return m.group(0), 0.92, m.group(0)
+    elif "pin_code" in norm_name or "pincode" in norm_name:
+        m = _PINCODE_RE.search(raw_text)
+        if m:
+            return m.group(1), 0.84, m.group(0).strip()
+    elif "pan_number" in norm_name:
+        m = _PAN_RE.search(raw_text)
+        if m and not redact_pii:
+            return m.group(0), 0.93, m.group(0)
+        if "[REDACTED_PAN]" in raw_text:
+            return "[REDACTED_PAN]", 0.91, "[REDACTED_PAN]"
+    elif "aadhaar" in norm_name and "[REDACTED_AADHAAR]" in raw_text:
+        return "[REDACTED_AADHAAR]", 0.91, "[REDACTED_AADHAAR]"
+
+    desc_tokens = [
+        t
+        for t in _ALNUM_TOKEN_RE.findall(f"{raw_name} {desc}".lower())
+        if t not in _QA_STOPWORDS
+    ][:4]
+    if desc_tokens:
+        for ln in raw_text.splitlines():
+            kv_m = _KV_LINE_RE.match(ln.strip())
+            if kv_m:
+                lk = _norm_key(kv_m.group(1))
+                if any(dt in lk for dt in desc_tokens):
+                    return kv_m.group(2).strip(), 0.78, ln.strip()
+    return None, 0.0, ""
+
+
+def _locate_field_bbox(
+    matched_val: str | None,
+    candidate_keys: list[str],
+    bounding_boxes: list[dict[str, Any]],
+) -> tuple[int | None, list[float] | None]:
+    if not matched_val:
+        return None, None
+    needle = matched_val.lower()
+    for box in bounding_boxes:
+        btxt = str(box.get("text", "")).lower()
+        fk = _norm_key(str(box.get("field_key", "")))
+        if (needle and needle in btxt) or (fk and fk in candidate_keys):
+            raw_bbox = box.get("bbox")
+            coords = (
+                [float(x) for x in raw_bbox]
+                if isinstance(raw_bbox, list) and len(raw_bbox) == 4
+                else None
+            )
+            return int(box.get("page", 1)), coords
+    return None, None
+
+
 def _extract_field_from_analysis(
     spec: dict[str, Any],
     *,
     analysis: DocumentAnalysisResult,
     redact_pii: bool,
+    kv_norm_cache: dict[str, tuple[str, str]] | None = None,
 ) -> dict[str, Any]:
     raw_name = str(spec.get("name", "")).strip()
     desc = str(spec.get("description", "")).strip()
     field_type = str(spec.get("type", "string")).strip().lower() or "string"
     norm_name = _norm_key(raw_name)
     aliases = _FIELD_ALIAS_MAP.get(norm_name, ())
-
-    kv_norm = {_norm_key(k): (k, v) for k, v in analysis.fields.items()}
-    matched_val: str | None = None
-    confidence = 0.0
-    snippet = ""
-
-    # 1. Direct normalized KV key or exact alias hit
     candidate_keys = [norm_name, *(_norm_key(a) for a in aliases)]
-    for ck in candidate_keys:
-        if ck in kv_norm and kv_norm[ck][1].strip():
-            matched_val = kv_norm[ck][1].strip()
-            confidence = 0.96
-            snippet = f"{kv_norm[ck][0]}: {matched_val}"
-            break
+    kv_norm = (
+        kv_norm_cache
+        if kv_norm_cache is not None
+        else {_norm_key(k): (k, v) for k, v in analysis.fields.items()}
+    )
 
-    # 2. Substring match over extracted KV keys & table cells
+    matched_val, confidence, snippet = _match_field_kv_or_table(
+        norm_name, candidate_keys, kv_norm, analysis.tables
+    )
     if matched_val is None:
-        name_words = [w for w in re.split(r"[_\s]+", norm_name) if len(w) >= 3]
-        for k_norm, (orig_k, orig_v) in kv_norm.items():
-            if not orig_v.strip():
-                continue
-            if norm_name in k_norm or k_norm in norm_name or (
-                name_words and all(w in k_norm for w in name_words)
-            ):
-                matched_val = orig_v.strip()
-                confidence = 0.88
-                snippet = f"{orig_k}: {matched_val}"
-                break
-
-    if matched_val is None and analysis.tables:
-        for tbl in analysis.tables:
-            hdrs = [str(h) for h in tbl.get("headers", [])]
-            rows = tbl.get("rows", [])
-            for r in rows:
-                if len(r) >= 2:
-                    rk = _norm_key(str(r[0]))
-                    rv = str(r[1]).strip()
-                    if rv and any(ck and ck in rk for ck in candidate_keys):
-                        matched_val = rv
-                        confidence = 0.85
-                        snippet = f"{r[0]}: {rv}"
-                        break
-                for ci, h in enumerate(hdrs):
-                    if ci < len(r) and str(r[ci]).strip():
-                        hk = _norm_key(h)
-                        if any(ck and ck in hk for ck in candidate_keys):
-                            matched_val = str(r[ci]).strip()
-                            confidence = 0.82
-                            snippet = f"{h}: {matched_val}"
-                            break
-                if matched_val is not None:
-                    break
-            if matched_val is not None:
-                break
-
-    # 3. Pattern/line fallback from scrubbed raw_text (never fabricate missing values!)
-    if matched_val is None:
-        lines = [ln.strip() for ln in analysis.raw_text.splitlines() if ln.strip()]
-        if "gstin" in norm_name:
-            m = re.search(r"\b[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]\b", analysis.raw_text)
-            if m:
-                matched_val = m.group(0)
-                confidence = 0.94
-                snippet = matched_val
-        elif "ifsc" in norm_name:
-            m = re.search(r"\b[A-Z]{4}0[A-Z0-9]{6}\b", analysis.raw_text)
-            if m:
-                matched_val = m.group(0)
-                confidence = 0.92
-                snippet = matched_val
-        elif "pin_code" in norm_name or "pincode" in norm_name:
-            m = re.search(r"(?:PIN|Pin|Postal)?\s*[:\-]?\s*\b([1-9][0-9]{5})\b", analysis.raw_text)
-            if m:
-                matched_val = m.group(1)
-                confidence = 0.84
-                snippet = m.group(0).strip()
-        elif "pan_number" in norm_name:
-            m = _PAN_RE.search(analysis.raw_text)
-            if m and not redact_pii:
-                matched_val = m.group(0)
-                confidence = 0.93
-                snippet = matched_val
-            elif "[REDACTED_PAN]" in analysis.raw_text:
-                matched_val = "[REDACTED_PAN]"
-                confidence = 0.91
-                snippet = "[REDACTED_PAN]"
-        elif "aadhaar" in norm_name and "[REDACTED_AADHAAR]" in analysis.raw_text:
-            matched_val = "[REDACTED_AADHAAR]"
-            confidence = 0.91
-            snippet = "[REDACTED_AADHAAR]"
-
-        if matched_val is None:
-            desc_tokens = [
-                t
-                for t in re.findall(r"[a-z0-9]{3,}", f"{raw_name} {desc}".lower())
-                if t not in _QA_STOPWORDS
-            ]
-            for ln in lines:
-                kv_m = _KV_LINE_RE.match(ln)
-                if kv_m:
-                    lk = _norm_key(kv_m.group(1))
-                    if any(dt in lk for dt in desc_tokens[:4]):
-                        matched_val = kv_m.group(2).strip()
-                        confidence = 0.78
-                        snippet = ln
-                        break
+        matched_val, confidence, snippet = _match_field_pattern_or_line(
+            raw_name, desc, norm_name, analysis.raw_text, redact_pii
+        )
 
     if matched_val is not None and redact_pii:
-        matched_val, _ = redact_document_pii(matched_val)
-        matched_val = normalize_redacted_placeholders(matched_val)
-        snippet, _ = redact_document_pii(snippet)
-        snippet = normalize_redacted_placeholders(snippet)
+        matched_val = normalize_redacted_placeholders(redact_document_pii(matched_val)[0])
+        snippet = normalize_redacted_placeholders(redact_document_pii(snippet)[0])
 
-    page: int | None = None
-    bbox: list[float] | None = None
-    if matched_val:
-        needle = matched_val.lower()
-        for box in analysis.bounding_boxes:
-            btxt = str(box.get("text", "")).lower()
-            fk = _norm_key(str(box.get("field_key", "")))
-            if (needle and needle in btxt) or (fk and fk in candidate_keys):
-                page = int(box.get("page", 1))
-                raw_bbox = box.get("bbox")
-                if isinstance(raw_bbox, list) and len(raw_bbox) == 4:
-                    bbox = [float(x) for x in raw_bbox]
-                break
-
+    page, bbox = _locate_field_bbox(matched_val, candidate_keys, analysis.bounding_boxes)
     return {
         "name": raw_name,
         "type": field_type,
@@ -3790,7 +4060,7 @@ def extract_structured_schema(
         if cleaned_fields:
             schema_list = cleaned_fields
 
-    analysis = processor.process_document(
+    analysis = processor.process_document_or_zip(
         data=data,
         filename=filename,
         target_lang=target_lang,
@@ -3810,8 +4080,14 @@ def extract_structured_schema(
         schema_list = [dict(f) for f in inferred_tpl["fields"]]
         auto_inferred_template = True
 
+    kv_norm_cache = {_norm_key(k): (k, v) for k, v in analysis.fields.items()}
     details = [
-        _extract_field_from_analysis(spec, analysis=analysis, redact_pii=redact_pii)
+        _extract_field_from_analysis(
+            spec,
+            analysis=analysis,
+            redact_pii=redact_pii,
+            kv_norm_cache=kv_norm_cache,
+        )
         for spec in schema_list
     ]
     extracted = {item["name"]: item["value"] for item in details}
@@ -3938,8 +4214,8 @@ def classify_document_custom(
 ) -> dict[str, Any]:
     """Classify an uploaded document into caller-defined or default categories with confidence."""
     t0 = time.perf_counter()
-    cat_list = categories if categories else [dict(c) for c in _DEFAULT_CLASSIFY_CATEGORIES]
-    analysis = processor.process_document(
+    cat_list = categories or [dict(c) for c in _DEFAULT_CLASSIFY_CATEGORIES]
+    analysis = processor.process_document_or_zip(
         data=data,
         filename=filename,
         target_lang="en",
@@ -3985,7 +4261,7 @@ def split_document_bundle(
 ) -> dict[str, Any]:
     """Split a multi-page PDF or ZIP bundle into contiguous classified document segments."""
     t0 = time.perf_counter()
-    cat_list = categories if categories else [dict(c) for c in _DEFAULT_CLASSIFY_CATEGORIES]
+    cat_list = categories or [dict(c) for c in _DEFAULT_CLASSIFY_CATEGORIES]
     page_items: list[dict[str, Any]] = []
     redacted_total = 0
 
@@ -4163,7 +4439,7 @@ def translate_document_batch(
 
     parsed_domain = processor.tone_adapter.parse_domain(domain).value
     if data:
-        src_doc = processor.process_document(
+        src_doc = processor.process_document_or_zip(
             data=data,
             filename=filename,
             target_lang=clean_targets[0],

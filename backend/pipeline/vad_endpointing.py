@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import math
 import os
 import struct
@@ -86,8 +87,8 @@ class EphemeralShmAudioScratch:
                             handle.write(b"\x00" * size)
                             handle.flush()
                     path.unlink(missing_ok=True)
-            except OSError:
-                pass
+            except OSError as exc:
+                logging.getLogger(__name__).debug("SHM wipe unlink skipped for %s: %s", path, exc)
 
 
 @dataclass

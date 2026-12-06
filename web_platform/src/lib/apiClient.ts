@@ -114,7 +114,7 @@ export function getClientId(): string {
   }
 }
 
-export function clearStaleBackendOverride(): void {
+function clearStaleBackendOverride(): void {
   try {
     localStorage.removeItem(STORAGE_KEYS.backendWsOverride);
     localStorage.removeItem(STORAGE_KEYS.legacyFlutterBackend);

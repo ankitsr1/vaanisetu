@@ -6,6 +6,7 @@ with zero large model weights saved inside the repository workspace.
 
 from __future__ import annotations
 
+import logging
 import os
 import re
 import tarfile
@@ -16,7 +17,6 @@ from collections import OrderedDict
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext, suppress
-from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -142,16 +142,6 @@ class LicenseMode(StrEnum):
 
     OPEN = "open"
     COMMERCIAL_CLEAN = "commercial_clean"
-
-
-@dataclass(frozen=True)
-class ProfileMetadata:
-    """Resolved backend hardware profile and commercial license posture."""
-
-    profile: RuntimeProfile
-    license_mode: LicenseMode
-    cache_dir: Path
-    peak_vram_budget_gb: float
 
 
 def parse_runtime_profile(raw: str | None) -> RuntimeProfile:
@@ -527,8 +517,10 @@ class MithiFlashStreamingTTS(BaseTTS):
             try:
                 with stream_ctx, torch.inference_mode():
                     _ = self._tts.synthesize(warm_text, lang=warm_lang, voice="charvi")
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as exc:  # noqa: BLE001
+                logging.getLogger(__name__).debug(
+                    "Mithi TTS warmup skipped for lang=%s: %s", warm_lang, exc
+                )
         return self._tts
 
     def synthesize_stream(
@@ -690,8 +682,8 @@ def _gpu_total_vram_gb() -> float:
         if torch.cuda.is_available():
             props = torch.cuda.get_device_properties(0)
             return float(props.total_memory) / (1024.0**3)
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as exc:  # noqa: BLE001
+        logging.getLogger(__name__).debug("CUDA total VRAM lookup unavailable: %s", exc)
     return 0.0
 
 

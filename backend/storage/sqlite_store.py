@@ -335,14 +335,15 @@ class VaaniStateStore:
             conn = self._connect()
             try:
                 counts = {}
-                for tbl in (
-                    "preferences",
-                    "agents",
-                    "agent_insights",
-                    "campaigns",
-                    "clone_profiles",
-                ):
-                    row = conn.execute(f"SELECT COUNT(*) AS n FROM {tbl}").fetchone()
+                count_queries = (
+                    ("preferences", "SELECT COUNT(*) AS n FROM preferences"),
+                    ("agents", "SELECT COUNT(*) AS n FROM agents"),
+                    ("agent_insights", "SELECT COUNT(*) AS n FROM agent_insights"),
+                    ("campaigns", "SELECT COUNT(*) AS n FROM campaigns"),
+                    ("clone_profiles", "SELECT COUNT(*) AS n FROM clone_profiles"),
+                )
+                for tbl, stmt in count_queries:
+                    row = conn.execute(stmt).fetchone()
                     counts[tbl] = int(row["n"]) if row is not None else 0
                 return {
                     "engine": "sqlite3",

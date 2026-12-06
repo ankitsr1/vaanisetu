@@ -98,7 +98,7 @@ def wait_for_services_ready(
                 ts_fresh = False
                 if raw_ts:
                     try:
-                        parsed_ts = datetime.fromisoformat(raw_ts.replace("Z", "+00:00"))
+                        parsed_ts = datetime.fromisoformat(raw_ts)
                         if parsed_ts.tzinfo is None:
                             parsed_ts = parsed_ts.replace(tzinfo=UTC)
                         ts_fresh = parsed_ts >= wait_started_utc
