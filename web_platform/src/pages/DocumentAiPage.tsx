@@ -53,10 +53,13 @@ export const DocumentAiPage: React.FC = () => {
   const lastFileKeyRef = useRef('');
   const clientOptBadgeRef = useRef('');
   const activeDocReqRef = useRef<AbortController | null>(null);
+  const speakAbortRef = useRef<AbortController | null>(null);
+  const fileDropTokenRef = useRef(0);
 
   useEffect(() => {
     return () => {
       activeDocReqRef.current?.abort();
+      speakAbortRef.current?.abort();
     };
   }, []);
 
@@ -77,7 +80,9 @@ export const DocumentAiPage: React.FC = () => {
       if (lastFileKeyRef.current && lastFileKeyRef.current !== nextKey && backendStatus === 'live') {
         lastFileKeyRef.current = nextKey;
         const sample = DOC_SAMPLES[selectedTemplate] ?? DOC_SAMPLES['OPD Prescription'];
-        let cancelled = false;
+        activeDocReqRef.current?.abort();
+        const ctrl = new AbortController();
+        activeDocReqRef.current = ctrl;
         void api
           .processDocument(lastFile, {
             targetLang,
@@ -87,9 +92,10 @@ export const DocumentAiPage: React.FC = () => {
             pillar,
             templateId: detectedTemplateId || 'auto',
             extractedMarkdown: extractedMd,
+            signal: ctrl.signal,
           })
           .then((res) => {
-            if (cancelled) return;
+            if (ctrl.signal.aborted || activeDocReqRef.current !== ctrl) return;
             const md = String(res.markdown || res.raw_text || extractedMd);
             const tx = String(res.translated_markdown || res.translated_text || '');
             const schemaEntries = Object.entries((res.extracted as Record<string, unknown>) || {});
@@ -108,12 +114,11 @@ export const DocumentAiPage: React.FC = () => {
             }
           })
           .catch((err) => {
-            if (!cancelled) {
-              toast(err instanceof Error ? err.message : 'Unable to refresh uploaded file translation');
-            }
+            if (ctrl.signal.aborted || isAbortError(err)) return;
+            toast(err instanceof Error ? err.message : 'Unable to refresh uploaded file translation');
           });
         return () => {
-          cancelled = true;
+          ctrl.abort();
         };
       }
       return;
@@ -137,28 +142,30 @@ export const DocumentAiPage: React.FC = () => {
       return;
     }
     if (backendStatus === 'live') {
-      let cancelled = false;
+      const ctrl = new AbortController();
       void api
-        .translateStudioText({
-          text: rawForRedact,
-          src_lang: 'en',
-          target_lang: targetLang,
-          mode: 'translate',
-          domain: sample.domain,
-          tone: 'polite',
-        })
+        .translateStudioText(
+          {
+            text: rawForRedact,
+            src_lang: 'en',
+            target_lang: targetLang,
+            mode: 'translate',
+            domain: sample.domain,
+            tone: 'polite',
+          },
+          ctrl.signal,
+        )
         .then((res) => {
-          if (!cancelled && res.output_text) {
+          if (!ctrl.signal.aborted && res.output_text) {
             setTranslatedMd(res.output_text);
           }
         })
         .catch((err) => {
-          if (!cancelled) {
-            setTranslatedMd(`${rawForRedact}\n\n[${tgtMeta.nativeName} · ${err instanceof Error ? err.message : 'Translation pending'}]`);
-          }
+          if (ctrl.signal.aborted || isAbortError(err)) return;
+          setTranslatedMd(`${rawForRedact}\n\n[${tgtMeta.nativeName} · ${err instanceof Error ? err.message : 'Translation pending'}]`);
         });
       return () => {
-        cancelled = true;
+        ctrl.abort();
       };
     }
     setTranslatedMd(`${rawForRedact}\n\n[${tgtMeta.nativeName} · ${tgtMeta.name} Output]`);
@@ -398,7 +405,11 @@ export const DocumentAiPage: React.FC = () => {
 
   const handleFile = async (file?: File) => {
     if (!file) return;
+    fileDropTokenRef.current += 1;
+    const dropToken = fileDropTokenRef.current;
+    activeDocReqRef.current?.abort();
     const prep = await preprocessImageForOcr(file);
+    if (fileDropTokenRef.current !== dropToken) return;
     const readyFile = prep.file;
     lastFileKeyRef.current = `${readyFile.name}:${readyFile.size}:${targetLang}:${String(redactPii)}:${String(translateDoc)}`;
     setDetectedTemplateId('');
@@ -453,6 +464,7 @@ export const DocumentAiPage: React.FC = () => {
 
   const handleStopSpeaking = () => {
     speakSessionRef.current += 1;
+    speakAbortRef.current?.abort();
     audio.stopPlayback();
     setSpeakingState('idle');
   };
@@ -474,15 +486,21 @@ export const DocumentAiPage: React.FC = () => {
 
     if (backendStatus === 'live') {
       const sessionId = ++speakSessionRef.current;
+      speakAbortRef.current?.abort();
+      const speakCtrl = new AbortController();
+      speakAbortRef.current = speakCtrl;
       setSpeakingState('loading');
       toast(`Synthesizing 24 kHz ${tgtMeta.nativeName} voice...`);
       try {
         for (let i = 0; i < chunks.length; i++) {
-          if (speakSessionRef.current !== sessionId) return;
-          const blob = await api.speakDocument({ text: chunks[i], target_lang: targetLang });
-          if (speakSessionRef.current !== sessionId) return;
+          if (speakSessionRef.current !== sessionId || speakCtrl.signal.aborted) return;
+          const blob = await api.speakDocument(
+            { text: chunks[i], target_lang: targetLang },
+            speakCtrl.signal,
+          );
+          if (speakSessionRef.current !== sessionId || speakCtrl.signal.aborted) return;
           const buf = await blob.arrayBuffer();
-          if (speakSessionRef.current !== sessionId) return;
+          if (speakSessionRef.current !== sessionId || speakCtrl.signal.aborted) return;
           setSpeakingState('playing');
           const isLast = i === chunks.length - 1;
           await audio.playWavBuffer(buf, () => {
@@ -494,6 +512,10 @@ export const DocumentAiPage: React.FC = () => {
         toast(`Reading document aloud in ${tgtMeta.name} (24 kHz)`);
         return;
       } catch (err) {
+        if (speakCtrl.signal.aborted || isAbortError(err)) {
+          setSpeakingState('idle');
+          return;
+        }
         setSpeakingState('idle');
         toast(err instanceof Error ? `Read Aloud error: ${err.message}` : 'Read Aloud synthesis failed');
         return;

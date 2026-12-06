@@ -566,48 +566,60 @@ export class VaaniApiClient {
     }
   }
 
-  async exportDocument(payload: {
-    export_format: string;
-    filename: string;
-    target_lang: string;
-    target_language_name: string;
-    doc_category?: string;
-    markdown: string;
-    csv?: string;
-    fields?: Record<string, string>;
-  }): Promise<Blob> {
+  async exportDocument(
+    payload: {
+      export_format: string;
+      filename: string;
+      target_lang: string;
+      target_language_name: string;
+      doc_category?: string;
+      markdown: string;
+      csv?: string;
+      fields?: Record<string, string>;
+    },
+    signal?: AbortSignal,
+  ): Promise<Blob> {
     return this.requestBlob(
       '/v1/documents/export',
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
+        signal,
       },
       45000,
     );
   }
 
-  async qaDocument(payload: {
-    extracted_markdown: string;
-    translated_markdown: string;
-    question: string;
-    target_lang: string;
-    speak_answer: boolean;
-  }): Promise<{ answer: string; confidence?: number; audio_wav_b64?: string }> {
+  async qaDocument(
+    payload: {
+      extracted_markdown: string;
+      translated_markdown: string;
+      question: string;
+      target_lang: string;
+      speak_answer: boolean;
+    },
+    signal?: AbortSignal,
+  ): Promise<{ answer: string; confidence?: number; audio_wav_b64?: string }> {
     return this.requestJson('/v1/documents/qa', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
+      signal,
     });
   }
 
-  async speakDocument(payload: { text: string; target_lang: string; speaker?: string }): Promise<Blob> {
+  async speakDocument(
+    payload: { text: string; target_lang: string; speaker?: string },
+    signal?: AbortSignal,
+  ): Promise<Blob> {
     return this.requestBlob(
       '/v1/documents/speak',
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
+        signal,
       },
       60000,
     );
@@ -714,18 +726,22 @@ export class VaaniApiClient {
     });
   }
 
-  async translateStudioText(payload: {
-    text: string;
-    src_lang: string;
-    target_lang: string;
-    mode: string;
-    domain: string;
-    tone: string;
-  }): Promise<{ output_text: string; latin_transliteration: string; mt_ms: number }> {
+  async translateStudioText(
+    payload: {
+      text: string;
+      src_lang: string;
+      target_lang: string;
+      mode: string;
+      domain: string;
+      tone: string;
+    },
+    signal?: AbortSignal,
+  ): Promise<{ output_text: string; latin_transliteration: string; mt_ms: number }> {
     return this.requestJson('/api/v1/studio/translate-text', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
+      signal,
     });
   }
 

@@ -25,6 +25,7 @@ from backend.pipeline.document_ai import (
     answer_document_question,
     build_exported_document,
     classify_document_custom,
+    compute_batch_vlm_deadline,
     detect_document_format,
     extract_structured_schema,
     get_document_workflow_templates,
@@ -345,6 +346,7 @@ def create_document_ai_router(
                 rt = await asyncio.to_thread(runtime_getter)
                 if raw_bytes.startswith(b"PK\x03\x04") and fname.lower().endswith(".zip"):
                     zip_entries = await asyncio.to_thread(safe_extract_zip_entries, raw_bytes)
+                    zip_vlm_deadline = compute_batch_vlm_deadline(len(zip_entries))
 
                     def _process_zip_item(entry: tuple[str, bytes]) -> dict[str, Any]:
                         entry_name, entry_bytes = entry
@@ -360,6 +362,7 @@ def create_document_ai_router(
                             generate_audio=False,
                             mt_stage=rt.mt,
                             tts_stage=rt.tts,
+                            vlm_deadline=zip_vlm_deadline,
                         )
                         return sub_res.to_dict(output_format=fmt_norm)
 
@@ -513,6 +516,7 @@ def create_document_ai_router(
                         elif fmt == "zip":
                             entries = safe_extract_zip_entries(raw_bytes)
                             total_entries = len(entries)
+                            zip_vlm_deadline = compute_batch_vlm_deadline(total_entries)
 
                             def _run_entry(item: tuple[int, tuple[str, bytes]]) -> dict[str, Any]:
                                 idx, (entry_name, entry_bytes) = item
@@ -528,6 +532,7 @@ def create_document_ai_router(
                                     generate_audio=False,
                                     mt_stage=rt.mt,
                                     tts_stage=rt.tts,
+                                    vlm_deadline=zip_vlm_deadline,
                                 )
                                 sub_dict = sub_res.to_dict(output_format=fmt_norm)
                                 previews = sub_dict.get("page_previews") or []

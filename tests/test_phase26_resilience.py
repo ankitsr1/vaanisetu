@@ -736,3 +736,65 @@ def test_pdf_lazy_worker_o1_memory_and_vlm_bounded_semaphore_budget(
     assert all(r is not None and r.get("engine_used") == "glm_ocr_http" for r in results)
     assert peak_active == 1
     assert _VLM_CONCURRENCY_SEM._value == 1  # noqa: SLF001
+
+    # 4. >5-page scanned PDF chunks reuse a shared fitz handle per worker chunk
+    pdf_big = fitz.open()
+    for idx in range(7):
+        pg = pdf_big.new_page(width=612, height=792)
+        if idx % 2 == 0:
+            pg.draw_rect(fitz.Rect(30, 30, 240, 120), color=(0, 0, 0), fill=(0.9, 0.9, 0.9))
+        else:
+            pg.insert_text((40, 80), f"Native Page {idx + 1} GSTIN 27AAACP1234A1Z5 Total 500")
+    big_bytes = pdf_big.tobytes()
+    pdf_big.close()
+
+    shared_handle_pages: list[tuple[int, bool]] = []
+
+    def _spy_shared_doc(
+        self: DocumentAIProcessor, item: dict[str, Any], **kwargs: Any
+    ) -> dict[str, Any]:
+        shared_handle_pages.append((int(item["page"]), kwargs.get("open_doc") is not None))
+        return orig_worker(self, item, **kwargs)
+
+    monkeypatch.setattr(DocumentAIProcessor, "_process_pdf_work_item", _spy_shared_doc)
+    monkeypatch.setattr(
+        "backend.pipeline.document_ai._route_openai_vlm_endpoint",
+        lambda **_kw: {"text": "chunk ok", "engine_used": "glm_ocr_http"},
+    )
+    big_recs = list(proc.iter_pdf_page_records(big_bytes, domain="general"))
+    assert len(big_recs) == 7
+    shared_tail = [has_doc for pg_num, has_doc in sorted(shared_handle_pages) if pg_num >= 2]
+    assert all(shared_tail)
+
+    # 5. >4 blurry IDs inside one ZIP share a non-None VLM deadline across parallel workers
+    zip_buf = io.BytesIO()
+    png_buf = io.BytesIO()
+    Image.new("RGB", (640, 400), (242, 242, 242)).save(png_buf, format="PNG")
+    img_bytes = png_buf.getvalue()
+    with zipfile.ZipFile(zip_buf, "w") as zf:
+        for idx in range(5):
+            zf.writestr(f"id_{idx}.png", img_bytes)
+
+    seen_deadlines: list[float | None] = []
+
+    def _spy_vlm_zip(**kw: Any) -> dict[str, Any]:
+        seen_deadlines.append(kw.get("deadline"))
+        return {"text": "ID Aadhaar 7992 7398 7135", "engine_used": "glm_ocr_http"}
+
+    monkeypatch.setattr(
+        "backend.pipeline.document_ai._route_openai_vlm_endpoint", _spy_vlm_zip
+    )
+    monkeypatch.setattr("backend.pipeline.document_ai._should_invoke_vlm", lambda **_kw: True)
+    app = create_app(runtime=build_mock_runtime())
+    hdrs = {"Origin": "https://vaanisetu.pages.dev", "X-VaaniSetu-Client-Id": "zip-vlm-budget"}
+    with TestClient(app) as client:
+        zresp = client.post(
+            "/v1/documents/process",
+            files={"file": ("ids_5.zip", zip_buf.getvalue(), "application/zip")},
+            data={"target_lang": "en", "translate": "false"},
+            headers=hdrs,
+        )
+    assert zresp.status_code == 200
+    assert len(seen_deadlines) == 5
+    assert all(d is not None for d in seen_deadlines)
+    assert len({round(float(d), 2) for d in seen_deadlines if d is not None}) == 1

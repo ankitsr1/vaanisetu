@@ -1367,6 +1367,21 @@ _VLM_CONCURRENCY_SEM = threading.BoundedSemaphore(1)
 DEFAULT_VLM_BATCH_BUDGET_S = 45.0
 
 
+def compute_batch_vlm_deadline(item_count: int = 1) -> float:
+    """Compute monotonic VLM deadline for multi-page PDF or multi-doc ZIP batches."""
+    try:
+        base_budget = float(
+            os.environ.get("VAANISETU_BATCH_VLM_BUDGET_S", str(DEFAULT_VLM_BATCH_BUDGET_S))
+        )
+    except ValueError:
+        base_budget = DEFAULT_VLM_BATCH_BUDGET_S
+    if item_count <= 4:
+        effective = max(5.0, base_budget)
+    else:
+        effective = min(max(12.0, base_budget * 1.25), 90.0)
+    return time.monotonic() + effective
+
+
 def _route_openai_vlm_endpoint(
     *,
     image: Image.Image,
@@ -1634,6 +1649,7 @@ class DocumentAIProcessor:
         item: dict[str, Any],
         *,
         pdf_bytes: bytes | None = None,
+        open_doc: Any | None = None,
         domain: str = "general",
         include_preview: bool = True,
         vlm_deadline: float | None = None,
@@ -1650,10 +1666,18 @@ class DocumentAIProcessor:
         used_ocr = False
         txt = native_text
 
-        if pdf_bytes is not None and raw_scan_img is None and (needs_ocr or include_preview):
-            import fitz  # noqa: PLC0415
+        if (
+            (open_doc is not None or pdf_bytes is not None)
+            and raw_scan_img is None
+            and (needs_ocr or include_preview)
+        ):
+            w_doc = open_doc
+            owns_doc = False
+            if w_doc is None and pdf_bytes is not None:
+                import fitz  # noqa: PLC0415
 
-            w_doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+                w_doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+                owns_doc = True
             try:
                 pg = w_doc[page_num - 1]
                 prect = pg.rect
@@ -1665,11 +1689,17 @@ class DocumentAIProcessor:
                         else min(300, max(160, int((2400.0 * 72.0) / max_pts)))
                     )
                     pix = pg.get_pixmap(dpi=scan_dpi)
-                    mode = "RGB" if pix.n < 4 else "RGBA"
-                    raw_scan_img = Image.frombytes(
-                        mode, (pix.width, pix.height), pix.samples
-                    ).convert("RGB")
-                    pix = None
+                    if pix.width * pix.height > 1_200_000 and hasattr(pix, "tobytes"):
+                        jpg_bytes = pix.tobytes("jpeg", jpg_quality=90)
+                        pix = None
+                        with Image.open(io.BytesIO(jpg_bytes)) as jimg:
+                            raw_scan_img = jimg.convert("RGB")
+                    else:
+                        mode = "RGB" if pix.n < 4 else "RGBA"
+                        raw_scan_img = Image.frombytes(
+                            mode, (pix.width, pix.height), pix.samples
+                        ).convert("RGB")
+                        pix = None
                 elif include_preview and preview_img is None:
                     prev_dpi = min(110, max(72, int((900.0 * 72.0) / max_pts)))
                     pix = pg.get_pixmap(dpi=prev_dpi)
@@ -1679,7 +1709,8 @@ class DocumentAIProcessor:
                     ).convert("RGB")
                     pix = None
             finally:
-                w_doc.close()
+                if owns_doc and w_doc is not None:
+                    w_doc.close()
 
         if needs_ocr and raw_scan_img is not None:
             enhanced, q_report = enhance_document_image(raw_scan_img)
@@ -1745,12 +1776,46 @@ class DocumentAIProcessor:
             "used_ocr": used_ocr,
         }
 
+    def _process_pdf_chunk(
+        self,
+        chunk_items: list[dict[str, Any]],
+        *,
+        pdf_bytes: bytes,
+        domain: str = "general",
+        vlm_deadline: float | None = None,
+    ) -> list[dict[str, Any]]:
+        """Process a chunk of PDF pages sharing one fitz handle while keeping O(1) RAM."""
+        needs_doc = any(
+            bool(it.get("needs_ocr")) or bool(it.get("include_preview")) for it in chunk_items
+        )
+        w_doc: Any | None = None
+        if needs_doc:
+            import fitz  # noqa: PLC0415
+
+            w_doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+        try:
+            return [
+                self._process_pdf_work_item(
+                    it,
+                    pdf_bytes=pdf_bytes,
+                    open_doc=w_doc,
+                    domain=domain,
+                    include_preview=bool(it["include_preview"]),
+                    vlm_deadline=vlm_deadline,
+                )
+                for it in chunk_items
+            ]
+        finally:
+            if w_doc is not None:
+                w_doc.close()
+
     def iter_pdf_page_records(
         self,
         data: bytes,
         *,
         domain: str = "general",
         page_range: str | None = None,
+        vlm_deadline: float | None = None,
     ) -> Iterator[tuple[dict[str, Any], int]]:
         """Yield per-page PDF records progressively, parallelizing multi-page OCR/VLM safely."""
         try:
@@ -1842,10 +1907,11 @@ class DocumentAIProcessor:
             finally:
                 doc.close()
 
-            batch_budget_s = float(
-                os.environ.get("VAANISETU_BATCH_VLM_BUDGET_S", str(DEFAULT_VLM_BATCH_BUDGET_S))
+            effective_deadline = (
+                vlm_deadline
+                if vlm_deadline is not None
+                else compute_batch_vlm_deadline(len(work_items))
             )
-            vlm_deadline = time.monotonic() + max(5.0, batch_budget_s)
             if len(work_items) <= 1:
                 for it in work_items:
                     yield (
@@ -1854,27 +1920,37 @@ class DocumentAIProcessor:
                             pdf_bytes=data,
                             domain=domain,
                             include_preview=bool(it["include_preview"]),
-                            vlm_deadline=vlm_deadline,
+                            vlm_deadline=effective_deadline,
                         ),
                         page_count,
                     )
                 return
 
-            workers = min(4, len(work_items))
+            if len(work_items) > 5:
+                tail = work_items[1:]
+                chunk_size = max(2, min(4, (len(tail) + 2) // 3))
+                chunks: list[list[dict[str, Any]]] = [
+                    [work_items[0]],
+                    *(tail[i : i + chunk_size] for i in range(0, len(tail), chunk_size)),
+                ]
+            else:
+                chunks = [[it] for it in work_items]
+
+            workers = min(4, len(chunks))
             with ThreadPoolExecutor(max_workers=workers) as pool:
                 futures = [
                     pool.submit(
-                        self._process_pdf_work_item,
-                        it,
+                        self._process_pdf_chunk,
+                        ch,
                         pdf_bytes=data,
                         domain=domain,
-                        include_preview=bool(it["include_preview"]),
-                        vlm_deadline=vlm_deadline,
+                        vlm_deadline=effective_deadline,
                     )
-                    for it in work_items
+                    for ch in chunks
                 ]
                 for fut in futures:
-                    yield fut.result(), page_count
+                    for rec in fut.result():
+                        yield rec, page_count
         except DocumentValidationError:
             raise
         except ImportError as exc:
@@ -1932,14 +2008,21 @@ class DocumentAIProcessor:
             ) from exc
 
     def _extract_pdf_page_records(
-        self, data: bytes, *, domain: str = "general", page_range: str | None = None
+        self,
+        data: bytes,
+        *,
+        domain: str = "general",
+        page_range: str | None = None,
+        vlm_deadline: float | None = None,
     ) -> tuple[list[dict[str, Any]], int, str]:
         """Extract ordered per-page text, OCR/VLM engine, quality, bboxes & previews."""
         records: list[dict[str, Any]] = []
         total_pages = 1
         engine_used = "pdf_native"
         used_ocr = False
-        for rec, total in self.iter_pdf_page_records(data, domain=domain, page_range=page_range):
+        for rec, total in self.iter_pdf_page_records(
+            data, domain=domain, page_range=page_range, vlm_deadline=vlm_deadline
+        ):
             total_pages = total
             if rec.get("used_ocr"):
                 used_ocr = True
@@ -1998,7 +2081,12 @@ class DocumentAIProcessor:
         )
 
     def _extract_pdf(
-        self, data: bytes, *, domain: str = "general", page_range: str | None = None
+        self,
+        data: bytes,
+        *,
+        domain: str = "general",
+        page_range: str | None = None,
+        vlm_deadline: float | None = None,
     ) -> tuple[
         str,
         int,
@@ -2010,7 +2098,7 @@ class DocumentAIProcessor:
         list[dict[str, Any]],
     ]:
         records, total_pages, engine_used = self._extract_pdf_page_records(
-            data, domain=domain, page_range=page_range
+            data, domain=domain, page_range=page_range, vlm_deadline=vlm_deadline
         )
         return self._assemble_pdf_records(
             records, total_pages=total_pages, engine_used=engine_used, page_range=page_range
@@ -2024,6 +2112,7 @@ class DocumentAIProcessor:
         filename: str,
         domain: str,
         page_range: str | None = None,
+        vlm_deadline: float | None = None,
     ) -> tuple[
         str,
         int,
@@ -2035,7 +2124,9 @@ class DocumentAIProcessor:
         list[dict[str, Any]],
     ]:
         if fmt == "pdf":
-            return self._extract_pdf(data, domain=domain, page_range=page_range)
+            return self._extract_pdf(
+                data, domain=domain, page_range=page_range, vlm_deadline=vlm_deadline
+            )
         if fmt == "text":
             txt = data.decode("utf-8").strip()
             return (
@@ -2113,7 +2204,9 @@ class DocumentAIProcessor:
                     self._vlm_caller(enhanced, cat)
                     if self._vlm_caller is not None
                     else (
-                        _route_openai_vlm_endpoint(image=enhanced, category=cat)
+                        _route_openai_vlm_endpoint(
+                            image=enhanced, category=cat, deadline=vlm_deadline
+                        )
                         if _should_invoke_vlm(
                             text=text, boxes=bboxes, quality=q_dict, category=cat
                         )
@@ -2538,6 +2631,7 @@ class DocumentAIProcessor:
         generate_audio: bool = False,
         mt_stage: BaseMT | None = None,
         tts_stage: BaseTTS | None = None,
+        vlm_deadline: float | None = None,
     ) -> DocumentAnalysisResult:
         """Ingest, enhance, classify, OCR/VLM, validate checksums, redact PII & translate."""
         t0 = time.perf_counter()
@@ -2548,7 +2642,12 @@ class DocumentAIProcessor:
         self.tone_adapter.parse_domain(tone_domain)
         self.resolver.resolve(target_lang)
         extracted = self._extract_raw_content(
-            data, fmt=fmt, filename=filename, domain=domain_clean, page_range=page_range
+            data,
+            fmt=fmt,
+            filename=filename,
+            domain=domain_clean,
+            page_range=page_range,
+            vlm_deadline=vlm_deadline,
         )
         return self._finalize_extracted_to_result(
             t0=t0,
@@ -3892,6 +3991,7 @@ def split_document_bundle(
 
     if data.startswith(b"PK\x03\x04") and filename.lower().endswith(".zip"):
         entries = safe_extract_zip_entries(data)
+        zip_vlm_deadline = compute_batch_vlm_deadline(len(entries))
 
         def _proc_zip_entry(entry: tuple[int, tuple[str, bytes]]) -> tuple[int, dict[str, Any]]:
             idx, (entry_name, entry_bytes) = entry
@@ -3902,6 +4002,7 @@ def split_document_bundle(
                 redact_pii=redact_pii,
                 translate=False,
                 generate_audio=False,
+                vlm_deadline=zip_vlm_deadline,
             )
             return sub_res.redacted_count, {
                 "page": idx,
