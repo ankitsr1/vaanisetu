@@ -4,6 +4,7 @@ param(
     [int]$LocalPort = 8000,
     [switch]$PinKv,
     [switch]$SkipDnsRoute,
+    [switch]$AutoZone,
     [switch]$DryRun
 )
 
@@ -14,6 +15,29 @@ $ConfigPath = Join-Path $CfDir "$TunnelName-config.yml"
 $CertPath = Join-Path $CfDir "cert.pem"
 $KvNamespaceId = "3221229a1b084f6eb2fe9ca437fc77d3"
 
+function Find-CloudflareActiveZones {
+    try {
+        $zonesJson = @'
+import os, pathlib, json, tomllib, urllib.request
+cfg = pathlib.Path(os.environ.get('USERPROFILE', '')) / 'AppData/Roaming/xdg.config/.wrangler/config/default.toml'
+if not cfg.is_file():
+    print('[]')
+else:
+    tok = tomllib.loads(cfg.read_text(encoding='utf-8')).get('oauth_token', '')
+    if not tok:
+        print('[]')
+    else:
+        req = urllib.request.Request('https://api.cloudflare.com/client/v4/zones', headers={'Authorization': f'Bearer {tok}'})
+        res = json.loads(urllib.request.urlopen(req, timeout=10).read()).get('result', [])
+        print(json.dumps([{'name': z.get('name'), 'status': z.get('status'), 'id': z.get('id')} for z in res]))
+'@ | python - 2>$null
+        if ([string]::IsNullOrWhiteSpace($zonesJson)) { return @() }
+        return ($zonesJson | ConvertFrom-Json)
+    } catch {
+        return @()
+    }
+}
+
 if (-not (Get-Command cloudflared -ErrorAction SilentlyContinue)) {
     Write-Error "cloudflared CLI not found. Install via: winget install -e --id Cloudflare.cloudflared"
     exit 1
@@ -23,11 +47,24 @@ if ([string]::IsNullOrWhiteSpace($Hostname)) {
     $Hostname = $env:CLOUDFLARED_PUBLIC_HOSTNAME
 }
 
+$DetectedZones = @()
+if ($AutoZone -or $DryRun -or [string]::IsNullOrWhiteSpace($Hostname)) {
+    $DetectedZones = @(Find-CloudflareActiveZones)
+    if ($AutoZone -and [string]::IsNullOrWhiteSpace($Hostname)) {
+        $activeZone = $DetectedZones | Where-Object { $_.status -eq "active" } | Select-Object -First 1
+        if ($activeZone) {
+            $Hostname = "api.$($activeZone.name)"
+        }
+    }
+}
+
 Write-Host "[VaaniSetu Tunnel Setup] Target Named Tunnel '$TunnelName' -> http://127.0.0.1:$LocalPort" -ForegroundColor Cyan
 if ($DryRun) {
+    $zoneNames = if ($DetectedZones.Count -gt 0) { ($DetectedZones | ForEach-Object { "$($_.name) ($($_.status))" }) -join ", " } else { "none (add custom domain on Cloudflare DNS first)" }
     Write-Host "  Config Output : $ConfigPath"
     Write-Host "  Cert Present  : $(Test-Path $CertPath)"
-    Write-Host "  Hostname      : $(if ($Hostname) { $Hostname } else { '<supply -Hostname api.yourdomain.com>' })"
+    Write-Host "  CF DNS Zones  : $zoneNames"
+    Write-Host "  Hostname      : $(if ($Hostname) { $Hostname } else { '<supply -Hostname api.yourdomain.com or -AutoZone once zone is active>' })"
     exit 0
 }
 

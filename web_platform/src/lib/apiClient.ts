@@ -123,6 +123,13 @@ export function clearStaleBackendOverride(): void {
   }
 }
 
+export function isAbortError(err: unknown): boolean {
+  if (typeof DOMException !== 'undefined' && err instanceof DOMException && err.name === 'AbortError') {
+    return true;
+  }
+  return err instanceof Error && (err.name === 'AbortError' || err.message.toLowerCase().includes('aborted'));
+}
+
 async function fetchWithTimeout(
   url: string,
   init: RequestInit = {},
@@ -306,8 +313,9 @@ export class VaaniApiClient {
       'X-VaaniSetu-Client-Id': getClientId(),
       ...(init.headers as Record<string, string> | undefined),
     };
+    const extSignal = init.signal ?? undefined;
     const attempt = async (base: string) => {
-      const resp = await fetchWithTimeout(`${base}${path}`, { ...init, headers }, timeoutMs);
+      const resp = await fetchWithTimeout(`${base}${path}`, { ...init, headers }, timeoutMs, extSignal);
       if (!resp.ok) {
         let msg = `Request returned HTTP ${resp.status}`;
         try {
@@ -324,7 +332,13 @@ export class VaaniApiClient {
     try {
       return await attempt(this.httpBase);
     } catch (err) {
-      const healed = await discoverBackendFromKV();
+      if (extSignal?.aborted || isAbortError(err)) {
+        throw err instanceof Error ? err : new DOMException('Aborted', 'AbortError');
+      }
+      const healed = await discoverBackendFromKV(extSignal);
+      if (extSignal?.aborted) {
+        throw new DOMException('Aborted', 'AbortError');
+      }
       if (healed && healed.httpUrl !== this.httpBase) {
         this.httpBase = healed.httpUrl;
         this.onBackendChange?.(healed);
@@ -383,6 +397,7 @@ export class VaaniApiClient {
       pillar: string;
       templateId?: string;
       extractedMarkdown?: string;
+      signal?: AbortSignal;
     },
   ): Promise<Record<string, unknown>> {
     const fd = new FormData();
@@ -397,7 +412,7 @@ export class VaaniApiClient {
       fd.append('target_langs', JSON.stringify([opts.targetLang]));
       fd.append('domain', opts.domain);
       fd.append('redact_pii', String(opts.redactPii));
-      return this.requestJson('/v1/documents/translate-batch', { method: 'POST', body: fd }, 60000);
+      return this.requestJson('/v1/documents/translate-batch', { method: 'POST', body: fd, signal: opts.signal }, 60000);
     }
 
     if (!file) {
@@ -411,21 +426,21 @@ export class VaaniApiClient {
       if (opts.templateId) {
         fd.append('template_id', opts.templateId);
       }
-      return this.requestJson('/v1/documents/extract', { method: 'POST', body: fd }, 60000);
+      return this.requestJson('/v1/documents/extract', { method: 'POST', body: fd, signal: opts.signal }, 60000);
     }
     if (opts.pillar === 'classify') {
       fd.append('redact_pii', String(opts.redactPii));
-      return this.requestJson('/v1/documents/classify', { method: 'POST', body: fd }, 45000);
+      return this.requestJson('/v1/documents/classify', { method: 'POST', body: fd, signal: opts.signal }, 45000);
     }
     if (opts.pillar === 'split') {
       fd.append('redact_pii', String(opts.redactPii));
-      return this.requestJson('/v1/documents/split', { method: 'POST', body: fd }, 60000);
+      return this.requestJson('/v1/documents/split', { method: 'POST', body: fd, signal: opts.signal }, 60000);
     }
     fd.append('target_lang', opts.targetLang);
     fd.append('domain', opts.domain);
     fd.append('redact_pii', String(opts.redactPii));
     fd.append('translate', String(opts.translate));
-    return this.requestJson('/v1/documents/process', { method: 'POST', body: fd }, 60000);
+    return this.requestJson('/v1/documents/process', { method: 'POST', body: fd, signal: opts.signal }, 60000);
   }
 
   async processDocumentStream(
@@ -435,6 +450,7 @@ export class VaaniApiClient {
       domain: string;
       redactPii: boolean;
       translate: boolean;
+      signal?: AbortSignal;
     },
     onPage?: (pageEv: {
       page: number;
@@ -478,7 +494,7 @@ export class VaaniApiClient {
     try {
       const resp = await this.requestWithSelfHeal(
         '/v1/documents/process-stream',
-        { method: 'POST', body: fd },
+        { method: 'POST', body: fd, signal: opts.signal },
         120000,
       );
       const ctype = (resp.headers.get('content-type') || '').toLowerCase();
@@ -486,43 +502,65 @@ export class VaaniApiClient {
         return (await resp.json()) as Record<string, unknown>;
       }
       const reader = resp.body.getReader();
+      const onStreamAbort = () => {
+        void reader.cancel();
+      };
+      if (opts.signal?.aborted) {
+        void reader.cancel();
+        throw new DOMException('Aborted', 'AbortError');
+      }
+      opts.signal?.addEventListener('abort', onStreamAbort, { once: true });
       const decoder = new TextDecoder();
       let buffer = '';
       let finalResult: Record<string, unknown> | null = null;
 
-      while (true) {
-        const { value, done } = await reader.read();
-        if (value) {
-          buffer += decoder.decode(value, { stream: !done });
+      try {
+        while (true) {
+          if (opts.signal?.aborted) {
+            throw new DOMException('Aborted', 'AbortError');
+          }
+          const { value, done } = await reader.read();
+          if (value) {
+            buffer += decoder.decode(value, { stream: !done });
+          }
+          const parts = buffer.split(/\r?\n\r?\n/);
+          buffer = parts.pop() || '';
+          for (const block of parts) {
+            const parsed = parseSseBlock(block);
+            if (!parsed) continue;
+            if (parsed.eventName === 'page') {
+              onPage?.(parsed.dataObj as Parameters<NonNullable<typeof onPage>>[0]);
+            } else if (parsed.eventName === 'error') {
+              throw new Error(String(parsed.dataObj.detail || 'Streaming document error'));
+            } else if (parsed.eventName === 'complete') {
+              finalResult = parsed.dataObj;
+            }
+          }
+          if (done) break;
         }
-        const parts = buffer.split(/\r?\n\r?\n/);
-        buffer = parts.pop() || '';
-        for (const block of parts) {
-          const parsed = parseSseBlock(block);
-          if (!parsed) continue;
-          if (parsed.eventName === 'page') {
-            onPage?.(parsed.dataObj as Parameters<NonNullable<typeof onPage>>[0]);
-          } else if (parsed.eventName === 'error') {
-            throw new Error(String(parsed.dataObj.detail || 'Streaming document error'));
-          } else if (parsed.eventName === 'complete') {
-            finalResult = parsed.dataObj;
+        if (buffer.trim()) {
+          const tail = parseSseBlock(buffer);
+          if (tail?.eventName === 'complete') finalResult = tail.dataObj;
+          else if (tail?.eventName === 'error') {
+            throw new Error(String(tail.dataObj.detail || 'Streaming document error'));
           }
         }
-        if (done) break;
-      }
-      if (buffer.trim()) {
-        const tail = parseSseBlock(buffer);
-        if (tail?.eventName === 'complete') finalResult = tail.dataObj;
-        else if (tail?.eventName === 'error') {
-          throw new Error(String(tail.dataObj.detail || 'Streaming document error'));
-        }
+      } finally {
+        opts.signal?.removeEventListener('abort', onStreamAbort);
+        reader.releaseLock();
       }
       if (finalResult) return finalResult;
-      return await this.processDocument(file, { ...opts, pillar: 'parse', translate: opts.translate });
+      if (opts.signal?.aborted) {
+        throw new DOMException('Aborted', 'AbortError');
+      }
+      return await this.processDocument(file, { ...opts, pillar: 'parse', translate: opts.translate, signal: opts.signal });
     } catch (err) {
+      if (opts.signal?.aborted || isAbortError(err)) {
+        throw err instanceof Error ? err : new DOMException('Aborted', 'AbortError');
+      }
       const msg = err instanceof Error ? err.message : '';
       if (msg.includes('HTTP 404') || msg.includes('HTTP 405')) {
-        return this.processDocument(file, { ...opts, pillar: 'parse', translate: opts.translate });
+        return this.processDocument(file, { ...opts, pillar: 'parse', translate: opts.translate, signal: opts.signal });
       }
       throw err;
     }

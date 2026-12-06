@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import io
 import json
+import threading
+import time
 import wave
 import zipfile
 from typing import Any
@@ -17,6 +19,7 @@ from backend.api.ws_stream import create_app
 from backend.core.hometown_resolver import HometownResolver
 from backend.core.model_gateway import InferenceGateway
 from backend.pipeline.document_ai import (
+    _VLM_CONCURRENCY_SEM,
     DocumentAIProcessor,
     DocumentValidationError,
     _align_fields_to_bboxes,
@@ -601,3 +604,135 @@ def test_sse_stream_redacts_page_pii_and_rejects_corrupt_or_encrypted_docs_clean
     proc = DocumentAIProcessor()
     proc.process_document(data=buf.getvalue(), filename="once.png", translate=False)
     assert enhance_calls == 1
+
+
+def test_pdf_lazy_worker_o1_memory_and_vlm_bounded_semaphore_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify O(1) lazy per-worker PDF rendering, VLM deadline cutoff, and BoundedSemaphore(1)."""
+    # 1. Mixed scanned + native 3-page PDF renders rasters lazily inside workers
+    pdf_doc = fitz.open()
+    p1 = pdf_doc.new_page(width=612, height=792)
+    p1.draw_rect(fitz.Rect(40, 40, 260, 120), color=(0, 0, 0), fill=(0.92, 0.92, 0.92))
+    p2 = pdf_doc.new_page(width=612, height=792)
+    p2.insert_text(
+        (50, 80),
+        "Tax Invoice GSTIN 27AAACP1234A1Z5 Total INR 1,250.00 Verified Native Page 2",
+    )
+    p3 = pdf_doc.new_page(width=612, height=792)
+    p3.draw_rect(fitz.Rect(40, 40, 260, 120), color=(0, 0, 0), fill=(0.88, 0.88, 0.88))
+    pdf_bytes = pdf_doc.tobytes()
+    pdf_doc.close()
+
+    proc = DocumentAIProcessor()
+    observed_items: list[tuple[int, bool, bool]] = []
+    orig_worker = DocumentAIProcessor._process_pdf_work_item
+
+    def _spy_worker(
+        self: DocumentAIProcessor, item: dict[str, Any], **kwargs: Any
+    ) -> dict[str, Any]:
+        observed_items.append(
+            (int(item["page"]), "scan_img" in item, "preview_img" in item)
+        )
+        return orig_worker(self, item, **kwargs)
+
+    monkeypatch.setattr(DocumentAIProcessor, "_process_pdf_work_item", _spy_worker)
+    records = list(proc.iter_pdf_page_records(pdf_bytes, domain="finance"))
+    assert len(records) == 3
+    assert [(pg, False, False) for pg in (1, 2, 3)] == sorted(observed_items)
+    assert "27AAACP1234A1Z5" in records[1][0]["text"]
+    assert records[1][0]["engine_used"] == "pymupdf_native"
+
+    # 2. Expired deadline exits _route_openai_vlm_endpoint before any HTTP request
+    monkeypatch.setenv("VAANISETU_GLM_OCR_URL", "http://127.0.0.1:59999/v1")
+    from PIL import Image  # noqa: PLC0415
+
+    sample_im = Image.new("RGB", (320, 200), (240, 240, 240))
+    called_http = False
+
+    def _fail_if_called(*_a: Any, **_kw: Any) -> Any:
+        nonlocal called_http
+        called_http = True
+        raise AssertionError("httpx.Client must not run after deadline")
+
+    monkeypatch.setattr("httpx.Client", _fail_if_called)
+    assert (
+        _route_openai_vlm_endpoint(
+            image=sample_im,
+            category="ID_AADHAAR",
+            deadline=time.monotonic() - 1.0,
+        )
+        is None
+    )
+    assert called_http is False
+
+    # 3. _VLM_CONCURRENCY_SEM serializes concurrent GPU VLM requests (peak active == 1)
+    lock = threading.Lock()
+    active_vlm = 0
+    peak_active = 0
+
+    class _FakeHttpResp:
+        status_code = 200
+
+        def json(self) -> dict[str, Any]:
+            return {
+                "choices": [
+                    {
+                        "message": {
+                            "content": json.dumps(
+                                {
+                                    "markdown": "Aadhaar Card",
+                                    "fields": {"name": "Asha Devi"},
+                                }
+                            )
+                        }
+                    }
+                ]
+            }
+
+    class _FakeHttpxClient:
+        def __init__(self, **_kw: Any) -> None:
+            pass
+
+        def __enter__(self) -> _FakeHttpxClient:
+            return self
+
+        def __exit__(self, *_args: Any) -> bool:
+            return False
+
+        def post(self, *_a: Any, **_kw: Any) -> _FakeHttpResp:
+            nonlocal active_vlm, peak_active
+            with lock:
+                active_vlm += 1
+                peak_active = max(peak_active, active_vlm)
+            try:
+                time.sleep(0.06)
+                return _FakeHttpResp()
+            finally:
+                with lock:
+                    active_vlm -= 1
+
+    monkeypatch.setattr("httpx.Client", _FakeHttpxClient)
+    results: list[dict[str, Any] | None] = []
+    threads = [
+        threading.Thread(
+            target=lambda: results.append(
+                _route_openai_vlm_endpoint(
+                    image=sample_im,
+                    category="ID_AADHAAR",
+                    timeout_s=5.0,
+                    deadline=time.monotonic() + 10.0,
+                )
+            )
+        )
+        for _ in range(3)
+    ]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=10.0)
+
+    assert len(results) == 3
+    assert all(r is not None and r.get("engine_used") == "glm_ocr_http" for r in results)
+    assert peak_active == 1
+    assert _VLM_CONCURRENCY_SEM._value == 1  # noqa: SLF001

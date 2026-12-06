@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import subprocess
+import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -156,6 +157,27 @@ def test_named_tunnel_converges_without_15s_stale_kv_and_scripts_hardened(monkey
     setup_ps1 = (ROOT_DIR / "scripts" / "setup_named_tunnel.ps1").read_text(encoding="utf-8")
     assert "cloudflared tunnel route dns" in setup_ps1
     assert "vaanisetu-rtx" in setup_ps1
+    assert "Find-CloudflareActiveZones" in setup_ps1
+    assert "-AutoZone" in setup_ps1
+    if sys.platform == "win32":
+        ps_res = subprocess.run(  # noqa: S603
+            [
+                "powershell",
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                str(ROOT_DIR / "scripts" / "setup_named_tunnel.ps1"),
+                "-AutoZone",
+                "-DryRun",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=20,
+            check=False,
+        )
+        assert ps_res.returncode == 0
+        assert "[VaaniSetu Tunnel Setup]" in ps_res.stdout
 
     vc_ps1 = (ROOT_DIR / "scripts" / "start_vc_demo.ps1").read_text(encoding="utf-8")
     assert "Wait-TunnelHealthy" in vc_ps1

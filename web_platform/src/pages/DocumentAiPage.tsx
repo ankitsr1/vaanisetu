@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Check, Code2, UploadCloud } from 'lucide-react';
 import { LANGUAGES_23, getLanguageMeta } from '../data/languages';
 import { usePlatform } from '../context/PlatformContext';
+import { isAbortError } from '../lib/apiClient';
 import { preprocessImageForOcr } from '../lib/imagePreprocess';
 import { DocBBoxField, DocResultAndExportPanel } from '../components/doc/DocResultAndExportPanel';
 import {
@@ -51,6 +52,13 @@ export const DocumentAiPage: React.FC = () => {
   const speakSessionRef = useRef(0);
   const lastFileKeyRef = useRef('');
   const clientOptBadgeRef = useRef('');
+  const activeDocReqRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => {
+      activeDocReqRef.current?.abort();
+    };
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -258,6 +266,9 @@ export const DocumentAiPage: React.FC = () => {
   };
 
   const executePillar = async (nextPillar: DocPillar, overrideFile?: File | null) => {
+    activeDocReqRef.current?.abort();
+    const reqCtrl = new AbortController();
+    activeDocReqRef.current = reqCtrl;
     setPillar(nextPillar);
     const fileToSend = overrideFile !== undefined ? overrideFile : lastFile;
     const sample = activeSample;
@@ -283,8 +294,10 @@ export const DocumentAiPage: React.FC = () => {
                 domain: sample.domain,
                 redactPii,
                 translate: translateDoc,
+                signal: reqCtrl.signal,
               },
               (pageEv) => {
+                if (reqCtrl.signal.aborted) return;
                 if (pageEv.preview?.data_b64) {
                   setPagePreviewUrl(
                     `data:${String(pageEv.preview.mime || 'image/jpeg')};base64,${String(pageEv.preview.data_b64)}`,
@@ -321,13 +334,20 @@ export const DocumentAiPage: React.FC = () => {
                 pillar: nextPillar,
                 templateId: fileToSend ? detectedTemplateId || 'auto' : sample.templateId,
                 extractedMarkdown: textPayload,
+                signal: reqCtrl.signal,
               },
             );
+        if (reqCtrl.signal.aborted || activeDocReqRef.current !== reqCtrl) return;
         const banner = applyBackendPillarResult(nextPillar, res, sample, Boolean(fileToSend));
         toast(banner);
-        setLoading(false);
+        if (activeDocReqRef.current === reqCtrl) {
+          setLoading(false);
+        }
         return;
       } catch (err) {
+        if (reqCtrl.signal.aborted || isAbortError(err) || activeDocReqRef.current !== reqCtrl) {
+          return;
+        }
         const msg = err instanceof Error ? err.message : 'Live processing error';
         toast(msg);
         if (fileToSend) {
@@ -337,10 +357,13 @@ export const DocumentAiPage: React.FC = () => {
           setQaAnswer('');
           setPagePreviewUrl('');
           setPillarBanner(`Upload Error: ${msg}`);
-          setLoading(false);
+          if (activeDocReqRef.current === reqCtrl) {
+            setLoading(false);
+          }
           return;
         }
       }
+      if (reqCtrl.signal.aborted || activeDocReqRef.current !== reqCtrl) return;
       setLoading(false);
     }
 
@@ -352,6 +375,8 @@ export const DocumentAiPage: React.FC = () => {
   };
 
   const loadSample = (name: string) => {
+    activeDocReqRef.current?.abort();
+    setLoading(false);
     setSelectedTemplate(name);
     lastFileKeyRef.current = '';
     clientOptBadgeRef.current = '';
@@ -611,7 +636,6 @@ export const DocumentAiPage: React.FC = () => {
           <button
             key={id}
             type="button"
-            disabled={loading}
             onClick={() => void executePillar(id)}
             className="rounded-full border px-4 py-2 text-xs font-bold transition"
             style={{

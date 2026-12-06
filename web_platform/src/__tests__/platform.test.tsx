@@ -3,7 +3,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { describe, expect, it, vi } from 'vitest';
 import { PlatformProvider } from '../context/PlatformContext';
 import { AppRoutes } from '../App';
-import { STORAGE_KEYS, discoverBackendFromKV, validateBackendUrl } from '../lib/apiClient';
+import { STORAGE_KEYS, discoverBackendFromKV, isAbortError, validateBackendUrl } from '../lib/apiClient';
 import { resolveHometownOrPin } from '../data/languages';
 import { extractDocQualityBadges, mapBackendFieldsToBBox, resolveTemplateForDocCategory } from '../data/docSamples';
 import { computeScaledDimensions, isPreprocessableRasterImage, preprocessImageForOcr } from '../lib/imagePreprocess';
@@ -429,5 +429,78 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.2.0-web)', () => {
     const prep = await preprocessImageForOcr(jpgFile);
     expect(prep.file).toBe(jpgFile);
     expect(prep.optimized).toBe(false);
+  });
+
+  it('aborts in-flight Document AI requests cleanly on rapid pillar switch without stale error toasts', async () => {
+    expect(isAbortError(new DOMException('Aborted', 'AbortError'))).toBe(true);
+    expect(isAbortError(new Error('network down'))).toBe(false);
+
+    localStorage.setItem(STORAGE_KEYS.backendWsOverride, 'wss://mock-rtx.trycloudflare.com');
+    let firstAbortSignalled = false;
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.includes('/runtime-config.json')) {
+        return new Response(JSON.stringify({ backend_ws_url: 'wss://mock-rtx.trycloudflare.com' }), { status: 200 });
+      }
+      if (url.includes('/health')) {
+        return new Response(JSON.stringify({ status: 'ok', platform_version: '2.2.0' }), { status: 200 });
+      }
+      if (url.includes('/api/v1/user/speech-preferences')) {
+        return new Response(JSON.stringify({ target_lang: 'hi' }), { status: 200 });
+      }
+      if (url.includes('/v1/documents/extract')) {
+        return await new Promise<Response>((_resolve, reject) => {
+          const sig = init?.signal;
+          if (sig?.aborted) {
+            firstAbortSignalled = true;
+            reject(new DOMException('The operation was aborted.', 'AbortError'));
+            return;
+          }
+          sig?.addEventListener(
+            'abort',
+            () => {
+              firstAbortSignalled = true;
+              reject(new DOMException('The operation was aborted.', 'AbortError'));
+            },
+            { once: true },
+          );
+        });
+      }
+      if (url.includes('/v1/documents/classify')) {
+        return new Response(
+          JSON.stringify({
+            predicted_type: 'gst_invoice',
+            confidence: 0.99,
+            reasoning: 'Matched GSTIN tax invoice',
+            matched_signals: ['GSTIN'],
+            scores: [{ type: 'gst_invoice', confidence: 0.99 }],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response('{}', { status: 200 });
+    });
+
+    const { unmount } = renderAt('/products/document-ai');
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: 'Extract (Schema)' })).toBeInTheDocument();
+    });
+    // Wait for initial health probe to transition live badge before clicking
+    await waitFor(() => {
+      expect(screen.getByText(/Live AI Ready/i)).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Extract (Schema)' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Classify' }));
+
+    await waitFor(() => {
+      expect(firstAbortSignalled).toBe(true);
+      expect(screen.getByTestId('doc-pillar-banner').textContent).toContain('Classified: gst_invoice');
+    });
+    expect(screen.getByTestId('doc-pillar-banner').textContent).not.toMatch(/failed|aborted/i);
+
+    fetchSpy.mockRestore();
+    localStorage.clear();
+    unmount();
   });
 });

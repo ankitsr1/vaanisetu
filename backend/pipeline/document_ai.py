@@ -1363,13 +1363,18 @@ def _align_fields_to_bboxes(
     return aligned
 
 
+_VLM_CONCURRENCY_SEM = threading.BoundedSemaphore(1)
+DEFAULT_VLM_BATCH_BUDGET_S = 45.0
+
+
 def _route_openai_vlm_endpoint(
     *,
     image: Image.Image,
     category: str,
     timeout_s: float = 20.0,
+    deadline: float | None = None,
 ) -> dict[str, Any] | None:
-    """Stage 2 pluggable structured-JSON HTTP VLM caller for Ollama GLM-OCR / vLLM PaddleOCR-VL."""
+    """Stage 2 pluggable structured-JSON HTTP VLM caller with bounded GPU concurrency."""
     glm_url = os.environ.get("VAANISETU_GLM_OCR_URL", "").strip()
     paddle_url = os.environ.get("VAANISETU_PADDLE_VL_URL", "").strip()
     scene_url = os.environ.get("VAANISETU_SCENE_VLM_URL", "").strip()
@@ -1439,8 +1444,22 @@ def _route_openai_vlm_endpoint(
         ],
     }
     json_payload = {**base_payload, "response_format": {"type": "json_object"}}
+    if deadline is not None:
+        remaining = deadline - time.monotonic()
+        if remaining < 2.5:
+            return None
+        acq_timeout = min(timeout_s, max(1.0, remaining - 1.5))
+    else:
+        acq_timeout = timeout_s
+    if not _VLM_CONCURRENCY_SEM.acquire(timeout=acq_timeout):
+        return None
     try:
-        with httpx.Client(timeout=timeout_s) as client:
+        effective_timeout = (
+            min(timeout_s, max(3.0, deadline - time.monotonic()))
+            if deadline is not None
+            else timeout_s
+        )
+        with httpx.Client(timeout=effective_timeout) as client:
             resp = client.post(api_url, json=json_payload)
             if resp.status_code in {400, 422}:
                 # Graceful fallback for endpoints that reject structured response_format
@@ -1448,6 +1467,12 @@ def _route_openai_vlm_endpoint(
             if resp.status_code != 200:
                 return None
             data = resp.json()
+    except Exception:  # noqa: BLE001
+        return None
+    finally:
+        _VLM_CONCURRENCY_SEM.release()
+
+    try:
         choices = data.get("choices") or []
         if not choices:
             return None
@@ -1608,22 +1633,58 @@ class DocumentAIProcessor:
         self,
         item: dict[str, Any],
         *,
+        pdf_bytes: bytes | None = None,
         domain: str = "general",
         include_preview: bool = True,
+        vlm_deadline: float | None = None,
     ) -> dict[str, Any]:
-        """Process a single native or scanned PDF page independently (thread-safe)."""
+        """Process a single PDF page with lazy per-worker O(1) raster decoding & bounded VLM."""
         page_num = int(item["page"])
         native_text = str(item.get("native_text", "")).strip()
         page_boxes: list[dict[str, Any]] = list(item.get("native_boxes") or [])
         page_quality: dict[str, Any] = {}
         preview_img: Image.Image | None = item.get("preview_img")
         raw_scan_img: Image.Image | None = item.get("scan_img")
+        needs_ocr = bool(item.get("needs_ocr", len(native_text) < 20))
         engine_used = "pymupdf_native"
         used_ocr = False
         txt = native_text
 
-        if len(txt) < 20 and raw_scan_img is not None:
+        if pdf_bytes is not None and raw_scan_img is None and (needs_ocr or include_preview):
+            import fitz  # noqa: PLC0415
+
+            w_doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+            try:
+                pg = w_doc[page_num - 1]
+                prect = pg.rect
+                max_pts = max(float(prect.width), float(prect.height), 1.0)
+                if needs_ocr:
+                    scan_dpi = (
+                        300
+                        if max_pts <= 576.0
+                        else min(300, max(160, int((2400.0 * 72.0) / max_pts)))
+                    )
+                    pix = pg.get_pixmap(dpi=scan_dpi)
+                    mode = "RGB" if pix.n < 4 else "RGBA"
+                    raw_scan_img = Image.frombytes(
+                        mode, (pix.width, pix.height), pix.samples
+                    ).convert("RGB")
+                    pix = None
+                elif include_preview and preview_img is None:
+                    prev_dpi = min(110, max(72, int((900.0 * 72.0) / max_pts)))
+                    pix = pg.get_pixmap(dpi=prev_dpi)
+                    mode = "RGB" if pix.n < 4 else "RGBA"
+                    preview_img = Image.frombytes(
+                        mode, (pix.width, pix.height), pix.samples
+                    ).convert("RGB")
+                    pix = None
+            finally:
+                w_doc.close()
+
+        if needs_ocr and raw_scan_img is not None:
             enhanced, q_report = enhance_document_image(raw_scan_img)
+            raw_scan_img.close()
+            raw_scan_img = None
             page_quality = q_report.to_dict()
             preview_img = enhanced
             ocr_txt, ocr_eng, page_boxes = self._run_ocr_with_boxes(
@@ -1636,7 +1697,9 @@ class DocumentAIProcessor:
                 self._vlm_caller(enhanced, stage1_cat)
                 if self._vlm_caller is not None
                 else (
-                    _route_openai_vlm_endpoint(image=enhanced, category=stage1_cat)
+                    _route_openai_vlm_endpoint(
+                        image=enhanced, category=stage1_cat, deadline=vlm_deadline
+                    )
                     if _should_invoke_vlm(
                         text=ocr_txt,
                         boxes=page_boxes,
@@ -1669,6 +1732,8 @@ class DocumentAIProcessor:
             if include_preview and preview_img is not None
             else None
         )
+        if preview_img is not None:
+            preview_img.close()
         return {
             "page": page_num,
             "text": txt,
@@ -1716,15 +1781,8 @@ class DocumentAIProcessor:
                     if want_preview:
                         preview_slot += 1
                     native_boxes: list[dict[str, Any]] = []
-                    preview_img: Image.Image | None = None
-                    scan_img: Image.Image | None = None
-                    if len(txt) < 20:
-                        pix = page.get_pixmap(dpi=300)
-                        mode = "RGB" if pix.n < 4 else "RGBA"
-                        scan_img = Image.frombytes(
-                            mode, (pix.width, pix.height), pix.samples
-                        ).convert("RGB")
-                    else:
+                    needs_ocr = len(txt) < 20
+                    if not needs_ocr:
                         rect = page.rect
                         page_dict = page.get_text("dict")
                         for blk in page_dict.get("blocks", []):
@@ -1772,30 +1830,31 @@ class DocumentAIProcessor:
                                             field_key=kv.group(1).strip() if kv else "",
                                         )
                                     )
-                        if want_preview:
-                            pix = page.get_pixmap(dpi=110)
-                            mode = "RGB" if pix.n < 4 else "RGBA"
-                            preview_img = Image.frombytes(
-                                mode, (pix.width, pix.height), pix.samples
-                            ).convert("RGB")
                     work_items.append(
                         {
                             "page": page_num,
                             "native_text": txt,
                             "native_boxes": native_boxes,
-                            "scan_img": scan_img,
-                            "preview_img": preview_img,
+                            "needs_ocr": needs_ocr,
                             "include_preview": want_preview,
                         }
                     )
             finally:
                 doc.close()
 
+            batch_budget_s = float(
+                os.environ.get("VAANISETU_BATCH_VLM_BUDGET_S", str(DEFAULT_VLM_BATCH_BUDGET_S))
+            )
+            vlm_deadline = time.monotonic() + max(5.0, batch_budget_s)
             if len(work_items) <= 1:
                 for it in work_items:
                     yield (
                         self._process_pdf_work_item(
-                            it, domain=domain, include_preview=bool(it["include_preview"])
+                            it,
+                            pdf_bytes=data,
+                            domain=domain,
+                            include_preview=bool(it["include_preview"]),
+                            vlm_deadline=vlm_deadline,
                         ),
                         page_count,
                     )
@@ -1807,8 +1866,10 @@ class DocumentAIProcessor:
                     pool.submit(
                         self._process_pdf_work_item,
                         it,
+                        pdf_bytes=data,
                         domain=domain,
                         include_preview=bool(it["include_preview"]),
+                        vlm_deadline=vlm_deadline,
                     )
                     for it in work_items
                 ]
