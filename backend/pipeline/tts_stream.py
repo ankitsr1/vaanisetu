@@ -167,7 +167,7 @@ class IndicSpeakStreamingTTS(BaseTTS):
         if self.use_torch_compile and resolved_device == "cuda":
             try:
                 tts.lm = torch.compile(tts.lm, mode="reduce-overhead")
-            except Exception as exc:
+            except (RuntimeError, OSError, TypeError, ValueError, AttributeError) as exc:
                 warnings.warn(
                     f"torch.compile skipped ({type(exc).__name__}: {exc})",
                     RuntimeWarning,
@@ -278,7 +278,7 @@ class IndicSpeakStreamingTTS(BaseTTS):
                         streamer=streamer,
                         stopping_criteria=stopping,
                     )
-            except BaseException as exc:  # pragma: no cover - surfaced on consumer side
+            except BaseException as exc:  # noqa: BLE001, pragma: no cover - surfaced on consumer side
                 gen_errors.append(exc)
             finally:
                 token_queue.put(None)

@@ -56,9 +56,15 @@ export const DocumentAiPage: React.FC = () => {
   const [pagePreviewUrl, setPagePreviewUrl] = useState<string>('');
   const [docBadges, setDocBadges] = useState<string[]>([]);
   const [detectedTemplateId, setDetectedTemplateId] = useState<string>('');
+  const [detectedDocCategory, setDetectedDocCategory] = useState<string>('');
   const [dragActive, setDragActive] = useState(false);
   const speakSessionRef = useRef(0);
-  const lastFileKeyRef = useRef('');
+  const lastFileSyncRef = useRef<{
+    sig: string;
+    redactPii: boolean;
+    translateDoc: boolean;
+    targetLang: string;
+  } | null>(null);
   const clientOptBadgeRef = useRef('');
   const activeDocReqRef = useRef<AbortController | null>(null);
   const speakAbortRef = useRef<AbortController | null>(null);
@@ -195,10 +201,13 @@ export const DocumentAiPage: React.FC = () => {
                 : typeof res.predicted_type === 'string'
                   ? res.predicted_type
                   : undefined,
-              sample.templateId,
+              hasUploadedFile ? '' : sample.templateId,
             );
-      if (hasUploadedFile && resolvedTpl) {
+      if (hasUploadedFile) {
         setDetectedTemplateId(resolvedTpl);
+        if (typeof res.doc_category === 'string' && res.doc_category) {
+          setDetectedDocCategory(res.doc_category);
+        }
       }
       const previews = Array.isArray(res.page_previews) ? (res.page_previews as Array<Record<string, unknown>>) : [];
       if (previews[0]?.data_b64) {
@@ -252,7 +261,7 @@ export const DocumentAiPage: React.FC = () => {
         const segList = segs
           .map(
             (s, idx) =>
-              `${idx + 1}. **${String(s.doc_type || 'document')}** (Pages ${String(s.start_page ?? 1)}–${String(s.end_page ?? 1)} · ${Math.round(Number(s.confidence ?? 0.95) * 100)}%)\n   - ${String(s.summary || '')}`,
+              `${idx + 1}. **${String(s.document_type || s.doc_type || 'document')}** (Pages ${String(s.start_page ?? 1)}–${String(s.end_page ?? 1)} · ${Math.round(Number(s.confidence ?? 0.95) * 100)}%)\n   - ${String(s.summary || s.reasoning || s.preview_text || '')}`,
           )
           .join('\n');
         const banner = `Split Bundle Complete · ${segCount} segment${segCount === 1 ? '' : 's'} detected (${String(res.total_pages ?? 1)} page(s))`;
@@ -293,9 +302,17 @@ export const DocumentAiPage: React.FC = () => {
 
   useEffect(() => {
     if (lastFile) {
-      const nextKey = `${fileSig}:${targetLang}:${String(redactPii)}:${String(translateDoc)}`;
-      if (lastFileKeyRef.current && lastFileKeyRef.current !== nextKey && backendStatus === 'live') {
-        lastFileKeyRef.current = nextKey;
+      const prevSync = lastFileSyncRef.current;
+      const curSync = { sig: fileSig, redactPii, translateDoc, targetLang };
+      lastFileSyncRef.current = curSync;
+      if (!prevSync || prevSync.sig !== fileSig) {
+        return;
+      }
+      const redactChanged = prevSync.redactPii !== redactPii;
+      const txChanged = prevSync.translateDoc !== translateDoc || prevSync.targetLang !== targetLang;
+      const langMatters = pillar === 'parse' || pillar === 'translate' || pillar === 'extract';
+      const shouldRefetch = redactChanged || (txChanged && langMatters);
+      if (shouldRefetch && backendStatus === 'live') {
         const sample = DOC_SAMPLES[selectedTemplate] ?? DOC_SAMPLES['OPD Prescription'];
         activeDocReqRef.current?.abort();
         const ctrl = new AbortController();
@@ -303,7 +320,7 @@ export const DocumentAiPage: React.FC = () => {
         void api
           .processDocument(lastFile, {
             targetLang,
-            domain: sample.domain,
+            domain: 'general',
             redactPii,
             translate: translateDoc,
             pillar,
@@ -314,9 +331,11 @@ export const DocumentAiPage: React.FC = () => {
           .then((res) => {
             if (ctrl.signal.aborted || activeDocReqRef.current !== ctrl) return;
             applyBackendPillarResult(pillar, res, sample, true, fileSig);
+            setLoading(false);
           })
           .catch((err) => {
-            if (ctrl.signal.aborted || isAbortError(err)) return;
+            if (ctrl.signal.aborted || activeDocReqRef.current !== ctrl || isAbortError(err)) return;
+            setLoading(false);
             toast(err instanceof Error ? err.message : 'Unable to refresh uploaded file translation');
           });
         return () => {
@@ -405,7 +424,7 @@ export const DocumentAiPage: React.FC = () => {
               fileToSend,
               {
                 targetLang,
-                domain: sample.domain,
+                domain: 'general',
                 redactPii,
                 translate: translateDoc,
                 signal: reqCtrl.signal,
@@ -444,7 +463,7 @@ export const DocumentAiPage: React.FC = () => {
               fileToSend ?? buildVirtualTextFile(selectedTemplate, textPayload),
               {
                 targetLang,
-                domain: sample.domain,
+                domain: fileToSend ? 'general' : sample.domain,
                 redactPii,
                 translate: translateDoc,
                 pillar: nextPillar,
@@ -461,11 +480,14 @@ export const DocumentAiPage: React.FC = () => {
         }
         return;
       } catch (err) {
-        if (reqCtrl.signal.aborted || isAbortError(err) || activeDocReqRef.current !== reqCtrl) {
+        if (reqCtrl.signal.aborted || activeDocReqRef.current !== reqCtrl || isAbortError(err)) {
           return;
         }
         const msg = err instanceof Error ? err.message : 'Live processing error';
         toast(msg);
+        if (activeDocReqRef.current === reqCtrl) {
+          setLoading(false);
+        }
         if (fileToSend) {
           setFields([]);
           updateExtractedMd('', targetFileSig);
@@ -473,9 +495,6 @@ export const DocumentAiPage: React.FC = () => {
           setQaAnswer('');
           setPagePreviewUrl('');
           setPillarBanner(`Upload Error: ${msg}`);
-          if (activeDocReqRef.current === reqCtrl) {
-            setLoading(false);
-          }
           return;
         }
       }
@@ -494,9 +513,10 @@ export const DocumentAiPage: React.FC = () => {
     activeDocReqRef.current?.abort();
     setLoading(false);
     setSelectedTemplate(name);
-    lastFileKeyRef.current = '';
+    lastFileSyncRef.current = null;
     clientOptBadgeRef.current = '';
     setDetectedTemplateId('');
+    setDetectedDocCategory('');
     setLastFile(null);
     setFileMdState(null);
     setSampleExtractedOverride(null);
@@ -520,8 +540,14 @@ export const DocumentAiPage: React.FC = () => {
     const prep = await preprocessImageForOcr(file);
     if (fileDropTokenRef.current !== dropToken) return;
     const readyFile = prep.file;
-    lastFileKeyRef.current = `${readyFile.name}:${readyFile.size}:${targetLang}:${String(redactPii)}:${String(translateDoc)}`;
+    lastFileSyncRef.current = {
+      sig: `${readyFile.name}:${readyFile.size}`,
+      redactPii,
+      translateDoc,
+      targetLang,
+    };
     setDetectedTemplateId('');
+    setDetectedDocCategory('');
     setLastFile(readyFile);
     if (prep.optimized) {
       const optBadge = `Canvas ${prep.originalWidth}×${prep.originalHeight}→${prep.outputWidth}×${prep.outputHeight} (-${prep.savedPercent}% bytes)`;
@@ -661,7 +687,7 @@ export const DocumentAiPage: React.FC = () => {
           filename: slug,
           target_lang: targetLang,
           target_language_name: tgtMeta.name,
-          doc_category: activeSample.classification.predictedType,
+          doc_category: lastFile && detectedDocCategory ? detectedDocCategory : activeSample.classification.predictedType,
           markdown: activeDocMd,
           csv: csvText,
           fields: fieldsDict,

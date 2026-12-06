@@ -100,6 +100,7 @@ export const ContentStudioPage: React.FC = () => {
   const [cloneName, setCloneName] = useState('Regional Anchor Voice');
   const [dpdpConsent, setDpdpConsent] = useState(true);
   const scrubTimerRef = useRef<number | null>(null);
+  const waveTickRef = useRef(14);
 
   const tgtMeta = getLanguageMeta(targetLang);
 
@@ -124,19 +125,22 @@ export const ContentStudioPage: React.FC = () => {
       return;
     }
     setDeckPlaying(true);
+    waveTickRef.current = 2;
     setWaveTick(2);
     if (lastWavB64) {
       audio.playBase64Wav(lastWavB64, () => stopDeckPlayback());
     }
     if (scrubTimerRef.current) window.clearInterval(scrubTimerRef.current);
     scrubTimerRef.current = window.setInterval(() => {
-      setWaveTick((prev) => {
-        if (prev >= 32) {
-          stopDeckPlayback();
-          return 14;
-        }
-        return prev + 2;
-      });
+      const nextTick = waveTickRef.current + 2;
+      if (nextTick >= 34) {
+        waveTickRef.current = 14;
+        setWaveTick(14);
+        stopDeckPlayback();
+        return;
+      }
+      waveTickRef.current = nextTick;
+      setWaveTick(nextTick);
     }, 110);
   };
 
@@ -358,7 +362,7 @@ export const ContentStudioPage: React.FC = () => {
                 key={p.label}
                 type="button"
                 onClick={() => {
-                  setUserEditedScript(false);
+                  setUserEditedScript(true);
                   setTargetLang(p.lang);
                   setScriptText(p.text);
                 }}

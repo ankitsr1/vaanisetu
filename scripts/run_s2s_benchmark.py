@@ -285,7 +285,7 @@ def _default_colab_userdata_get(key: str) -> str | None:
         from google.colab import userdata  # type: ignore[import-not-found]
 
         return userdata.get(key)
-    except Exception:
+    except (ImportError, KeyError, RuntimeError, ValueError):
         return None
 
 
@@ -754,7 +754,7 @@ class IsolatedMTStage:
                 proc.stdin.write(json.dumps({"op": "unload"}) + "\n")
                 proc.stdin.flush()
                 proc.wait(timeout=15)
-        except Exception:
+        except (OSError, subprocess.TimeoutExpired, BrokenPipeError):
             proc.kill()
             proc.wait(timeout=5)
         finally:
@@ -1113,7 +1113,7 @@ class S2SBenchmarkRunner:
             if not lid_ok:
                 row.status = "error"
                 row.error = lid_err
-        except Exception as exc:
+        except (OSError, RuntimeError, TimeoutError, ValueError) as exc:
             row.status = "error"
             row.error = str(exc)
         finally:
@@ -1134,7 +1134,7 @@ class S2SBenchmarkRunner:
             if not script_ok:
                 row.status = "error"
                 row.error = script_err
-        except Exception as exc:
+        except (OSError, RuntimeError, TimeoutError, ValueError) as exc:
             row.status = "error"
             row.error = str(exc)
         finally:
@@ -1173,7 +1173,7 @@ class S2SBenchmarkRunner:
                 )
                 saved_wav = dest_dir / fname
                 write_wav_pcm16(saved_wav, list(map(float, wav)), sample_rate=sr)
-        except Exception as exc:
+        except (OSError, RuntimeError, TimeoutError, ValueError) as exc:
             row.status = "error"
             row.error = str(exc)
         finally:
@@ -1199,7 +1199,7 @@ class S2SBenchmarkRunner:
             if not rt_ok:
                 row.status = "error"
                 row.error = f"Round-trip {rt_err}"
-        except Exception as exc:
+        except (OSError, RuntimeError, TimeoutError, ValueError) as exc:
             row.status = "error"
             row.error = f"Round-trip ASR error: {exc}"
 

@@ -24,7 +24,7 @@ DEFAULT_OUT_PATH = ROOT_DIR / "benchmarks" / "codebase_graph.json"
 
 _DART_IMPORT_RE = re.compile(
     r"""^\s*(?:import|export|part)\s+['"]([^'"]+)['"]([^;]*)""",
-    re.M,
+    re.MULTILINE,
 )
 
 

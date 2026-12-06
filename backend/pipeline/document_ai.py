@@ -66,7 +66,7 @@ _GSTIN_RE = re.compile(r"\b[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]\b")
 _IFSC_RE = re.compile(r"\b[A-Z]{4}0[A-Z0-9]{6}\b")
 _PINCODE_RE = re.compile(r"(?:PIN|Pin|Postal)?\s*[:\-]?\s*\b([1-9][0-9]{5})\b")
 _ALNUM_TOKEN_RE = re.compile(r"[a-z0-9]{3,}")
-_MANGLED_REDACTED_RE = re.compile(r"\[\s*REDACTED\s*[_\s]+\s*([A-Z0-9_]+)\s*\]", re.I)
+_MANGLED_REDACTED_RE = re.compile(r"\[\s*REDACTED\s*[_\s]+\s*([A-Z0-9_]+)\s*\]", re.IGNORECASE)
 _DOC_PII_UNION_RE = re.compile(
     rf"(?P<SKIP>{_EXISTING_REDACTED_RE.pattern})"
     rf"|(?P<EMAIL>{_EMAIL_RE.pattern})"
@@ -408,7 +408,7 @@ def detect_document_format(data: bytes, filename: str = "") -> str:
 
     if ext in {"txt", "md", "csv", "tsv", "json"}:
         decoded = _decode_text_bytes(data, context="Text")
-        if re.search(r"<\s*(?:script|svg|iframe|object)\b", decoded, re.I):
+        if re.search(r"<\s*(?:script|svg|iframe|object)\b", decoded, re.IGNORECASE):
             raise DocumentValidationError(
                 "HTML/SVG active markup rejected in text document upload",
                 status_code=415,
@@ -1246,7 +1246,7 @@ def classify_document_category(
         return "GOVT_CIRCULAR"
     if any(k in lower for k in ("receipt", "cash memo", "total payable", "invoice")):
         return "RECEIPT"
-    if fmt in {"png", "jpeg", "webp", "bmp"} and (
+    if fmt in {"png", "jpeg", "webp", "bmp", "tiff", "gif"} and (
         any(
             k in lower
             for k in ("mrp", "m.r.p", "batch no", "expiry", "ingredients", "exit", "platform")
@@ -1361,15 +1361,30 @@ def _align_fields_to_bboxes(
     """Map extracted fields onto real normalized RapidOCR / PyMuPDF [x0,y0,x1,y1] boxes."""
     if not fields:
         return []
+    prepared_boxes: list[tuple[int, dict[str, Any], str, str]] = [
+        (
+            idx,
+            box,
+            str(box.get("text", "")).lower(),
+            _norm_key(str(box.get("field_key", ""))),
+        )
+        for idx, box in enumerate(bounding_boxes)
+    ]
+    exact_fk_map: dict[str, int] = {}
+    for idx, _box, _btxt, fk_norm in prepared_boxes:
+        if fk_norm and fk_norm not in exact_fk_map:
+            exact_fk_map[fk_norm] = idx
+
     aligned: list[dict[str, Any]] = []
     used_indices: set[int] = set()
     total_fields = max(1, len(fields))
     for f_idx, (label, raw_val) in enumerate(fields.items()):
         val_clean = str(raw_val or "").strip()
+        val_lower = val_clean.lower()
         label_norm = _norm_key(label)
         val_tokens = [
             tok
-            for tok in re.findall(r"[a-z0-9\u0900-\u0d7f]{3,}", val_clean.lower())
+            for tok in re.findall(r"[a-z0-9\u0900-\u0d7f]{3,}", val_lower)
             if tok not in {"redacted", "phone", "aadhaar", "email"}
         ]
         label_tokens = [
@@ -1378,23 +1393,29 @@ def _align_fields_to_bboxes(
 
         best_idx: int | None = None
         best_score = -1.0
-        for idx, box in enumerate(bounding_boxes):
-            btxt = str(box.get("text", "")).lower()
-            fk_norm = _norm_key(str(box.get("field_key", "")))
-            score = 0.0
-            if fk_norm and (
-                fk_norm == label_norm or label_norm in fk_norm or fk_norm in label_norm
-            ):
-                score += 4.0
-            if val_clean and val_clean.lower() in btxt:
-                score += 5.0
-            score += sum(1.2 for vt in val_tokens if vt in btxt)
-            score += sum(0.8 for lt in label_tokens if lt in btxt)
-            if idx in used_indices:
-                score -= 0.4
-            if score > best_score:
-                best_score = score
-                best_idx = idx
+        exact_idx = exact_fk_map.get(label_norm)
+        if exact_idx is not None and exact_idx not in used_indices:
+            _i, ex_box, ex_btxt, _fk = prepared_boxes[exact_idx]
+            if not val_lower or val_lower in ex_btxt:
+                best_idx = exact_idx
+                best_score = 9.0
+
+        if best_idx is None:
+            for idx, _box, btxt, fk_norm in prepared_boxes:
+                score = 0.0
+                if fk_norm and (
+                    fk_norm == label_norm or label_norm in fk_norm or fk_norm in label_norm
+                ):
+                    score += 4.0
+                if val_lower and val_lower in btxt:
+                    score += 5.0
+                score += sum(1.2 for vt in val_tokens if vt in btxt)
+                score += sum(0.8 for lt in label_tokens if lt in btxt)
+                if idx in used_indices:
+                    score -= 0.4
+                if score > best_score:
+                    best_score = score
+                    best_idx = idx
 
         if best_idx is not None and best_score >= 1.0:
             used_indices.add(best_idx)
@@ -1633,13 +1654,14 @@ def _route_openai_vlm_endpoint(
             ).strip()
             raw_fields = obj.get("fields")
             kv_lines: list[str] = []
+            md_lower = md_part.lower()
             if isinstance(raw_fields, dict):
                 for fk, fv in raw_fields.items():
                     ks = str(fk).strip()
                     vs = str(fv).strip() if fv is not None else ""
                     if ks and vs:
                         vlm_fields[ks] = vs
-                        if ks.lower() not in md_part.lower():
+                        if f"{ks.lower()}:" not in md_lower and f"{ks.lower()} :" not in md_lower:
                             kv_lines.append(f"{ks}: {vs}")
             elif not md_part:
                 skip_meta = {
@@ -1901,8 +1923,11 @@ class DocumentAIProcessor:
         pdf_bytes: bytes,
         domain: str = "general",
         vlm_deadline: float | None = None,
+        cancel_event: threading.Event | None = None,
     ) -> list[dict[str, Any]]:
         """Process a chunk of PDF pages sharing one fitz handle while keeping O(1) RAM."""
+        if cancel_event is not None and cancel_event.is_set():
+            return []
         needs_doc = any(
             bool(it.get("needs_ocr")) or bool(it.get("include_preview")) for it in chunk_items
         )
@@ -1912,17 +1937,21 @@ class DocumentAIProcessor:
 
             w_doc = fitz.open(stream=pdf_bytes, filetype="pdf")
         try:
-            return [
-                self._process_pdf_work_item(
-                    it,
-                    pdf_bytes=pdf_bytes,
-                    open_doc=w_doc,
-                    domain=domain,
-                    include_preview=bool(it["include_preview"]),
-                    vlm_deadline=vlm_deadline,
+            out_records: list[dict[str, Any]] = []
+            for it in chunk_items:
+                if cancel_event is not None and cancel_event.is_set():
+                    break
+                out_records.append(
+                    self._process_pdf_work_item(
+                        it,
+                        pdf_bytes=pdf_bytes,
+                        open_doc=w_doc,
+                        domain=domain,
+                        include_preview=bool(it["include_preview"]),
+                        vlm_deadline=vlm_deadline,
+                    )
                 )
-                for it in chunk_items
-            ]
+            return out_records
         finally:
             if w_doc is not None:
                 w_doc.close()
@@ -1934,6 +1963,7 @@ class DocumentAIProcessor:
         domain: str = "general",
         page_range: str | None = None,
         vlm_deadline: float | None = None,
+        cancel_event: threading.Event | None = None,
     ) -> Iterator[tuple[dict[str, Any], int]]:
         """Yield per-page PDF records progressively, parallelizing multi-page OCR/VLM safely."""
         try:
@@ -2032,6 +2062,8 @@ class DocumentAIProcessor:
             )
             if len(work_items) <= 1:
                 for it in work_items:
+                    if cancel_event is not None and cancel_event.is_set():
+                        return
                     yield (
                         self._process_pdf_work_item(
                             it,
@@ -2063,10 +2095,15 @@ class DocumentAIProcessor:
                         pdf_bytes=data,
                         domain=domain,
                         vlm_deadline=effective_deadline,
+                        cancel_event=cancel_event,
                     )
                     for ch in chunks
                 ]
                 for fut in futures:
+                    if cancel_event is not None and cancel_event.is_set():
+                        for pending in futures:
+                            pending.cancel()
+                        break
                     for rec in fut.result():
                         yield rec, page_count
         except DocumentValidationError:
@@ -2505,10 +2542,11 @@ class DocumentAIProcessor:
             data, fmt=fmt, filename=filename, domain=domain, vlm_deadline=vlm_deadline
         )
 
-    def _translate_single_segment(
-        self,
-        text: str,
+    @staticmethod
+    def _translate_single_segment_with_adapter(
         *,
+        tone_adapter: RegisterToneAdapter,
+        text: str,
         mt_stage: BaseMT,
         src_flores: str,
         tgt_flores: str,
@@ -2533,7 +2571,7 @@ class DocumentAIProcessor:
         tags = _EXISTING_REDACTED_RE.findall(cleaned)
         if not tags:
             budget[0] -= 1
-            normed = self.tone_adapter.prepare_for_mt(cleaned, tone="neutral", domain=domain)
+            normed = tone_adapter.prepare_for_mt(cleaned, tone="neutral", domain=domain)
             out = normalize_redacted_placeholders(
                 mt_stage.translate(normed, src_flores, tgt_flores).strip() or cleaned
             )
@@ -2553,7 +2591,7 @@ class DocumentAIProcessor:
 
         masked_input = _EXISTING_REDACTED_RE.sub(_to_sentinel, cleaned)
         budget[0] -= 1
-        normed = self.tone_adapter.prepare_for_mt(masked_input, tone="neutral", domain=domain)
+        normed = tone_adapter.prepare_for_mt(masked_input, tone="neutral", domain=domain)
         candidate = mt_stage.translate(normed, src_flores, tgt_flores).strip()
 
         sentinel_ok = bool(candidate) and all(
@@ -2579,7 +2617,7 @@ class DocumentAIProcessor:
                 if any(ch.isalpha() for ch in piece_clean) and len(piece_clean) > 2:
                     if budget[0] > 0 and time.perf_counter() < deadline:
                         budget[0] -= 1
-                        sub_norm = self.tone_adapter.prepare_for_mt(
+                        sub_norm = tone_adapter.prepare_for_mt(
                             piece_clean, tone="neutral", domain=domain
                         )
                         sub_tx = mt_stage.translate(sub_norm, src_flores, tgt_flores).strip()
@@ -2593,6 +2631,31 @@ class DocumentAIProcessor:
         joined = normalize_redacted_placeholders(" ".join(rebuilt).strip())
         cache[cleaned] = joined
         return joined
+
+    def _translate_single_segment(
+        self,
+        text: str,
+        *,
+        mt_stage: BaseMT,
+        src_flores: str,
+        tgt_flores: str,
+        domain: str,
+        cache: dict[str, str],
+        budget: list[int],
+        deadline: float,
+    ) -> str:
+        """Translate a segment while preserving every [REDACTED_*] PII token intact."""
+        return self._translate_single_segment_with_adapter(
+            tone_adapter=self.tone_adapter,
+            text=text,
+            mt_stage=mt_stage,
+            src_flores=src_flores,
+            tgt_flores=tgt_flores,
+            domain=domain,
+            cache=cache,
+            budget=budget,
+            deadline=deadline,
+        )
 
     def _translate_blocks(
         self,
@@ -2894,7 +2957,9 @@ class DocumentAIProcessor:
         fmt = detect_document_format(data, filename)
         schema_clean = resolve_schema_mode(schema_mode)
         domain_clean = domain.strip().lower()
-        tone_domain = "general" if domain_clean in {"picture", "scene", "id", "id_kyc"} else domain
+        tone_domain = (
+            "general" if domain_clean in {"picture", "scene", "id", "id_kyc"} else domain_clean
+        )
         self.tone_adapter.parse_domain(tone_domain)
         self.resolver.resolve(target_lang)
         extracted = self._extract_raw_content(
@@ -2944,7 +3009,7 @@ class DocumentAIProcessor:
             tone_domain = (
                 "general"
                 if domain_clean in {"picture", "scene", "id", "id_kyc"}
-                else domain
+                else domain_clean
             )
             self.tone_adapter.parse_domain(tone_domain)
             self.resolver.resolve(target_lang)
@@ -3120,7 +3185,7 @@ def build_exported_document(
             r"<\s*(?:script|iframe|object)\b.*?>.*?</\s*(?:script|iframe|object)\s*>",
             "",
             safe_body,
-            flags=re.I | re.S,
+            flags=re.IGNORECASE | re.DOTALL,
         )
         safe_title = html.escape(f"{stem} — VaaniSetu ({target_lang_name})", quote=True)
         safe_cat = html.escape(doc_category, quote=True)
@@ -3395,9 +3460,9 @@ def answer_document_question(
 
     src_flores = detect_script_flores(answer_source)
     if mt_stage is not None and src_flores != tgt_lang.flores_code:
-        helper_proc = DocumentAIProcessor(resolver=shared_resolver, tone_adapter=shared_tone)
-        answer_tx = helper_proc._translate_single_segment(
-            answer_source,
+        answer_tx = DocumentAIProcessor._translate_single_segment_with_adapter(
+            tone_adapter=shared_tone,
+            text=answer_source,
             mt_stage=mt_stage,
             src_flores=src_flores,
             tgt_flores=tgt_lang.flores_code,
@@ -3738,6 +3803,15 @@ _FIELD_ALIAS_MAP: dict[str, tuple[str, ...]] = {
     "closing_balance": ("closing balance", "cl bal", "available balance"),
     "upi_ref_id": ("utr", "upi ref", "transaction id", "txn id", "rrn"),
     "amount_inr": ("amount", "paid", "total"),
+    "employee_name": ("employee name", "emp name", "staff name", "name"),
+    "employee_id": ("employee id", "emp id", "employee code", "emp code", "staff id"),
+    "pay_period": ("pay period", "pay month", "salary month", "wage period", "month"),
+    "basic_pay": ("basic pay", "basic salary", "basic"),
+    "net_pay": ("net pay", "net salary", "take home", "net payable"),
+    "po_number": ("po no", "po number", "po #", "purchase order no", "order no"),
+    "po_date": ("po date", "order date"),
+    "vendor_name": ("vendor", "vendor name", "supplier", "supplier name"),
+    "notice_number": ("notice no", "circular no", "g.o. no", "notification no"),
 }
 
 
@@ -3879,12 +3953,20 @@ def _match_field_kv_or_table(
             val = kv_norm[ck][1].strip()
             return val, 0.96, f"{kv_norm[ck][0]}: {val}"
 
-    name_words = [w for w in re.split(r"[_\s]+", norm_name) if len(w) >= 3]
+    req_words = [
+        w for w in re.split(r"[_\s]+", norm_name) if len(w) >= 2 and w not in _QA_STOPWORDS
+    ]
     for k_norm, (orig_k, orig_v) in kv_norm.items():
         if not orig_v.strip():
             continue
-        if norm_name in k_norm or k_norm in norm_name or (
-            name_words and all(w in k_norm for w in name_words)
+        k_words = {w for w in k_norm.split("_") if w}
+        if (
+            norm_name == k_norm
+            or (
+                candidate_keys
+                and any(ck == k_norm or (len(ck) >= 4 and ck in k_norm) for ck in candidate_keys)
+            )
+            or (req_words and all(w in k_words for w in req_words))
         ):
             val = orig_v.strip()
             return val, 0.88, f"{orig_k}: {val}"
@@ -3912,6 +3994,8 @@ def _match_field_pattern_or_line(
     norm_name: str,
     raw_text: str,
     redact_pii: bool,
+    *,
+    line_kvs: list[tuple[str, str, str]] | None = None,
 ) -> tuple[str | None, float, str]:
     """Fallback schema field matcher using precompiled Indian patterns and line keys."""
     if "gstin" in norm_name:
@@ -3935,18 +4019,37 @@ def _match_field_pattern_or_line(
     elif "aadhaar" in norm_name and "[REDACTED_AADHAAR]" in raw_text:
         return "[REDACTED_AADHAAR]", 0.91, "[REDACTED_AADHAAR]"
 
+    req_words = [
+        t for t in norm_name.split("_") if len(t) >= 2 and t not in _QA_STOPWORDS
+    ]
     desc_tokens = [
         t
         for t in _ALNUM_TOKEN_RE.findall(f"{raw_name} {desc}".lower())
-        if t not in _QA_STOPWORDS
-    ][:4]
-    if desc_tokens:
+        if t not in _QA_STOPWORDS and len(t) >= 4
+    ][:6]
+    iter_kvs: Iterator[tuple[str, str, str]]
+    if line_kvs is not None:
+        iter_kvs = iter(line_kvs)
+    else:
+        parsed_kvs: list[tuple[str, str, str]] = []
         for ln in raw_text.splitlines():
-            kv_m = _KV_LINE_RE.match(ln.strip())
+            s_ln = ln.strip()
+            kv_m = _KV_LINE_RE.match(s_ln)
             if kv_m:
-                lk = _norm_key(kv_m.group(1))
-                if any(dt in lk for dt in desc_tokens):
-                    return kv_m.group(2).strip(), 0.78, ln.strip()
+                parsed_kvs.append((_norm_key(kv_m.group(1)), kv_m.group(2).strip(), s_ln))
+        iter_kvs = iter(parsed_kvs)
+
+    if req_words or len(desc_tokens) >= 2:
+        for lk, lv, raw_line in iter_kvs:
+            if not lv:
+                continue
+            lk_words = {w for w in lk.split("_") if w}
+            if req_words and all(w in lk_words for w in req_words):
+                return lv, 0.82, raw_line
+            if len(desc_tokens) >= 2:
+                distinct_hits = sum(1 for dt in set(desc_tokens) if dt in lk_words)
+                if distinct_hits >= 2:
+                    return lv, 0.78, raw_line
     return None, 0.0, ""
 
 
@@ -3954,14 +4057,27 @@ def _locate_field_bbox(
     matched_val: str | None,
     candidate_keys: list[str],
     bounding_boxes: list[dict[str, Any]],
+    *,
+    prepared_boxes: list[tuple[dict[str, Any], str, str]] | None = None,
 ) -> tuple[int | None, list[float] | None]:
     if not matched_val:
         return None, None
     needle = matched_val.lower()
-    for box in bounding_boxes:
-        btxt = str(box.get("text", "")).lower()
-        fk = _norm_key(str(box.get("field_key", "")))
-        if (needle and needle in btxt) or (fk and fk in candidate_keys):
+    cand_set = set(candidate_keys)
+    iter_boxes = (
+        prepared_boxes
+        if prepared_boxes is not None
+        else [
+            (
+                box,
+                str(box.get("text", "")).lower(),
+                _norm_key(str(box.get("field_key", ""))),
+            )
+            for box in bounding_boxes
+        ]
+    )
+    for box, btxt, fk in iter_boxes:
+        if (needle and needle in btxt) or (fk and fk in cand_set):
             raw_bbox = box.get("bbox")
             coords = (
                 [float(x) for x in raw_bbox]
@@ -3978,6 +4094,8 @@ def _extract_field_from_analysis(
     analysis: DocumentAnalysisResult,
     redact_pii: bool,
     kv_norm_cache: dict[str, tuple[str, str]] | None = None,
+    line_kvs_cache: list[tuple[str, str, str]] | None = None,
+    prepared_boxes_cache: list[tuple[dict[str, Any], str, str]] | None = None,
 ) -> dict[str, Any]:
     raw_name = str(spec.get("name", "")).strip()
     desc = str(spec.get("description", "")).strip()
@@ -3996,14 +4114,24 @@ def _extract_field_from_analysis(
     )
     if matched_val is None:
         matched_val, confidence, snippet = _match_field_pattern_or_line(
-            raw_name, desc, norm_name, analysis.raw_text, redact_pii
+            raw_name,
+            desc,
+            norm_name,
+            analysis.raw_text,
+            redact_pii,
+            line_kvs=line_kvs_cache,
         )
 
     if matched_val is not None and redact_pii:
         matched_val = normalize_redacted_placeholders(redact_document_pii(matched_val)[0])
         snippet = normalize_redacted_placeholders(redact_document_pii(snippet)[0])
 
-    page, bbox = _locate_field_bbox(matched_val, candidate_keys, analysis.bounding_boxes)
+    page, bbox = _locate_field_bbox(
+        matched_val,
+        candidate_keys,
+        analysis.bounding_boxes,
+        prepared_boxes=prepared_boxes_cache,
+    )
     return {
         "name": raw_name,
         "type": field_type,
@@ -4126,12 +4254,24 @@ def extract_structured_schema(
         auto_inferred_template = True
 
     kv_norm_cache = {_norm_key(k): (k, v) for k, v in analysis.fields.items()}
+    line_kvs_cache: list[tuple[str, str, str]] = []
+    for raw_ln in analysis.raw_text.splitlines():
+        s_ln = raw_ln.strip()
+        kv_m = _KV_LINE_RE.match(s_ln)
+        if kv_m:
+            line_kvs_cache.append((_norm_key(kv_m.group(1)), kv_m.group(2).strip(), s_ln))
+    prepared_boxes_cache = [
+        (box, str(box.get("text", "")).lower(), _norm_key(str(box.get("field_key", ""))))
+        for box in analysis.bounding_boxes
+    ]
     details = [
         _extract_field_from_analysis(
             spec,
             analysis=analysis,
             redact_pii=redact_pii,
             kv_norm_cache=kv_norm_cache,
+            line_kvs_cache=line_kvs_cache,
+            prepared_boxes_cache=prepared_boxes_cache,
         )
         for spec in schema_list
     ]
@@ -4292,7 +4432,7 @@ _NEW_DOC_START_RE = re.compile(
     r"\b(?:tax invoice|gst invoice|medical prescription|opd slip|aadhaar card|"
     r"income tax department|bank statement|leave and license|rent agreement|"
     r"page\s*1\s*(?:of|/)|govt\.?\s*circular)\b",
-    re.I,
+    re.IGNORECASE,
 )
 
 

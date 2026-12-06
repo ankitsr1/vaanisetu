@@ -640,7 +640,7 @@ def run_backup(
                         )
                         try:
                             revision = str(api.model_info(spec.repo_id).sha or "main")
-                        except Exception:
+                        except (OSError, RuntimeError, ValueError):
                             revision = "main"
 
                     tar_path = tmp_root / f"{spec.key}.tar"

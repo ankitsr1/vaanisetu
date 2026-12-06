@@ -3,7 +3,14 @@ import { MemoryRouter } from 'react-router-dom';
 import { describe, expect, it, vi } from 'vitest';
 import { PlatformProvider } from '../context/PlatformContext';
 import { AppRoutes } from '../App';
-import { STORAGE_KEYS, discoverBackendFromKV, isAbortError, validateBackendUrl } from '../lib/apiClient';
+import {
+  HttpStatusError,
+  RequestTimeoutError,
+  STORAGE_KEYS,
+  discoverBackendFromKV,
+  isAbortError,
+  validateBackendUrl,
+} from '../lib/apiClient';
 import { resolveHometownOrPin } from '../data/languages';
 import { extractDocQualityBadges, mapBackendFieldsToBBox, resolveTemplateForDocCategory } from '../data/docSamples';
 import { computeScaledDimensions, isPreprocessableRasterImage, preprocessImageForOcr } from '../lib/imagePreprocess';
@@ -504,6 +511,121 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.2.0-web)', () => {
     await waitFor(() => {
       expect((screen.getByTestId('doc-output-editor') as HTMLTextAreaElement).value).toContain('Classification Verdict');
     });
+
+    fetchSpy.mockRestore();
+    localStorage.clear();
+    unmount();
+  });
+
+  it('distinguishes timeouts from user aborts and maps real split/translate contracts cleanly', () => {
+    const timeoutErr = new RequestTimeoutError('Request timed out after 95s');
+    const httpErr = new HttpStatusError(413, 'File exceeds 15 MB limit');
+    expect(isAbortError(timeoutErr)).toBe(false);
+    expect(timeoutErr.name).toBe('RequestTimeoutError');
+    expect(httpErr.status).toBe(413);
+
+    // Real backend /v1/documents/split returns document_type + reasoning/preview_text
+    const splitMapped = mapBackendFieldsToBBox(
+      {
+        segments: [
+          {
+            segment_index: 1,
+            document_type: 'gst_invoice',
+            start_page: 1,
+            end_page: 2,
+            confidence: 0.96,
+            reasoning: 'Matched GSTIN invoice layout',
+          },
+        ],
+      },
+      [],
+      false,
+    );
+    expect(splitMapped).toHaveLength(1);
+    expect(splitMapped[0].label).toContain('gst_invoice');
+    expect(splitMapped[0].value).toContain('Matched GSTIN invoice layout');
+
+    // Real backend /v1/documents/translate-batch uses source_fields when fields is omitted
+    const txMapped = mapBackendFieldsToBBox(
+      {
+        source_fields: { 'Invoice No': 'INV-908', 'Grand Total': 'Rs. 1,420.00' },
+      },
+      [],
+      false,
+    );
+    expect(txMapped).toHaveLength(2);
+    expect(txMapped[0].value).toBe('INV-908');
+  });
+
+  it('switches uploaded file from Parse to Split Bundle cleanly without aborting or freezing spinner', async () => {
+    let splitCalls = 0;
+    let splitAborted = false;
+    localStorage.setItem(STORAGE_KEYS.backendWsOverride, 'wss://mock-rtx.trycloudflare.com');
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.includes('/runtime-config.json')) {
+        return new Response(JSON.stringify({ backend_ws_url: 'wss://mock-rtx.trycloudflare.com' }), { status: 200 });
+      }
+      if (url.includes('/health')) {
+        return new Response(JSON.stringify({ status: 'ok', platform_version: '2.2.0' }), { status: 200 });
+      }
+      if (url.includes('/api/v1/user/speech-preferences')) {
+        return new Response(JSON.stringify({ target_lang: 'hi' }), { status: 200 });
+      }
+      if (url.includes('/v1/documents/process')) {
+        return new Response(
+          JSON.stringify({
+            doc_category: 'DIGITAL_DOC',
+            markdown: 'Page 1 Tax Invoice',
+            translated_markdown: 'Page 1 Tax Invoice',
+            redacted_count: 0,
+            fields: { Invoice: 'INV-1' },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes('/v1/documents/split')) {
+        splitCalls += 1;
+        if (init?.signal?.aborted) splitAborted = true;
+        init?.signal?.addEventListener('abort', () => {
+          splitAborted = true;
+        });
+        return new Response(
+          JSON.stringify({
+            total_pages: 2,
+            segment_count: 2,
+            segments: [
+              { segment_index: 1, document_type: 'GST_INVOICE', start_page: 1, end_page: 1, confidence: 0.99, reasoning: 'Invoice p1' },
+              { segment_index: 2, document_type: 'MEDICAL_PRESCRIPTION', start_page: 2, end_page: 2, confidence: 0.95, reasoning: 'Rx p2' },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response('{}', { status: 200 });
+    });
+
+    const { container, unmount } = renderAt('/products/document-ai');
+    await waitFor(() => {
+      expect(screen.getByText(/Live AI Ready/i)).toBeInTheDocument();
+    });
+
+    const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement;
+    const sampleDoc = new File(['Tax Invoice\nInvoice: INV-1'], 'bundle.txt', { type: 'text/plain' });
+    fireEvent.change(fileInput, { target: { files: [sampleDoc] } });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('doc-pillar-banner').textContent).toContain('Parsed Layout');
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Split Bundle' }));
+    await waitFor(() => {
+      expect(screen.getByTestId('doc-pillar-banner').textContent).toContain('Split Bundle Complete · 2 segments');
+    });
+    expect(screen.getByText(/Active File: bundle\.txt/i)).toBeInTheDocument();
+    expect(screen.queryByText(/Processing RAM-Only OCR/i)).not.toBeInTheDocument();
+    expect(splitCalls).toBe(1);
+    expect(splitAborted).toBe(false);
 
     fetchSpy.mockRestore();
     localStorage.clear();

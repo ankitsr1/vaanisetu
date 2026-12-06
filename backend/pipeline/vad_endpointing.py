@@ -162,7 +162,7 @@ class SileroVADEndpointing(BaseVAD):
                     return float(model(tensor, sr).item())
 
             return _silero_prob
-        except Exception as exc:
+        except (ImportError, OSError, RuntimeError, ValueError) as exc:
             warnings.warn(
                 f"Silero VAD unavailable ({type(exc).__name__}: {exc}); "
                 "using calibrated RMS energy detector.",

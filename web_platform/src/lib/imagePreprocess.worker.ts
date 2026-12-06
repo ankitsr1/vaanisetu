@@ -1,3 +1,5 @@
+import { computeScaledDimensions } from './imagePreprocess';
+
 export interface PreprocessWorkerRequest {
   id: number;
   file: File;
@@ -17,19 +19,6 @@ export interface PreprocessWorkerResponse {
   error?: string;
 }
 
-function computeFit(width: number, height: number, maxDim: number): { width: number; height: number; resized: boolean } {
-  const longest = Math.max(width, height);
-  if (longest <= maxDim || width <= 0 || height <= 0) {
-    return { width, height, resized: false };
-  }
-  const scale = maxDim / longest;
-  return {
-    width: Math.max(1, Math.round(width * scale)),
-    height: Math.max(1, Math.round(height * scale)),
-    resized: true,
-  };
-}
-
 self.onmessage = async (event: MessageEvent<PreprocessWorkerRequest>) => {
   const { id, file, maxDim, quality, maxUncompressedBytes } = event.data;
   try {
@@ -42,7 +31,7 @@ self.onmessage = async (event: MessageEvent<PreprocessWorkerRequest>) => {
     try {
       const origW = bitmap.width;
       const origH = bitmap.height;
-      const fit = computeFit(origW, origH, maxDim);
+      const fit = computeScaledDimensions(origW, origH, maxDim);
       if (!fit.resized && file.size <= maxUncompressedBytes) {
         const res: PreprocessWorkerResponse = {
           id,

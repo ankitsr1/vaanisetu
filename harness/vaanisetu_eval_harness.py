@@ -653,7 +653,7 @@ class VaaniSetuEvalHarness:
         t0 = time.perf_counter()
         try:
             import fitz  # PyMuPDF
-        except Exception as exc:  # pragma: no cover - verified by CI dependency install
+        except ImportError as exc:  # pragma: no cover - verified by CI dependency install
             return GateResult(
                 gate_id="gate_7",
                 name="Document AI OCR, Tables, PII Masking & Read-Aloud",

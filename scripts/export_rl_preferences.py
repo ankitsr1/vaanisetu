@@ -21,7 +21,7 @@ _EXISTING_REDACTED_RE = re.compile(r"\[REDACTED_[A-Z0-9_]+\]")
 _EMAIL_RE = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")
 _UPI_RE = re.compile(
     r"\b[A-Za-z0-9._-]{2,}@(?:ok[a-z]+|upi|ybl|ibl|axl|paytm|icici|hdfc|sbi)\b",
-    re.I,
+    re.IGNORECASE,
 )
 _AADHAAR_RE = re.compile(r"(?<!\d)(?:\d{4}[\s-]?\d{4}[\s-]?\d{4})(?!\d)")
 _PHONE_IN_RE = re.compile(r"(?<!\d)(?:\+91[\s-]?)?[6-9]\d{4}[\s-]?\d{5}(?!\d)")
@@ -31,7 +31,7 @@ _SCRUB_UNION_RE = re.compile(
     rf"|(?P<UPI>{_UPI_RE.pattern})"
     rf"|(?P<AADHAAR>{_AADHAAR_RE.pattern})"
     rf"|(?P<PHONE>{_PHONE_IN_RE.pattern})",
-    re.I,
+    re.IGNORECASE,
 )
 
 

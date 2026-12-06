@@ -206,7 +206,16 @@ def serve_stdio(engine: IndicTrans2Engine | None = None) -> int:
             resp, should_exit = handle_request(
                 req, active_engine.translate, active_engine.unload
             )
-        except Exception as exc:
+        except (
+            json.JSONDecodeError,
+            ImportError,
+            KeyError,
+            LookupError,
+            OSError,
+            RuntimeError,
+            TypeError,
+            ValueError,
+        ) as exc:
             resp = {
                 "ok": False,
                 "error": f"{type(exc).__name__}: {exc}",

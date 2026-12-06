@@ -957,3 +957,54 @@ def test_vlm_http_keepalive_pool_and_worker_gateway_ssrf_guards() -> None:
     assert "VAANISETU_RUNTIME" in gateway_js
     assert "resolveUpstreamBase" in gateway_js
     assert "/gateway/info" in gateway_js
+
+
+def test_capabilities_formats_and_pdf_cancel_event_halt() -> None:
+    """Verify full format parity on /capabilities and cooperative PDF cancel_event exit."""
+    app = create_app(runtime=build_mock_runtime())
+    with TestClient(app) as client:
+        caps = client.get("/v1/documents/capabilities")
+        assert caps.status_code == 200
+        fmts = set(caps.json()["supported_formats"])
+        assert {"pdf", "tiff", "tif", "gif", "csv", "tsv", "json", "zip"}.issubset(fmts)
+
+    pdf = fitz.open()
+    for pno in (1, 2, 3):
+        pg = pdf.new_page()
+        pg.insert_text((40, 60), f"Page {pno} Invoice: INR {pno * 100}")
+    pdf_bytes = pdf.tobytes()
+    pdf.close()
+
+    proc = DocumentAIProcessor()
+    cancel_ev = threading.Event()
+    cancel_ev.set()
+    early_records = list(proc.iter_pdf_page_records(pdf_bytes, cancel_event=cancel_ev))
+    assert early_records == []
+
+    # Null-on-absent precision guard: absent schema fields must NEVER borrow sibling values
+    from backend.pipeline.document_ai import extract_structured_schema
+
+    rx_sparse = extract_structured_schema(
+        proc,
+        data=b"Patient Name: Asha Verma\nDiagnosis: Viral Fever\n",
+        filename="rx.txt",
+        template_id="medical_rx",
+    )
+    assert rx_sparse["extracted"]["patient_name"] == "Asha Verma"
+    assert rx_sparse["extracted"]["diagnosis"] == "Viral Fever"
+    assert rx_sparse["extracted"]["clinic_name"] is None
+    assert rx_sparse["extracted"]["age_gender"] is None
+    assert rx_sparse["extracted"]["doctor_name"] is None
+
+    slip_sparse = extract_structured_schema(
+        proc,
+        data=b"SALARY SLIP\nEmployee Name: Vikram Joshi\nNet Pay: Rs. 84,500.00\n",
+        filename="slip.txt",
+        template_id="auto",
+    )
+    assert slip_sparse["template_id"] == "salary_slip"
+    assert slip_sparse["extracted"]["employee_name"] == "Vikram Joshi"
+    assert slip_sparse["extracted"]["net_pay"] == "Rs. 84,500.00"
+    assert slip_sparse["extracted"]["employee_id"] is None
+    assert slip_sparse["extracted"]["pay_period"] is None
+    assert slip_sparse["extracted"]["basic_pay"] is None

@@ -7,6 +7,7 @@ import io
 import wave
 
 import fitz
+import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
@@ -341,11 +342,8 @@ def test_empty_pdf_rejected_with_400_or_422() -> None:
     # Zero-page PDF cannot be serialized directly by PyMuPDF; simulate truncated PDF bytes
     doc.close()
     proc = DocumentAIProcessor()
-    try:
+    with pytest.raises((DocumentValidationError, RuntimeError, ValueError)):
         proc.process_document(data=b"%PDF-1.7\n%corrupt", filename="empty.pdf")
-        raise AssertionError("Expected error on malformed PDF")
-    except (DocumentValidationError, Exception):
-        pass
 
 
 def test_speak_endpoint_validates_target_lang_and_rejects_empty_text() -> None:

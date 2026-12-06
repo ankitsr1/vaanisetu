@@ -165,7 +165,8 @@ export const VoiceAgentsPage: React.FC = () => {
         toast(`Agent built & deduplicated via SQLite WAL: ${built.name}`);
         return;
       } catch (err) {
-        toast(err instanceof Error ? err.message : 'Created in preview mode');
+        toast(err instanceof Error ? err.message : 'Unable to auto-build live agent');
+        return;
       }
     }
     const id = `agent_custom_${Date.now().toString(36)}`;

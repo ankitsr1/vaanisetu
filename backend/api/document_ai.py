@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import threading
 import time
 from collections.abc import AsyncIterator, Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -185,10 +186,17 @@ def create_document_ai_router(
                 "jpeg",
                 "webp",
                 "bmp",
+                "tiff",
+                "tif",
+                "gif",
                 "docx",
                 "xlsx",
                 "pptx",
                 "html",
+                "htm",
+                "csv",
+                "tsv",
+                "json",
                 "txt",
                 "md",
                 "zip",
@@ -424,7 +432,9 @@ def create_document_ai_router(
             schema_clean = resolve_schema_mode(schema_mode)
             domain_clean = domain.strip().lower()
             tone_domain = (
-                "general" if domain_clean in {"picture", "scene", "id", "id_kyc"} else domain
+                "general"
+                if domain_clean in {"picture", "scene", "id", "id_kyc"}
+                else domain_clean
             )
             shared_tone.parse_domain(tone_domain)
             shared_resolver.resolve(target_lang)
@@ -442,6 +452,7 @@ def create_document_ai_router(
             t0 = time.perf_counter()
             loop = asyncio.get_running_loop()
             queue: asyncio.Queue[tuple[str, dict[str, Any]] | None] = asyncio.Queue()
+            cancel_event = threading.Event()
 
             async with shared_sem:
                 rt = await asyncio.to_thread(runtime_getter)
@@ -457,7 +468,10 @@ def create_document_ai_router(
                                 raw_bytes,
                                 domain=domain_clean,
                                 page_range=page_range or None,
+                                cancel_event=cancel_event,
                             ):
+                                if cancel_event.is_set():
+                                    break
                                 total_pages = tot
                                 if rec.get("used_ocr"):
                                     used_ocr = True
@@ -489,6 +503,8 @@ def create_document_ai_router(
                                         },
                                     ),
                                 )
+                            if cancel_event.is_set():
+                                return
                             extracted = shared_proc._assemble_pdf_records(
                                 records,
                                 total_pages=total_pages,
@@ -624,12 +640,19 @@ def create_document_ai_router(
                 worker = asyncio.create_task(asyncio.to_thread(_produce_events))
                 try:
                     while True:
-                        item = await queue.get()
+                        if await request.is_disconnected():
+                            cancel_event.set()
+                            break
+                        try:
+                            item = await asyncio.wait_for(queue.get(), timeout=0.4)
+                        except TimeoutError:
+                            continue
                         if item is None:
                             break
                         ev_name, ev_payload = item
                         yield _format_sse(ev_name, ev_payload)
                 finally:
+                    cancel_event.set()
                     await worker
 
         return StreamingResponse(

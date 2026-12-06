@@ -135,11 +135,11 @@ class IsolatedIndicTrans2MT(BaseMT):
                     proc.stdin.write(json.dumps({"op": "unload"}) + "\n")
                     proc.stdin.flush()
                     proc.wait(timeout=15)
-            except Exception:
+            except (OSError, subprocess.TimeoutExpired, BrokenPipeError):
                 proc.terminate()
                 try:
                     proc.wait(timeout=5)
-                except Exception:
+                except (OSError, subprocess.TimeoutExpired):
                     proc.kill()
             finally:
                 for stream in (proc.stdin, proc.stdout, proc.stderr):

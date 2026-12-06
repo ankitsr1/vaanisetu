@@ -268,7 +268,7 @@ def verify_tier2_sherpa(
                     error="" if hyp else "Empty sherpa-onnx transcription",
                 )
             )
-        except Exception as exc:
+        except (ImportError, OSError, RuntimeError, TypeError, ValueError) as exc:
             results.append(
                 EdgeASRResult(
                     tier="MIDRANGE_EDGE",

@@ -461,7 +461,13 @@ export function mapBackendFieldsToBBox(
   }
 
   const bboxes = Array.isArray(res.bounding_boxes) ? (res.bounding_boxes as Array<Record<string, unknown>>) : [];
-  const rawFields = (res.fields && typeof res.fields === 'object' ? res.fields : null) as Record<string, unknown> | null;
+  const rawFields = (
+    res.fields && typeof res.fields === 'object'
+      ? res.fields
+      : res.source_fields && typeof res.source_fields === 'object'
+        ? res.source_fields
+        : null
+  ) as Record<string, unknown> | null;
   if (rawFields && Object.keys(rawFields).length > 0) {
     return Object.entries(rawFields)
       .slice(0, 8)
@@ -520,13 +526,17 @@ export function mapBackendFieldsToBBox(
   }
 
   if (Array.isArray(res.segments) && res.segments.length > 0) {
-    return (res.segments as Array<Record<string, unknown>>).slice(0, 5).map((s, idx) => ({
-      id: `seg_${idx}`,
-      label: `Segment ${idx + 1} (${String(s.doc_type || 'doc')})`,
-      value: `Pages ${String(s.start_page ?? 1)}–${String(s.end_page ?? 1)} · ${String(s.summary || '')}`.slice(0, 120),
-      confidence: Number(s.confidence ?? 0.92),
-      box: boxes[idx % boxes.length],
-    }));
+    return (res.segments as Array<Record<string, unknown>>).slice(0, 5).map((s, idx) => {
+      const segType = String(s.document_type || s.doc_type || 'document');
+      const segDesc = String(s.summary || s.reasoning || s.preview_text || '');
+      return {
+        id: `seg_${idx}`,
+        label: `Segment ${idx + 1} (${segType})`,
+        value: `Pages ${String(s.start_page ?? 1)}–${String(s.end_page ?? 1)}${segDesc ? ` · ${segDesc}` : ''}`.slice(0, 120),
+        confidence: Number(s.confidence ?? 0.92),
+        box: boxes[idx % boxes.length],
+      };
+    });
   }
 
   if (res.predicted_type) {

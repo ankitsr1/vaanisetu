@@ -248,7 +248,7 @@ def decode_audio_bytes_to_pcm16(
     if not pcm16_bytes and container in {"wav", "ogg", "flac"}:
         try:
             pcm16_bytes = _decode_soundfile(raw_bytes)
-        except Exception:
+        except (ImportError, OSError, RuntimeError, ValueError):
             pcm16_bytes = b""
 
     if not pcm16_bytes:

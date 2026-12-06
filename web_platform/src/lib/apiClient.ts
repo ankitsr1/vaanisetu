@@ -123,11 +123,29 @@ function clearStaleBackendOverride(): void {
   }
 }
 
+export class RequestTimeoutError extends Error {
+  constructor(message = 'Request timed out waiting for server response') {
+    super(message);
+    this.name = 'RequestTimeoutError';
+  }
+}
+
+export class HttpStatusError extends Error {
+  readonly status: number;
+
+  constructor(status: number, message: string) {
+    super(message);
+    this.name = 'HttpStatusError';
+    this.status = status;
+  }
+}
+
 export function isAbortError(err: unknown): boolean {
+  if (err instanceof RequestTimeoutError) return false;
   if (typeof DOMException !== 'undefined' && err instanceof DOMException && err.name === 'AbortError') {
     return true;
   }
-  return err instanceof Error && (err.name === 'AbortError' || err.message.toLowerCase().includes('aborted'));
+  return err instanceof Error && err.name === 'AbortError';
 }
 
 async function fetchWithTimeout(
@@ -137,15 +155,24 @@ async function fetchWithTimeout(
   externalSignal?: AbortSignal,
 ): Promise<Response> {
   const ctrl = new AbortController();
+  let timedOut = false;
   const onAbort = () => ctrl.abort();
   if (externalSignal?.aborted) {
     ctrl.abort();
   } else if (externalSignal) {
     externalSignal.addEventListener('abort', onAbort, { once: true });
   }
-  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  const timer = setTimeout(() => {
+    timedOut = true;
+    ctrl.abort();
+  }, timeoutMs);
   try {
     return await fetch(url, { ...init, signal: ctrl.signal });
+  } catch (err) {
+    if (timedOut && !externalSignal?.aborted) {
+      throw new RequestTimeoutError(`Request timed out after ${Math.round(timeoutMs / 1000)}s`);
+    }
+    throw err;
   } finally {
     clearTimeout(timer);
     if (externalSignal) {
@@ -331,7 +358,7 @@ export class VaaniApiClient {
         } catch {
           // Ignore non-JSON error body
         }
-        throw new Error(msg);
+        throw new HttpStatusError(resp.status, msg);
       }
       return resp;
     };
@@ -341,6 +368,15 @@ export class VaaniApiClient {
     } catch (err) {
       if (extSignal?.aborted || isAbortError(err)) {
         throw err instanceof Error ? err : new DOMException('Aborted', 'AbortError');
+      }
+      // Do not waste KV probes on deterministic 4xx client/validation/rate-limit errors
+      if (
+        err instanceof HttpStatusError &&
+        err.status >= 400 &&
+        err.status < 500 &&
+        err.status !== 404
+      ) {
+        throw err;
       }
       const healed = await discoverBackendFromKV(extSignal);
       if (extSignal?.aborted) {
@@ -419,7 +455,7 @@ export class VaaniApiClient {
       fd.append('target_langs', JSON.stringify([opts.targetLang]));
       fd.append('domain', opts.domain);
       fd.append('redact_pii', String(opts.redactPii));
-      return this.requestJson('/v1/documents/translate-batch', { method: 'POST', body: fd, signal: opts.signal }, 60000);
+      return this.requestJson('/v1/documents/translate-batch', { method: 'POST', body: fd, signal: opts.signal }, 95000);
     }
 
     if (!file) {
@@ -433,21 +469,21 @@ export class VaaniApiClient {
       if (opts.templateId) {
         fd.append('template_id', opts.templateId);
       }
-      return this.requestJson('/v1/documents/extract', { method: 'POST', body: fd, signal: opts.signal }, 60000);
+      return this.requestJson('/v1/documents/extract', { method: 'POST', body: fd, signal: opts.signal }, 95000);
     }
     if (opts.pillar === 'classify') {
       fd.append('redact_pii', String(opts.redactPii));
-      return this.requestJson('/v1/documents/classify', { method: 'POST', body: fd, signal: opts.signal }, 45000);
+      return this.requestJson('/v1/documents/classify', { method: 'POST', body: fd, signal: opts.signal }, 60000);
     }
     if (opts.pillar === 'split') {
       fd.append('redact_pii', String(opts.redactPii));
-      return this.requestJson('/v1/documents/split', { method: 'POST', body: fd, signal: opts.signal }, 60000);
+      return this.requestJson('/v1/documents/split', { method: 'POST', body: fd, signal: opts.signal }, 95000);
     }
     fd.append('target_lang', opts.targetLang);
     fd.append('domain', opts.domain);
     fd.append('redact_pii', String(opts.redactPii));
     fd.append('translate', String(opts.translate));
-    return this.requestJson('/v1/documents/process', { method: 'POST', body: fd, signal: opts.signal }, 60000);
+    return this.requestJson('/v1/documents/process', { method: 'POST', body: fd, signal: opts.signal }, 95000);
   }
 
   async processDocumentStream(
@@ -502,7 +538,7 @@ export class VaaniApiClient {
       const resp = await this.requestWithSelfHeal(
         '/v1/documents/process-stream',
         { method: 'POST', body: fd, signal: opts.signal },
-        120000,
+        180000,
       );
       const ctype = (resp.headers.get('content-type') || '').toLowerCase();
       if (!ctype.includes('text/event-stream') || !resp.body || typeof resp.body.getReader !== 'function') {

@@ -30,7 +30,7 @@ from pathlib import Path
 CLOUDFLARE_KV_NAMESPACE_ID = "3221229a1b084f6eb2fe9ca437fc77d3"
 DEFAULT_CACHE_ROOT = Path("/content/drive/MyDrive/VaaniSetu_S2S/cache")
 FALLBACK_CACHE_ROOT = Path("/content/vaanisetu_cache")
-TRYCLOUDFLARE_RE = re.compile(r"https://[a-z0-9-]+\.trycloudflare\.com", re.I)
+TRYCLOUDFLARE_RE = re.compile(r"https://[a-z0-9-]+\.trycloudflare\.com", re.IGNORECASE)
 
 
 def _get_secret(key: str) -> str:
@@ -162,7 +162,7 @@ def main() -> int:
         if not public_https:
             raise RuntimeError("Timed out obtaining trycloudflare.com URL in Colab")
 
-        ws_url = re.sub(r"^https://", "wss://", public_https, flags=re.I)
+        ws_url = re.sub(r"^https://", "wss://", public_https, flags=re.IGNORECASE)
         synced = publish_kv_backend_url(
             ws_url,
             account_id=_get_secret("CLOUDFLARE_ACCOUNT_ID"),

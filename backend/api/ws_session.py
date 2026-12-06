@@ -303,7 +303,7 @@ class S2SSessionHandler:
                                 loop.call_soon_threadsafe(chunk_queue.put_nowait, chunk)
                                 if cancel_event.is_set():
                                     break
-                    except BaseException as exc:
+                    except Exception as exc:  # noqa: BLE001 - forward worker exception across queue
                         loop.call_soon_threadsafe(chunk_queue.put_nowait, exc)
                     finally:
                         loop.call_soon_threadsafe(chunk_queue.put_nowait, None)
@@ -375,7 +375,7 @@ class S2SSessionHandler:
                             loop.call_soon_threadsafe(chunk_queue.put_nowait, chunk)
                             if cancel_event.is_set():
                                 break
-                    except BaseException as exc:
+                    except Exception as exc:  # noqa: BLE001 - forward worker exception across queue
                         loop.call_soon_threadsafe(chunk_queue.put_nowait, exc)
                     finally:
                         loop.call_soon_threadsafe(chunk_queue.put_nowait, None)
@@ -448,7 +448,7 @@ class S2SSessionHandler:
                     return
                 async with self._gpu_semaphore:
                     await self._process_turn(segment)
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - surface turn error over WS instead of silent drop
                 await self._send_json({"type": "error", "detail": f"{type(exc).__name__}: {exc}"})
             finally:
                 self._turn_queue.task_done()
