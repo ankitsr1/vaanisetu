@@ -178,14 +178,15 @@ export async function probeHealth(
 export async function discoverBackendFromKV(signal?: AbortSignal): Promise<ResolvedBackend | null> {
   if (typeof window === 'undefined' || signal?.aborted) return null;
   // 1. Check explicit ?backend= query override (strict SSRF & scheme validation)
-  let queryOverride = '';
-  try {
-    const params = new URLSearchParams(window.location.search);
-    const rawQuery = (params.get('backend') || '').trim();
-    queryOverride = validateBackendUrl(rawQuery) || '';
-  } catch {
-    queryOverride = '';
-  }
+  const queryOverride = (() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      const rawQuery = (params.get('backend') || '').trim();
+      return validateBackendUrl(rawQuery) || '';
+    } catch {
+      return '';
+    }
+  })();
   if (queryOverride) {
     const res = await probeHealth(queryOverride, signal);
     if (signal?.aborted) return null;
@@ -202,20 +203,22 @@ export async function discoverBackendFromKV(signal?: AbortSignal): Promise<Resol
   }
 
   // 2. Try Cloudflare KV runtime-config.json first whenever stored override is ephemeral or empty
-  let cachedOverride = '';
-  try {
-    const rawCached = (
-      localStorage.getItem(STORAGE_KEYS.backendWsOverride) ||
-      localStorage.getItem(STORAGE_KEYS.legacyFlutterBackend) ||
-      ''
-    ).replace(/^"|"$/g, '');
-    cachedOverride = validateBackendUrl(rawCached) || '';
-    if (rawCached && !cachedOverride) {
-      clearStaleBackendOverride();
+  const cachedOverride = (() => {
+    try {
+      const rawCached = (
+        localStorage.getItem(STORAGE_KEYS.backendWsOverride) ||
+        localStorage.getItem(STORAGE_KEYS.legacyFlutterBackend) ||
+        ''
+      ).replace(/^"|"$/g, '');
+      const valid = validateBackendUrl(rawCached) || '';
+      if (rawCached && !valid) {
+        clearStaleBackendOverride();
+      }
+      return valid;
+    } catch {
+      return '';
     }
-  } catch {
-    cachedOverride = '';
-  }
+  })();
 
   if (cachedOverride && !isEphemeralTunnel(cachedOverride)) {
     const res = await probeHealth(cachedOverride, signal);
@@ -299,6 +302,10 @@ export class VaaniApiClient {
 
   setHttpBase(httpBase: string): void {
     this.httpBase = httpBase.replace(/\/+$/, '');
+  }
+
+  setOnBackendChange(onBackendChange?: (resolved: ResolvedBackend | null) => void): void {
+    this.onBackendChange = onBackendChange;
   }
 
   getHttpBase(): string {

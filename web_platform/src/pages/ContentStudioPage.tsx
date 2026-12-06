@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Download, Mic, Play, RefreshCw, Square, Volume2 } from 'lucide-react';
 import { LANGUAGES_23, getLanguageMeta } from '../data/languages';
-import { usePlatform } from '../context/PlatformContext';
+import { usePlatform } from '../context/usePlatform';
 
 const DEFAULT_SCRIPT_BY_LANG: Record<string, string> = {
   hi: 'नमस्ते, आपका ओपीडी टोकन नंबर 14 काउंटर 2 पर तैयार है।',
@@ -85,6 +85,9 @@ export const ContentStudioPage: React.FC = () => {
     DEFAULT_SCRIPT_BY_LANG[targetLang] ?? DEFAULT_SCRIPT_BY_LANG.hi,
   );
   const [userEditedScript, setUserEditedScript] = useState(false);
+  const effectiveScript = userEditedScript
+    ? scriptText
+    : (DEFAULT_SCRIPT_BY_LANG[targetLang] ?? DEFAULT_SCRIPT_BY_LANG.hi);
   const [waveTick, setWaveTick] = useState(14);
   const [deckPlaying, setDeckPlaying] = useState(false);
   const [deckTtfaMs, setDeckTtfaMs] = useState('342 ms');
@@ -99,12 +102,6 @@ export const ContentStudioPage: React.FC = () => {
   const scrubTimerRef = useRef<number | null>(null);
 
   const tgtMeta = getLanguageMeta(targetLang);
-
-  useEffect(() => {
-    if (!userEditedScript) {
-      setScriptText(DEFAULT_SCRIPT_BY_LANG[targetLang] ?? DEFAULT_SCRIPT_BY_LANG.hi);
-    }
-  }, [targetLang, userEditedScript]);
 
   useEffect(() => {
     return () => {
@@ -149,7 +146,7 @@ export const ContentStudioPage: React.FC = () => {
     if (backendStatus === 'live') {
       try {
         const res = await api.synthesizeStudioPreview({
-          text: scriptText,
+          text: effectiveScript,
           target_lang: targetLang,
           voice_persona: persona,
           pace,
@@ -200,7 +197,7 @@ export const ContentStudioPage: React.FC = () => {
   };
 
   const runTextTransform = async (mode: 'translate' | 'translit' | 'codemix') => {
-    const sourceText = transformInput.trim() || scriptText;
+    const sourceText = transformInput.trim() || effectiveScript;
     if (backendStatus === 'live') {
       try {
         const res = await api.translateStudioText({
@@ -386,7 +383,7 @@ export const ContentStudioPage: React.FC = () => {
           </label>
           <textarea
             id="studio-script-input"
-            value={scriptText}
+            value={effectiveScript}
             onChange={(e) => {
               setUserEditedScript(true);
               setScriptText(e.target.value);

@@ -1,6 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { Copy } from 'lucide-react';
-import { usePlatform } from '../context/PlatformContext';
+import { usePlatform } from '../context/usePlatform';
 
 export const SdkQuickstart: React.FC = () => {
   const { toast, backendHttp, backendWs } = usePlatform();

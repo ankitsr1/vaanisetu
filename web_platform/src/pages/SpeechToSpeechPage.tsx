@@ -1,7 +1,7 @@
 import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import { ArrowLeftRight, FileAudio, MapPin, Mic, Square, Zap } from 'lucide-react';
 import { HOMETOWN_PRESETS, LANGUAGES_23, getLanguageMeta, resolveHometownOrPin } from '../data/languages';
-import { usePlatform } from '../context/PlatformContext';
+import { usePlatform } from '../context/usePlatform';
 import { S2SLiveStreamCard, S2STurnEntry } from '../components/s2s/S2SLiveStreamCard';
 
 const AcousticBridgeCanvas = lazy(() => import('../components/three/AcousticBridgeCanvas'));
@@ -68,6 +68,19 @@ export const SpeechToSpeechPage: React.FC = () => {
 
   const tgtMeta = getLanguageMeta(targetLang);
 
+  const displayFeed = feed.map((entry) =>
+    entry.id === 'seed_1'
+      ? {
+          ...entry,
+          tgtLang: targetLang,
+          tgtText:
+            SEED_SAMPLE_BY_LANG[targetLang] ??
+            `(${tgtMeta.nativeName}) Confirmed my railway ticket from Kanpur to Chennai`,
+          meta: `Auto-LID EN → ${targetLang.toUpperCase()} · Indian Phonetic Normalizer · 0 B Stored`,
+        }
+      : entry,
+  );
+
   useEffect(() => {
     return () => {
       audio.stopMicCapture();
@@ -75,21 +88,6 @@ export const SpeechToSpeechPage: React.FC = () => {
       wsRef.current = null;
     };
   }, [audio]);
-
-  useEffect(() => {
-    setFeed((prev) =>
-      prev.map((entry) =>
-        entry.id === 'seed_1'
-          ? {
-              ...entry,
-              tgtLang: targetLang,
-              tgtText: SEED_SAMPLE_BY_LANG[targetLang] ?? `(${tgtMeta.nativeName}) Confirmed my railway ticket from Kanpur to Chennai`,
-              meta: `Auto-LID EN → ${targetLang.toUpperCase()} · Indian Phonetic Normalizer · 0 B Stored`,
-            }
-          : entry,
-      ),
-    );
-  }, [targetLang, tgtMeta.nativeName]);
 
   const applyPinOrCity = () => {
     const match = resolveHometownOrPin(pinQuery);
@@ -583,7 +581,7 @@ export const SpeechToSpeechPage: React.FC = () => {
           faceToFace={faceToFace}
           showWaterfall={showWaterfall}
           stageStats={stageStats}
-          feed={feed}
+          feed={displayFeed}
         />
       </div>
     </div>

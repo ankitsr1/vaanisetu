@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { LANGUAGES_23, getLanguageMeta } from '../data/languages';
-import { usePlatform } from '../context/PlatformContext';
+import { usePlatform } from '../context/usePlatform';
 import { SavingsCalculator } from '../components/SavingsCalculator';
 import { SdkQuickstart } from '../components/SdkQuickstart';
 import { SovereignHeroExperience } from '../components/home/SovereignHeroExperience';

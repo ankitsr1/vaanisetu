@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Activity, CheckCircle2, Play, Terminal } from 'lucide-react';
 import { SdkQuickstart } from '../components/SdkQuickstart';
-import { usePlatform } from '../context/PlatformContext';
+import { usePlatform } from '../context/usePlatform';
 
 const STATIC_MODEL_FALLBACK = [
   { model_id: 'vad_silero', stage: 'vad', display_name: 'Silero VAD Endpointing', license_id: 'MIT', commercial_clean: true, vram_gb_est: 0.05 },

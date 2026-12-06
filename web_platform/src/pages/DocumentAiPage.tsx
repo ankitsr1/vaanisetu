@@ -1,7 +1,7 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Check, Code2, UploadCloud } from 'lucide-react';
 import { LANGUAGES_23, getLanguageMeta } from '../data/languages';
-import { usePlatform } from '../context/PlatformContext';
+import { usePlatform } from '../context/usePlatform';
 import { isAbortError } from '../lib/apiClient';
 import { preprocessImageForOcr } from '../lib/imagePreprocess';
 import { DocBBoxField, DocResultAndExportPanel } from '../components/doc/DocResultAndExportPanel';
@@ -30,14 +30,22 @@ export const DocumentAiPage: React.FC = () => {
   const [lastFile, setLastFile] = useState<File | null>(null);
   const [fields, setFields] = useState<DocBBoxField[]>(DOC_SAMPLES['OPD Prescription'].fields);
   const [activeFieldId, setActiveFieldId] = useState('patient');
-  const [extractedMd, setExtractedMd] = useState(DOC_SAMPLES['OPD Prescription'].raw);
-  const [translatedMd, setTranslatedMd] = useState(
-    targetLang === 'en'
-      ? DOC_SAMPLES['OPD Prescription'].raw
-      : targetLang === 'ta'
-        ? DOC_SAMPLES['OPD Prescription'].translatedTa
-        : DOC_SAMPLES['OPD Prescription'].translatedHi,
-  );
+  const [liveSampleTx, setLiveSampleTx] = useState<{ key: string; text: string } | null>(null);
+  const [sampleExtractedOverride, setSampleExtractedOverride] = useState<{
+    key: string;
+    value: string;
+  } | null>(null);
+  const [sampleTranslatedOverride, setSampleTranslatedOverride] = useState<{
+    template: string;
+    pillar: DocPillar;
+    txKey: string;
+    value: string;
+  } | null>(null);
+  const [fileMdState, setFileMdState] = useState<{
+    fileSig: string;
+    extracted: string;
+    translated: string;
+  } | null>(null);
   const [pillarBanner, setPillarBanner] = useState('');
   const [qaQuestion, setQaQuestion] = useState('');
   const [qaAnswer, setQaAnswer] = useState('');
@@ -73,10 +81,219 @@ export const DocumentAiPage: React.FC = () => {
 
   const tgtMeta = getLanguageMeta(targetLang);
   const activeSample = DOC_SAMPLES[selectedTemplate] ?? DOC_SAMPLES['OPD Prescription'];
+  const fileSig = lastFile ? `${lastFile.name}:${lastFile.size}` : '';
+  const sampleConfigKey = `${selectedTemplate}|${String(redactPii)}|${String(translateDoc)}|${targetLang}`;
+  const sampleRaw = redactPii ? activeSample.raw : activeSample.unredactedRaw;
+  const sampleExtractedKey = `${selectedTemplate}|${String(redactPii)}`;
+  const sampleTxKey = `${targetLang}|${String(translateDoc)}|${String(redactPii)}`;
+  const sampleBaseTranslated = (() => {
+    if (!translateDoc || targetLang === 'en') return sampleRaw;
+    if (targetLang === 'ta') return activeSample.translatedTa;
+    if (targetLang === 'hi') return activeSample.translatedHi;
+    if (liveSampleTx && liveSampleTx.key === sampleConfigKey) return liveSampleTx.text;
+    if (backendStatus === 'live') return `${sampleRaw}\n\n[${tgtMeta.nativeName} · Translating...]`;
+    return `${sampleRaw}\n\n[${tgtMeta.nativeName} · ${tgtMeta.name} Output]`;
+  })();
+
+  const extractedMd = lastFile
+    ? fileMdState && fileMdState.fileSig === fileSig
+      ? fileMdState.extracted
+      : ''
+    : sampleExtractedOverride && sampleExtractedOverride.key === sampleExtractedKey
+      ? sampleExtractedOverride.value
+      : sampleRaw;
+
+  const isTranslatedOverrideActive =
+    sampleTranslatedOverride !== null &&
+    sampleTranslatedOverride.template === selectedTemplate &&
+    sampleTranslatedOverride.pillar === pillar &&
+    (pillar === 'parse' || pillar === 'translate' ? sampleTranslatedOverride.txKey === sampleTxKey : true);
+
+  const translatedMd = lastFile
+    ? fileMdState && fileMdState.fileSig === fileSig
+      ? fileMdState.translated
+      : ''
+    : isTranslatedOverrideActive
+      ? sampleTranslatedOverride.value
+      : sampleBaseTranslated;
+
+  const mdStateRef = useRef({ extracted: extractedMd, translated: translatedMd });
+  useEffect(() => {
+    mdStateRef.current = { extracted: extractedMd, translated: translatedMd };
+  }, [extractedMd, translatedMd]);
+
+  const updateExtractedMd = useCallback(
+    (next: string | ((prev: string) => string), targetFileSig?: string) => {
+      if (targetFileSig !== undefined ? Boolean(targetFileSig) : Boolean(lastFile)) {
+        const sig = targetFileSig ?? fileSig;
+        setFileMdState((prev) => {
+          const baseExtracted = prev && prev.fileSig === sig ? prev.extracted : '';
+          const baseTranslated = prev && prev.fileSig === sig ? prev.translated : '';
+          const val = typeof next === 'function' ? next(baseExtracted) : next;
+          return { fileSig: sig, extracted: val, translated: baseTranslated };
+        });
+        return;
+      }
+      setSampleExtractedOverride((prev) => {
+        const baseExtracted = prev && prev.key === sampleExtractedKey ? prev.value : sampleRaw;
+        const val = typeof next === 'function' ? next(baseExtracted) : next;
+        return { key: sampleExtractedKey, value: val };
+      });
+    },
+    [fileSig, lastFile, sampleExtractedKey, sampleRaw],
+  );
+
+  const updateTranslatedMd = useCallback(
+    (next: string | ((prev: string) => string), targetFileSig?: string, targetPillar?: DocPillar) => {
+      if (targetFileSig !== undefined ? Boolean(targetFileSig) : Boolean(lastFile)) {
+        const sig = targetFileSig ?? fileSig;
+        setFileMdState((prev) => {
+          const baseExtracted = prev && prev.fileSig === sig ? prev.extracted : '';
+          const baseTranslated = prev && prev.fileSig === sig ? prev.translated : '';
+          const val = typeof next === 'function' ? next(baseTranslated) : next;
+          return { fileSig: sig, extracted: baseExtracted, translated: val };
+        });
+        return;
+      }
+      const effPillar = targetPillar ?? pillar;
+      setSampleTranslatedOverride((prev) => {
+        const prevValid =
+          prev !== null &&
+          prev.template === selectedTemplate &&
+          prev.pillar === effPillar &&
+          (effPillar === 'parse' || effPillar === 'translate' ? prev.txKey === sampleTxKey : true);
+        const baseTranslated = prevValid ? prev.value : sampleBaseTranslated;
+        const val = typeof next === 'function' ? next(baseTranslated) : next;
+        return { template: selectedTemplate, pillar: effPillar, txKey: sampleTxKey, value: val };
+      });
+    },
+    [fileSig, lastFile, pillar, sampleBaseTranslated, sampleTxKey, selectedTemplate],
+  );
+
+  const applyBackendPillarResult = useCallback(
+    (
+      targetPillar: DocPillar,
+      res: Record<string, unknown>,
+      sample: typeof activeSample,
+      hasUploadedFile: boolean,
+      targetFileSig = '',
+    ) => {
+      const nextFields = mapBackendFieldsToBBox(res, sample.fields, !hasUploadedFile);
+      setFields(nextFields);
+      if (nextFields[0]) setActiveFieldId(nextFields[0].id);
+      const badges = extractDocQualityBadges(res);
+      const mergedBadges = clientOptBadgeRef.current
+        ? [clientOptBadgeRef.current, ...badges.filter((b) => b !== clientOptBadgeRef.current)]
+        : badges;
+      if (mergedBadges.length > 0) setDocBadges(mergedBadges);
+      const resolvedTpl =
+        typeof res.template_id === 'string' && res.template_id
+          ? res.template_id
+          : resolveTemplateForDocCategory(
+              typeof res.doc_category === 'string'
+                ? res.doc_category
+                : typeof res.predicted_type === 'string'
+                  ? res.predicted_type
+                  : undefined,
+              sample.templateId,
+            );
+      if (hasUploadedFile && resolvedTpl) {
+        setDetectedTemplateId(resolvedTpl);
+      }
+      const previews = Array.isArray(res.page_previews) ? (res.page_previews as Array<Record<string, unknown>>) : [];
+      if (previews[0]?.data_b64) {
+        const mime = String(previews[0].mime || 'image/jpeg');
+        setPagePreviewUrl(`data:${mime};base64,${String(previews[0].data_b64)}`);
+      }
+
+      const curExtracted = mdStateRef.current.extracted;
+      const curTranslated = mdStateRef.current.translated;
+      const sigArg = hasUploadedFile ? targetFileSig : '';
+
+      if (targetPillar === 'extract') {
+        const schemaEntries = Object.entries((res.extracted as Record<string, unknown>) || {});
+        const mdFromRes = String(res.markdown || curExtracted);
+        const summary = schemaEntries.map(([k, v]) => `- **${k}**: ${v === null ? 'null' : String(v)}`).join('\n');
+        const banner = `Extract (${String(res.template_id || sample.templateId)}) · ${String(res.fields_found ?? schemaEntries.length)}/${String(res.fields_total ?? schemaEntries.length)} grounded fields`;
+        setPillarBanner(banner);
+        updateExtractedMd(mdFromRes, sigArg);
+        updateTranslatedMd(
+          summary ? `### Schema Extraction (${String(res.template_id || sample.templateId)})\n${summary}\n\n---\n${mdFromRes}` : mdFromRes,
+          sigArg,
+          targetPillar,
+        );
+        return banner;
+      }
+
+      if (targetPillar === 'classify') {
+        const pred = String(res.predicted_type || sample.classification.predictedType);
+        const confPct = Math.round(Number(res.confidence ?? sample.classification.confidence) * 100);
+        const reason = String(res.reasoning || sample.classification.reasoning);
+        const signals = Array.isArray(res.matched_signals) ? (res.matched_signals as string[]).join(', ') : '';
+        const scores = Array.isArray(res.scores)
+          ? (res.scores as Array<{ type?: string; confidence?: number }>)
+              .slice(0, 4)
+              .map((s) => `- \`${s.type}\`: ${Math.round(Number(s.confidence ?? 0) * 100)}%`)
+              .join('\n')
+          : '';
+        const banner = `Classified: ${pred} (${confPct}% confidence)${signals ? ` · Signals: ${signals}` : ''}`;
+        setPillarBanner(banner);
+        updateTranslatedMd(
+          `### Classification Verdict: \`${pred}\` (${confPct}%)\n**Reasoning:** ${reason}\n\n${scores ? `**Top Scores:**\n${scores}\n\n` : ''}${curExtracted}`,
+          sigArg,
+          targetPillar,
+        );
+        return banner;
+      }
+
+      if (targetPillar === 'split') {
+        const segs = Array.isArray(res.segments) ? (res.segments as Array<Record<string, unknown>>) : [];
+        const segCount = Number(res.segment_count ?? segs.length);
+        const segList = segs
+          .map(
+            (s, idx) =>
+              `${idx + 1}. **${String(s.doc_type || 'document')}** (Pages ${String(s.start_page ?? 1)}–${String(s.end_page ?? 1)} · ${Math.round(Number(s.confidence ?? 0.95) * 100)}%)\n   - ${String(s.summary || '')}`,
+          )
+          .join('\n');
+        const banner = `Split Bundle Complete · ${segCount} segment${segCount === 1 ? '' : 's'} detected (${String(res.total_pages ?? 1)} page(s))`;
+        setPillarBanner(banner);
+        updateTranslatedMd(
+          segList ? `### Logical Document Segments (${segCount})\n${segList}` : String(res.markdown || curExtracted),
+          sigArg,
+          targetPillar,
+        );
+        return banner;
+      }
+
+      if (targetPillar === 'translate') {
+        const translations = (res.translations && typeof res.translations === 'object' ? res.translations : {}) as Record<
+          string,
+          Record<string, unknown>
+        >;
+        const langRes = translations[targetLang] || Object.values(translations)[0] || {};
+        const outMd = String(langRes.translated_markdown || langRes.translated_text || res.source_markdown || curTranslated);
+        const srcMd = String(res.source_markdown || curExtracted);
+        const banner = `Batch Translate → ${tgtMeta.name} (${targetLang}) · ${String(langRes.mt_ms ?? res.total_ms ?? res.processing_ms ?? 'OK')} ms · 0 B stored`;
+        setPillarBanner(banner);
+        updateExtractedMd(srcMd, sigArg);
+        updateTranslatedMd(outMd, sigArg, targetPillar);
+        return banner;
+      }
+
+      const md = String(res.markdown || res.raw_text || curExtracted);
+      const tx = String(res.translated_markdown || res.translated_text || md);
+      const banner = `Parsed Layout (${String(res.doc_category || sample.domain)}) · Redacted ${String(res.redacted_count ?? 0)} PII · 0 B stored`;
+      setPillarBanner(banner);
+      updateExtractedMd(md, sigArg);
+      updateTranslatedMd(tx, sigArg, targetPillar);
+      return banner;
+    },
+    [targetLang, tgtMeta.name, updateExtractedMd, updateTranslatedMd],
+  );
 
   useEffect(() => {
     if (lastFile) {
-      const nextKey = `${lastFile.name}:${lastFile.size}:${targetLang}:${String(redactPii)}:${String(translateDoc)}`;
+      const nextKey = `${fileSig}:${targetLang}:${String(redactPii)}:${String(translateDoc)}`;
       if (lastFileKeyRef.current && lastFileKeyRef.current !== nextKey && backendStatus === 'live') {
         lastFileKeyRef.current = nextKey;
         const sample = DOC_SAMPLES[selectedTemplate] ?? DOC_SAMPLES['OPD Prescription'];
@@ -91,12 +308,12 @@ export const DocumentAiPage: React.FC = () => {
             translate: translateDoc,
             pillar,
             templateId: detectedTemplateId || 'auto',
-            extractedMarkdown: extractedMd,
+            extractedMarkdown: mdStateRef.current.extracted,
             signal: ctrl.signal,
           })
           .then((res) => {
             if (ctrl.signal.aborted || activeDocReqRef.current !== ctrl) return;
-            applyBackendPillarResult(pillar, res, sample, true);
+            applyBackendPillarResult(pillar, res, sample, true, fileSig);
           })
           .catch((err) => {
             if (ctrl.signal.aborted || isAbortError(err)) return;
@@ -108,154 +325,58 @@ export const DocumentAiPage: React.FC = () => {
       }
       return;
     }
+
+    if (pillar !== 'parse' && pillar !== 'translate') return;
+    if (!translateDoc || targetLang === 'en' || targetLang === 'ta' || targetLang === 'hi') return;
+    if (backendStatus !== 'live') return;
+
     const sample = DOC_SAMPLES[selectedTemplate];
     if (!sample) return;
-    const rawForRedact = redactPii ? sample.raw : sample.unredactedRaw;
-    setExtractedMd(rawForRedact);
-    if (pillar !== 'parse' && pillar !== 'translate') return;
-
-    if (!translateDoc || targetLang === 'en') {
-      setTranslatedMd(rawForRedact);
-      return;
-    }
-    if (targetLang === 'ta') {
-      setTranslatedMd(sample.translatedTa);
-      return;
-    }
-    if (targetLang === 'hi') {
-      setTranslatedMd(sample.translatedHi);
-      return;
-    }
-    if (backendStatus === 'live') {
-      const ctrl = new AbortController();
-      void api
-        .translateStudioText(
-          {
-            text: rawForRedact,
-            src_lang: 'en',
-            target_lang: targetLang,
-            mode: 'translate',
-            domain: sample.domain,
-            tone: 'polite',
-          },
-          ctrl.signal,
-        )
-        .then((res) => {
-          if (!ctrl.signal.aborted && res.output_text) {
-            setTranslatedMd(res.output_text);
-          }
-        })
-        .catch((err) => {
-          if (ctrl.signal.aborted || isAbortError(err)) return;
-          setTranslatedMd(`${rawForRedact}\n\n[${tgtMeta.nativeName} · ${err instanceof Error ? err.message : 'Translation pending'}]`);
+    const ctrl = new AbortController();
+    void api
+      .translateStudioText(
+        {
+          text: sampleRaw,
+          src_lang: 'en',
+          target_lang: targetLang,
+          mode: 'translate',
+          domain: sample.domain,
+          tone: 'polite',
+        },
+        ctrl.signal,
+      )
+      .then((res) => {
+        if (!ctrl.signal.aborted && res.output_text) {
+          setLiveSampleTx({ key: sampleConfigKey, text: res.output_text });
+        }
+      })
+      .catch((err) => {
+        if (ctrl.signal.aborted || isAbortError(err)) return;
+        setLiveSampleTx({
+          key: sampleConfigKey,
+          text: `${sampleRaw}\n\n[${tgtMeta.nativeName} · ${err instanceof Error ? err.message : 'Translation pending'}]`,
         });
-      return () => {
-        ctrl.abort();
-      };
-    }
-    setTranslatedMd(`${rawForRedact}\n\n[${tgtMeta.nativeName} · ${tgtMeta.name} Output]`);
-  }, [targetLang, selectedTemplate, redactPii, translateDoc, backendStatus, pillar, lastFile, api, tgtMeta.name, tgtMeta.nativeName, detectedTemplateId]);
-
-  const applyBackendPillarResult = (
-    targetPillar: DocPillar,
-    res: Record<string, unknown>,
-    sample: typeof activeSample,
-    hasUploadedFile: boolean,
-  ) => {
-    const nextFields = mapBackendFieldsToBBox(res, sample.fields, !hasUploadedFile);
-    setFields(nextFields);
-    if (nextFields[0]) setActiveFieldId(nextFields[0].id);
-    const badges = extractDocQualityBadges(res);
-    const mergedBadges = clientOptBadgeRef.current
-      ? [clientOptBadgeRef.current, ...badges.filter((b) => b !== clientOptBadgeRef.current)]
-      : badges;
-    if (mergedBadges.length > 0) setDocBadges(mergedBadges);
-    const resolvedTpl =
-      typeof res.template_id === 'string' && res.template_id
-        ? res.template_id
-        : resolveTemplateForDocCategory(
-            typeof res.doc_category === 'string'
-              ? res.doc_category
-              : typeof res.predicted_type === 'string'
-                ? res.predicted_type
-                : undefined,
-            sample.templateId,
-          );
-    if (hasUploadedFile && resolvedTpl) {
-      setDetectedTemplateId(resolvedTpl);
-    }
-    const previews = Array.isArray(res.page_previews) ? (res.page_previews as Array<Record<string, unknown>>) : [];
-    if (previews[0]?.data_b64) {
-      const mime = String(previews[0].mime || 'image/jpeg');
-      setPagePreviewUrl(`data:${mime};base64,${String(previews[0].data_b64)}`);
-    }
-
-    if (targetPillar === 'extract') {
-      const schemaEntries = Object.entries((res.extracted as Record<string, unknown>) || {});
-      const mdFromRes = String(res.markdown || extractedMd);
-      const summary = schemaEntries.map(([k, v]) => `- **${k}**: ${v === null ? 'null' : String(v)}`).join('\n');
-      const banner = `Extract (${String(res.template_id || sample.templateId)}) · ${String(res.fields_found ?? schemaEntries.length)}/${String(res.fields_total ?? schemaEntries.length)} grounded fields`;
-      setPillarBanner(banner);
-      setExtractedMd(mdFromRes);
-      setTranslatedMd(summary ? `### Schema Extraction (${String(res.template_id || sample.templateId)})\n${summary}\n\n---\n${mdFromRes}` : mdFromRes);
-      return banner;
-    }
-
-    if (targetPillar === 'classify') {
-      const pred = String(res.predicted_type || sample.classification.predictedType);
-      const confPct = Math.round(Number(res.confidence ?? sample.classification.confidence) * 100);
-      const reason = String(res.reasoning || sample.classification.reasoning);
-      const signals = Array.isArray(res.matched_signals) ? (res.matched_signals as string[]).join(', ') : '';
-      const scores = Array.isArray(res.scores)
-        ? (res.scores as Array<{ type?: string; confidence?: number }>)
-            .slice(0, 4)
-            .map((s) => `- \`${s.type}\`: ${Math.round(Number(s.confidence ?? 0) * 100)}%`)
-            .join('\n')
-        : '';
-      const banner = `Classified: ${pred} (${confPct}% confidence)${signals ? ` · Signals: ${signals}` : ''}`;
-      setPillarBanner(banner);
-      setTranslatedMd(`### Classification Verdict: \`${pred}\` (${confPct}%)\n**Reasoning:** ${reason}\n\n${scores ? `**Top Scores:**\n${scores}\n\n` : ''}${extractedMd}`);
-      return banner;
-    }
-
-    if (targetPillar === 'split') {
-      const segs = Array.isArray(res.segments) ? (res.segments as Array<Record<string, unknown>>) : [];
-      const segCount = Number(res.segment_count ?? segs.length);
-      const segList = segs
-        .map(
-          (s, idx) =>
-            `${idx + 1}. **${String(s.doc_type || 'document')}** (Pages ${String(s.start_page ?? 1)}–${String(s.end_page ?? 1)} · ${Math.round(Number(s.confidence ?? 0.95) * 100)}%)\n   - ${String(s.summary || '')}`,
-        )
-        .join('\n');
-      const banner = `Split Bundle Complete · ${segCount} segment${segCount === 1 ? '' : 's'} detected (${String(res.total_pages ?? 1)} page(s))`;
-      setPillarBanner(banner);
-      setTranslatedMd(segList ? `### Logical Document Segments (${segCount})\n${segList}` : String(res.markdown || extractedMd));
-      return banner;
-    }
-
-    if (targetPillar === 'translate') {
-      const translations = (res.translations && typeof res.translations === 'object' ? res.translations : {}) as Record<
-        string,
-        Record<string, unknown>
-      >;
-      const langRes = translations[targetLang] || Object.values(translations)[0] || {};
-      const outMd = String(langRes.translated_markdown || langRes.translated_text || res.source_markdown || translatedMd);
-      const srcMd = String(res.source_markdown || extractedMd);
-      const banner = `Batch Translate → ${tgtMeta.name} (${targetLang}) · ${String(langRes.mt_ms ?? res.total_ms ?? res.processing_ms ?? 'OK')} ms · 0 B stored`;
-      setPillarBanner(banner);
-      setExtractedMd(srcMd);
-      setTranslatedMd(outMd);
-      return banner;
-    }
-
-    const md = String(res.markdown || res.raw_text || extractedMd);
-    const tx = String(res.translated_markdown || res.translated_text || md);
-    const banner = `Parsed Layout (${String(res.doc_category || sample.domain)}) · Redacted ${String(res.redacted_count ?? 0)} PII · 0 B stored`;
-    setPillarBanner(banner);
-    setExtractedMd(md);
-    setTranslatedMd(tx);
-    return banner;
-  };
+      });
+    return () => {
+      ctrl.abort();
+    };
+  }, [
+    api,
+    applyBackendPillarResult,
+    backendStatus,
+    detectedTemplateId,
+    fileSig,
+    lastFile,
+    pillar,
+    redactPii,
+    sampleConfigKey,
+    sampleRaw,
+    selectedTemplate,
+    targetLang,
+    tgtMeta.nativeName,
+    toast,
+    translateDoc,
+  ]);
 
   const executePillar = async (nextPillar: DocPillar, overrideFile?: File | null) => {
     activeDocReqRef.current?.abort();
@@ -263,9 +384,10 @@ export const DocumentAiPage: React.FC = () => {
     activeDocReqRef.current = reqCtrl;
     setPillar(nextPillar);
     const fileToSend = overrideFile !== undefined ? overrideFile : lastFile;
+    const targetFileSig = fileToSend ? `${fileToSend.name}:${fileToSend.size}` : '';
     const sample = activeSample;
     const activeSourceText = redactPii ? sample.raw : sample.unredactedRaw;
-    const textPayload = lastFile ? extractedMd : activeSourceText;
+    const textPayload = fileToSend ? mdStateRef.current.extracted : activeSourceText;
 
     if (backendStatus === 'live') {
       setLoading(true);
@@ -305,10 +427,12 @@ export const DocumentAiPage: React.FC = () => {
                   if (partialFields[0]) setActiveFieldId(partialFields[0].id);
                 }
                 if (pageEv.text) {
-                  setExtractedMd((prev) =>
-                    pageEv.page === 1 || !prev
-                      ? String(pageEv.text)
-                      : `${prev}\n\n---\n\n${String(pageEv.text)}`,
+                  updateExtractedMd(
+                    (prev) =>
+                      pageEv.page === 1 || !prev
+                        ? String(pageEv.text)
+                        : `${prev}\n\n---\n\n${String(pageEv.text)}`,
+                    targetFileSig,
                   );
                 }
                 setPillarBanner(
@@ -330,7 +454,7 @@ export const DocumentAiPage: React.FC = () => {
               },
             );
         if (reqCtrl.signal.aborted || activeDocReqRef.current !== reqCtrl) return;
-        const banner = applyBackendPillarResult(nextPillar, res, sample, Boolean(fileToSend));
+        const banner = applyBackendPillarResult(nextPillar, res, sample, Boolean(fileToSend), targetFileSig);
         toast(banner);
         if (activeDocReqRef.current === reqCtrl) {
           setLoading(false);
@@ -344,8 +468,8 @@ export const DocumentAiPage: React.FC = () => {
         toast(msg);
         if (fileToSend) {
           setFields([]);
-          setExtractedMd('');
-          setTranslatedMd(`Upload Error: ${msg}`);
+          updateExtractedMd('', targetFileSig);
+          updateTranslatedMd(`Upload Error: ${msg}`, targetFileSig, nextPillar);
           setQaAnswer('');
           setPagePreviewUrl('');
           setPillarBanner(`Upload Error: ${msg}`);
@@ -362,7 +486,7 @@ export const DocumentAiPage: React.FC = () => {
     const preview = buildPreviewPillarOutput(nextPillar, sample, textPayload, targetLang, tgtMeta.name);
     setFields(preview.fields);
     setPillarBanner(preview.banner);
-    setTranslatedMd(preview.mdOut);
+    updateTranslatedMd(preview.mdOut, targetFileSig, nextPillar);
     toast(preview.banner);
   };
 
@@ -374,16 +498,16 @@ export const DocumentAiPage: React.FC = () => {
     clientOptBadgeRef.current = '';
     setDetectedTemplateId('');
     setLastFile(null);
+    setFileMdState(null);
+    setSampleExtractedOverride(null);
+    setSampleTranslatedOverride(null);
     setPagePreviewUrl('');
     setDocBadges([]);
     setPillar('parse');
     setPillarBanner('');
     const sample = DOC_SAMPLES[name] ?? DOC_SAMPLES['OPD Prescription'];
-    const rawText = redactPii ? sample.raw : sample.unredactedRaw;
     setFields(sample.fields);
     if (sample.fields[0]) setActiveFieldId(sample.fields[0].id);
-    setExtractedMd(rawText);
-    setTranslatedMd(targetLang === 'en' ? rawText : targetLang === 'ta' ? sample.translatedTa : targetLang === 'hi' ? sample.translatedHi : rawText);
     setQaAnswer('');
     toast(`Loaded Indian sample template: ${name}`);
   };
@@ -845,9 +969,9 @@ export const DocumentAiPage: React.FC = () => {
           activeFieldId={activeFieldId}
           setActiveFieldId={setActiveFieldId}
           extractedMd={extractedMd}
-          setExtractedMd={setExtractedMd}
+          setExtractedMd={(v) => updateExtractedMd(v)}
           translatedMd={translatedMd}
-          setTranslatedMd={setTranslatedMd}
+          setTranslatedMd={(v) => updateTranslatedMd(v)}
           qaQuestion={qaQuestion}
           setQaQuestion={setQaQuestion}
           qaAnswer={qaAnswer}

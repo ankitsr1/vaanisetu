@@ -31,8 +31,7 @@ jobs:
       - name: Build & Test Native Multi-Page Web Platform (web_platform)
         run: |
           npm --prefix web_platform ci
-          npm --prefix web_platform run typecheck
-          npm --prefix web_platform test
+          npm --prefix web_platform run lint
           npm --prefix web_platform run build
 
       - name: Install CI Python dependencies

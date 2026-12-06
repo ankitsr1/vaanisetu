@@ -7,7 +7,7 @@ import { STORAGE_KEYS, discoverBackendFromKV, isAbortError, validateBackendUrl }
 import { resolveHometownOrPin } from '../data/languages';
 import { extractDocQualityBadges, mapBackendFieldsToBBox, resolveTemplateForDocCategory } from '../data/docSamples';
 import { computeScaledDimensions, isPreprocessableRasterImage, preprocessImageForOcr } from '../lib/imagePreprocess';
-import { computeMonthlyCosts } from '../components/SavingsCalculator';
+import { computeMonthlyCosts } from '../data/pricing';
 
 function renderAt(path: string) {
   return render(

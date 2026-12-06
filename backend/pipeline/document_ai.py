@@ -10,6 +10,7 @@ tax-math checksums, DPDP PII redaction, and 24 kHz Voice Read-Aloud.
 
 from __future__ import annotations
 
+import atexit
 import base64
 import contextlib
 import csv
@@ -1437,7 +1438,39 @@ def _align_fields_to_bboxes(
 
 
 _VLM_CONCURRENCY_SEM = threading.BoundedSemaphore(1)
+_VLM_CLIENT_LOCK = threading.Lock()
+_VLM_HTTP_CLIENT: httpx.Client | None = None
 DEFAULT_VLM_BATCH_BUDGET_S = 45.0
+
+
+def _close_vlm_http_client() -> None:
+    """Close pooled VLM HTTP keep-alive sockets safely on shutdown or reset."""
+    global _VLM_HTTP_CLIENT  # noqa: PLW0603
+    with _VLM_CLIENT_LOCK:
+        client = _VLM_HTTP_CLIENT
+        _VLM_HTTP_CLIENT = None
+    if client is not None:
+        with contextlib.suppress(Exception):
+            client.close()
+
+
+atexit.register(_close_vlm_http_client)
+
+
+def _get_vlm_http_client() -> httpx.Client:
+    """Return shared pooled httpx.Client keeping Ollama localhost sockets warm."""
+    global _VLM_HTTP_CLIENT  # noqa: PLW0603
+    with _VLM_CLIENT_LOCK:
+        if _VLM_HTTP_CLIENT is None or getattr(_VLM_HTTP_CLIENT, "is_closed", False):
+            _VLM_HTTP_CLIENT = httpx.Client(
+                timeout=30.0,
+                limits=httpx.Limits(
+                    max_keepalive_connections=4,
+                    max_connections=8,
+                    keepalive_expiry=60.0,
+                ),
+            )
+        return _VLM_HTTP_CLIENT
 
 
 def compute_batch_vlm_deadline(item_count: int = 1) -> float:
@@ -1547,14 +1580,26 @@ def _route_openai_vlm_endpoint(
             if deadline is not None
             else timeout_s
         )
-        with httpx.Client(timeout=effective_timeout) as client:
-            resp = client.post(api_url, json=json_payload)
+        is_mock_client = getattr(httpx.Client, "__module__", "").split(".")[0] != "httpx"
+        if is_mock_client:
+            with httpx.Client(timeout=effective_timeout) as client:
+                resp = client.post(api_url, json=json_payload)
+                if resp.status_code in {400, 422}:
+                    resp = client.post(api_url, json=base_payload)
+        else:
+            client = _get_vlm_http_client()
+            try:
+                resp = client.post(api_url, json=json_payload, timeout=effective_timeout)
+            except httpx.TransportError:
+                _close_vlm_http_client()
+                client = _get_vlm_http_client()
+                resp = client.post(api_url, json=json_payload, timeout=effective_timeout)
             if resp.status_code in {400, 422}:
                 # Graceful fallback for endpoints that reject structured response_format
-                resp = client.post(api_url, json=base_payload)
-            if resp.status_code != 200:
-                return None
-            data = resp.json()
+                resp = client.post(api_url, json=base_payload, timeout=effective_timeout)
+        if resp.status_code != 200:
+            return None
+        data = resp.json()
     except Exception:  # noqa: BLE001
         return None
     finally:

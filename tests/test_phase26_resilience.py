@@ -23,6 +23,8 @@ from backend.pipeline.document_ai import (
     DocumentAIProcessor,
     DocumentValidationError,
     _align_fields_to_bboxes,
+    _close_vlm_http_client,
+    _get_vlm_http_client,
     _route_openai_vlm_endpoint,
     _should_invoke_vlm,
 )
@@ -928,3 +930,30 @@ def test_tiff_gif_csv_json_and_zip_work_across_all_five_pillars() -> None:
             headers=hdrs,
         )
         assert n_resp.status_code == 415
+
+
+def test_vlm_http_keepalive_pool_and_worker_gateway_ssrf_guards() -> None:
+    """Pooled httpx.Client reuses sockets across VLM calls and gateway hardens SSRF/KV."""
+    from pathlib import Path
+
+    _close_vlm_http_client()
+    try:
+        c1 = _get_vlm_http_client()
+        c2 = _get_vlm_http_client()
+        assert c1 is c2
+        assert not c1.is_closed
+    finally:
+        _close_vlm_http_client()
+    assert c1.is_closed
+
+    c3 = _get_vlm_http_client()
+    assert c3 is not c1
+    _close_vlm_http_client()
+
+    gateway_js = (
+        Path(__file__).resolve().parents[1] / "deploy" / "cf_worker_gateway" / "src" / "index.js"
+    ).read_text(encoding="utf-8")
+    assert "isPrivateOrMetadataHost" in gateway_js
+    assert "VAANISETU_RUNTIME" in gateway_js
+    assert "resolveUpstreamBase" in gateway_js
+    assert "/gateway/info" in gateway_js

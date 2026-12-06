@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ResolvedBackend,
   STORAGE_KEYS,
@@ -7,44 +7,12 @@ import {
   probeHealth,
 } from '../lib/apiClient';
 import { WebAudioEngine } from '../lib/audioEngine';
-
-export type ThemeMode = 'light' | 'dark';
-export type WaveState = 'idle' | 'listening' | 'translating' | 'speaking';
-
-interface PlatformContextValue {
-  theme: ThemeMode;
-  toggleTheme: () => void;
-  use3D: boolean;
-  toggle3D: () => void;
-  targetLang: string;
-  setTargetLang: (lang: string, label?: string) => void;
-  hometownLabel: string;
-  asrMode: string;
-  setAsrMode: (mode: string) => void;
-  domain: string;
-  setDomain: (d: string) => void;
-  tone: string;
-  setTone: (t: string) => void;
-  persona: string;
-  setPersona: (p: string) => void;
-  pace: number;
-  setPace: (p: number) => void;
-  pitch: number;
-  setPitch: (p: number) => void;
-  backendStatus: 'connecting' | 'live' | 'preview';
-  backendHttp: string;
-  backendWs: string;
-  rttMs: number;
-  refreshKV: (manual?: boolean) => Promise<ResolvedBackend | null>;
-  waveState: WaveState;
-  setWaveState: (s: WaveState) => void;
-  api: VaaniApiClient;
-  audio: WebAudioEngine;
-  toastMessage: string;
-  toast: (msg: string) => void;
-}
-
-const PlatformContext = createContext<PlatformContextValue | null>(null);
+import {
+  PlatformContext,
+  PlatformContextValue,
+  ThemeMode,
+  WaveState,
+} from './usePlatform';
 
 function readStored(key: string, fallback: string): string {
   try {
@@ -158,16 +126,22 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     }
   }, []);
 
-  const api = useMemo(() => new VaaniApiClient('', applyBackend), [applyBackend]);
+  const api = useMemo(() => new VaaniApiClient(''), []);
+
+  useEffect(() => {
+    api.setOnBackendChange(applyBackend);
+    return () => {
+      api.setOnBackendChange(undefined);
+    };
+  }, [api, applyBackend]);
 
   const refreshKV = useCallback(
     async (manual = false, signal?: AbortSignal) => {
       if (!mountedRef.current || typeof window === 'undefined') return null;
-      let localController: AbortController | null = null;
       let activeSignal = signal;
       if (!activeSignal) {
         kvAbortRef.current?.abort();
-        localController = new AbortController();
+        const localController = new AbortController();
         kvAbortRef.current = localController;
         activeSignal = localController.signal;
       }
@@ -212,7 +186,7 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     const controller = new AbortController();
     kvAbortRef.current?.abort();
     kvAbortRef.current = controller;
-    void refreshKV(false, controller.signal);
+    void Promise.resolve().then(() => refreshKV(false, controller.signal));
     return () => {
       controller.abort();
     };
@@ -344,9 +318,3 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     </PlatformContext.Provider>
   );
 };
-
-export function usePlatform(): PlatformContextValue {
-  const ctx = useContext(PlatformContext);
-  if (!ctx) throw new Error('usePlatform must be used inside PlatformProvider');
-  return ctx;
-}

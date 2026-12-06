@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import * as THREE from 'three';
-import { WaveState, usePlatform } from '../../context/PlatformContext';
+import { WaveState, usePlatform } from '../../context/usePlatform';
 
 export type AcousticVisualState = WaveState;
 
@@ -104,7 +104,9 @@ export const AcousticBridgeCanvas: React.FC<AcousticBridgeCanvasProps> = ({
 
   const containerRef = useRef<HTMLDivElement>(null);
   const stateRef = useRef({ resolvedState, audioLevel, resolved3D, theme });
-  stateRef.current = { resolvedState, audioLevel, resolved3D, theme };
+  useEffect(() => {
+    stateRef.current = { resolvedState, audioLevel, resolved3D, theme };
+  }, [resolvedState, audioLevel, resolved3D, theme]);
 
   // HERO VARIANT: Lush, borderless multi-band kinetic waves behind floating capsule (0 occluded spheres)
   useEffect(() => {
@@ -232,7 +234,7 @@ export const AcousticBridgeCanvas: React.FC<AcousticBridgeCanvasProps> = ({
     try {
       renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true, powerPreference: 'high-performance' });
     } catch {
-      setWebglFailed(true);
+      queueMicrotask(() => setWebglFailed(true));
       mountLiteOrb();
       return;
     }

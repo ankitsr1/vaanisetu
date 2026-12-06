@@ -18,18 +18,28 @@ $KvNamespaceId = "3221229a1b084f6eb2fe9ca437fc77d3"
 function Find-CloudflareActiveZones {
     try {
         $zonesJson = @'
-import os, pathlib, json, tomllib, urllib.request
+import os, pathlib, json, subprocess, tomllib, urllib.error, urllib.request
 cfg = pathlib.Path(os.environ.get('USERPROFILE', '')) / 'AppData/Roaming/xdg.config/.wrangler/config/default.toml'
-if not cfg.is_file():
+def _read_tok():
+    if not cfg.is_file():
+        return ''
+    return tomllib.loads(cfg.read_text(encoding='utf-8')).get('oauth_token', '')
+tok = _read_tok()
+if not tok:
     print('[]')
 else:
-    tok = tomllib.loads(cfg.read_text(encoding='utf-8')).get('oauth_token', '')
-    if not tok:
-        print('[]')
-    else:
-        req = urllib.request.Request('https://api.cloudflare.com/client/v4/zones', headers={'Authorization': f'Bearer {tok}'})
-        res = json.loads(urllib.request.urlopen(req, timeout=10).read()).get('result', [])
-        print(json.dumps([{'name': z.get('name'), 'status': z.get('status'), 'id': z.get('id')} for z in res]))
+    def _query(t):
+        req = urllib.request.Request('https://api.cloudflare.com/client/v4/zones', headers={'Authorization': f'Bearer {t}'})
+        return json.loads(urllib.request.urlopen(req, timeout=10).read()).get('result', [])
+    try:
+        res = _query(tok)
+    except urllib.error.HTTPError as err:
+        if err.code in (401, 403):
+            subprocess.run(['npx.cmd' if os.name == 'nt' else 'npx', '--yes', 'wrangler', 'whoami'], capture_output=True, timeout=25, check=False)
+            res = _query(_read_tok())
+        else:
+            raise
+    print(json.dumps([{'name': z.get('name'), 'status': z.get('status'), 'id': z.get('id')} for z in res]))
 '@ | python - 2>$null
         if ([string]::IsNullOrWhiteSpace($zonesJson)) { return @() }
         return ($zonesJson | ConvertFrom-Json)

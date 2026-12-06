@@ -1,0 +1,165 @@
+const ALLOWED_PROXY_HOST_RE = /^[a-z0-9][a-z0-9.-]{1,250}$/i;
+const ALLOWED_ORIGINS = new Set([
+  "https://vaanisetu.pages.dev",
+  "https://bhashasetu-s2s.pages.dev",
+  "https://www.quantummindnetwork.com",
+  "http://localhost:8080",
+  "http://127.0.0.1:8080",
+]);
+
+function isPrivateOrMetadataHost(host) {
+  const h = String(host || "").toLowerCase().replace(/^\[|\]$/g, "");
+  if (
+    !h ||
+    h === "localhost" ||
+    h === "0.0.0.0" ||
+    h === "::1" ||
+    h === "::" ||
+    h.startsWith("fe80:") ||
+    h.startsWith("fc") ||
+    h.startsWith("fd") ||
+    h.endsWith(".local") ||
+    h.endsWith(".internal")
+  ) {
+    return true;
+  }
+  const parts = h.split(".").map((p) => Number(p));
+  if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
+    return false;
+  }
+  const [a, b] = parts;
+  if (a === 10 || a === 127 || a === 0) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  return false;
+}
+
+function resolveUpstreamBase(rawUrl, requestHost) {
+  if (typeof rawUrl !== "string") return "";
+  const trimmed = rawUrl.trim().replace(/\/+$/, "");
+  if (!trimmed || trimmed.length > 256 || trimmed.includes("..")) return "";
+  let parsed;
+  try {
+    parsed = new URL(trimmed.replace(/^wss:\/\//i, "https://").replace(/^ws:\/\//i, "http://"));
+  } catch {
+    return "";
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (
+    parsed.protocol !== "https:" ||
+    !ALLOWED_PROXY_HOST_RE.test(host) ||
+    parsed.username ||
+    parsed.password ||
+    parsed.pathname !== "/" ||
+    parsed.search ||
+    parsed.hash
+  ) {
+    return "";
+  }
+  // Prevent proxy loops or internal SSRF
+  if (
+    host === requestHost.toLowerCase() ||
+    host.endsWith(".workers.dev") ||
+    host.endsWith(".pages.dev") ||
+    isPrivateOrMetadataHost(host)
+  ) {
+    return "";
+  }
+  return `https://${parsed.host}`;
+}
+
+function corsHeaders(request) {
+  const origin = request.headers.get("Origin") || "";
+  const allowOrigin =
+    ALLOWED_ORIGINS.has(origin) || /^https:\/\/[a-z0-9-]+\.(?:vaanisetu|bhashasetu-s2s)\.pages\.dev$/i.test(origin)
+      ? origin
+      : "https://vaanisetu.pages.dev";
+  return {
+    "Access-Control-Allow-Origin": allowOrigin,
+    "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
+    "Access-Control-Allow-Headers": "Content-Type, Authorization, X-VaaniSetu-Client-Id, Upgrade, Connection",
+    "Cache-Control": "no-store, max-age=0",
+    "X-Content-Type-Options": "nosniff",
+  };
+}
+
+export default {
+  async fetch(request, env) {
+    const reqUrl = new URL(request.url);
+    if (request.method === "OPTIONS") {
+      return new Response(null, { status: 204, headers: corsHeaders(request) });
+    }
+
+    const kv = env.VAANISETU_RUNTIME;
+    const rawTarget = kv ? await kv.get("active_backend_ws") : "";
+    const upstreamBase = resolveUpstreamBase(rawTarget, reqUrl.hostname);
+
+    if (!upstreamBase) {
+      return new Response(
+        JSON.stringify({
+          status: "offline",
+          fixed_gateway: reqUrl.origin,
+          detail: "No live GPU tunnel registered in VAANISETU_RUNTIME KV. Launch start_vaanisetu_gpu.bat.",
+        }),
+        {
+          status: 503,
+          headers: {
+            "Content-Type": "application/json; charset=utf-8",
+            ...corsHeaders(request),
+          },
+        },
+      );
+    }
+
+    if (reqUrl.pathname === "/gateway/info") {
+      const updatedAt = kv ? await kv.get("active_backend_updated_at") : null;
+      return new Response(
+        JSON.stringify({
+          status: "ok",
+          fixed_gateway: reqUrl.origin,
+          upstream_origin: upstreamBase,
+          updated_at: updatedAt,
+        }),
+        {
+          status: 200,
+          headers: {
+            "Content-Type": "application/json; charset=utf-8",
+            ...corsHeaders(request),
+          },
+        },
+      );
+    }
+
+    const targetUrl = `${upstreamBase}${reqUrl.pathname}${reqUrl.search}`;
+    const fwdHeaders = new Headers(request.headers);
+    fwdHeaders.delete("host");
+    fwdHeaders.set("X-Forwarded-Host", reqUrl.hostname);
+
+    const isUpgrade = (request.headers.get("Upgrade") || "").toLowerCase() === "websocket";
+    const init = {
+      method: request.method,
+      headers: fwdHeaders,
+      redirect: "manual",
+    };
+    if (!isUpgrade && request.method !== "GET" && request.method !== "HEAD") {
+      init.body = request.body;
+    }
+
+    const upstreamResp = await fetch(targetUrl, init);
+    if (isUpgrade && upstreamResp.status === 101 && upstreamResp.webSocket) {
+      return upstreamResp;
+    }
+
+    const outHeaders = new Headers(upstreamResp.headers);
+    const cors = corsHeaders(request);
+    for (const [k, v] of Object.entries(cors)) {
+      if (!outHeaders.has(k)) outHeaders.set(k, v);
+    }
+    return new Response(upstreamResp.body, {
+      status: upstreamResp.status,
+      statusText: upstreamResp.statusText,
+      headers: outHeaders,
+    });
+  },
+};

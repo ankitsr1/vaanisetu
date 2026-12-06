@@ -15,7 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import { USE_CASE_PLAYBOOKS } from '../data/languages';
-import { usePlatform } from '../context/PlatformContext';
+import { usePlatform } from '../context/usePlatform';
 
 const PRODUCT_MENU = [
   {

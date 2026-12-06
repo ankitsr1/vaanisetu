@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { PhoneCall, PhoneOff, Plus, ShieldCheck, Sparkles, Trash2 } from 'lucide-react';
 import { LANGUAGES_23 } from '../data/languages';
-import { usePlatform } from '../context/PlatformContext';
+import { usePlatform } from '../context/usePlatform';
 
 type AgentTab = 'builder' | 'graph' | 'calls' | 'insights';
 
@@ -129,8 +129,25 @@ export const VoiceAgentsPage: React.FC = () => {
   }, [api, backendStatus]);
 
   useEffect(() => {
-    void syncAgents();
-  }, [syncAgents]);
+    if (backendStatus !== 'live') return;
+    let cancelled = false;
+    void api
+      .listAgents()
+      .then((res) => {
+        if (cancelled) return;
+        if (Array.isArray(res.agents) && res.agents.length > 0) {
+          const list = res.agents as unknown as AgentItem[];
+          setAgents(list);
+          setSelectedId((cur) => (list.some((a) => a.agent_id === cur) ? cur : list[0].agent_id));
+        }
+      })
+      .catch(() => {
+        // Keep local templates cleanly
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [api, backendStatus]);
 
   const handleAutoBuild = async () => {
     if (!promptInput.trim()) return;

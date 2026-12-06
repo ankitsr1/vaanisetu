@@ -306,7 +306,7 @@ export const DOC_SAMPLES: Record<string, DocSampleTemplate> = {
 function cleanSpeechText(raw: string): string {
   return raw
     .replace(/\[REDACTED_[A-Z0-9_]+\]/g, 'redacted')
-    .replace(/[✓✔️•#*_`]+/g, ' ')
+    .replace(/[\u2713\u2714]\ufe0f?|[•#*_`]+/g, ' ')
     .replace(/\s*\|\s*/g, ', ')
     .replace(/→/g, ' to ')
     .replace(/\n+/g, '. ')
