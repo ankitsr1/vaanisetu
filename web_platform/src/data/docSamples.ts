@@ -332,6 +332,26 @@ export function splitSpeechChunks(text: string): string[] {
   return [firstChunk];
 }
 
+const DOC_CATEGORY_TO_TEMPLATE_ID: Readonly<Record<string, string>> = {
+  ID_AADHAAR: 'aadhaar_kyc',
+  ID_PAN: 'pan_card',
+  ID_PASSPORT_DL: 'passport_dl',
+  GST_INVOICE: 'gst_invoice',
+  RECEIPT: 'upi_receipt',
+  MEDICAL_PRESCRIPTION: 'medical_rx',
+  LAB_REPORT: 'lab_report',
+  BANK_STATEMENT: 'bank_statement',
+  GOVT_CIRCULAR: 'govt_circular',
+};
+
+export function resolveTemplateForDocCategory(
+  docCategory: unknown,
+  fallbackTemplateId: string,
+): string {
+  const clean = String(docCategory || '').trim().toUpperCase();
+  return DOC_CATEGORY_TO_TEMPLATE_ID[clean] ?? fallbackTemplateId;
+}
+
 export function extractDocQualityBadges(res: Record<string, unknown>): string[] {
   const badges: string[] = [];
   if (res.ocr_engine) {

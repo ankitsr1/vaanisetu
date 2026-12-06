@@ -25,3 +25,7 @@
 4. **Optional Heavy Scanned PDF / Enterprise Services:**
    - **PaddleOCR-VL-1.8 (`vLLM` `:8001/v1`):** `export VAANISETU_PADDLE_VL_URL=http://127.0.0.1:8001/v1`
    - **Multi-Doc Visual Retrieval (`backend/pipeline/visual_retriever.py`):** Disabled by default (`0 B` storage); opt in cleanly via `VAANISETU_ENABLE_VISUAL_INDEX=1` in an external worker.
+5. **Cross-Module Pipeline & UI State Hardening:**
+   - **Single-Pass Layout Parse:** `process_document()` reuses the initial `parse_document_layout()` classification when `redacted_count == 0`, eliminating duplicate layout parsing per document.
+   - **Auto-Template Extraction Routing:** `resolveTemplateForDocCategory()` automatically maps detected uploaded `doc_category` / `predicted_type` values (e.g. `ID_AADHAAR` → `aadhaar_kyc`, `GST_INVOICE` → `gst_invoice`) onto `Extract (Schema)`, and file inputs reset value after selection so identical re-uploads always trigger.
+   - **Strict Async, Leak-Free WS & Honest Live Errors:** Benchmark/verification scripts offload async file writes via `asyncio.to_thread` (`ASYNC240`-clean); React Speech/Voice Agents/Studio/Doc pages clean up mic/WebSocket streams on unmount and surface explicit live errors instead of masking upload or translation failures with template text.

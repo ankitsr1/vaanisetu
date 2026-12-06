@@ -2118,7 +2118,7 @@ class DocumentAIProcessor:
             raw_text, fmt=fmt, domain=domain_clean, ocr_engine=ocr_engine
         )
         doc_category = apply_schema_mode_to_category(doc_category, schema_clean)
-        blocks_pre, fields_pre, _ = parse_document_layout(raw_text)
+        blocks_pre, fields_pre, doc_type_pre = parse_document_layout(raw_text)
         tables_pre = [
             b.table.to_dict() for b in blocks_pre if b.kind == "table" and b.table is not None
         ]
@@ -2158,7 +2158,10 @@ class DocumentAIProcessor:
                 scene_details = scrubbed_scene
 
         src_flores = detect_script_flores(raw_text)
-        blocks, fields, doc_type = parse_document_layout(raw_text)
+        if redact_pii and redacted_count > 0:
+            blocks, fields, doc_type = parse_document_layout(raw_text)
+        else:
+            blocks, fields, doc_type = blocks_pre, fields_pre, doc_type_pre
         if schema_clean == "govt_circular":
             doc_type = "govt_notice"
         elif schema_clean in {"id_card", "banking_kyc"}:

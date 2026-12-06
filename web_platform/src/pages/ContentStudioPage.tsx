@@ -190,8 +190,9 @@ export const ContentStudioPage: React.FC = () => {
         if (res.audio_wav_b64) audio.playBase64Wav(res.audio_wav_b64);
         toast(`Re-dubbed ${id} in ${res.total_ms} ms`);
         return;
-      } catch {
-        // Fallback below
+      } catch (err) {
+        toast(err instanceof Error ? err.message : `Failed to re-dub line ${id}`);
+        return;
       }
     }
     toast(`Updated dubbing line ${id} (${tgtMeta.name})`);
@@ -211,8 +212,11 @@ export const ContentStudioPage: React.FC = () => {
         });
         setTranslateOut(`${res.output_text}\nLatin: ${res.latin_transliteration}`);
         return;
-      } catch {
-        // Fallback below
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Studio transform failed';
+        setTranslateOut(`Error: ${msg}`);
+        toast(msg);
+        return;
       }
     }
     const sampleNative = DEFAULT_SCRIPT_BY_LANG[targetLang] ?? DEFAULT_SCRIPT_BY_LANG.hi;
@@ -565,6 +569,7 @@ export const ContentStudioPage: React.FC = () => {
                   className="hidden"
                   onChange={(e) => {
                     const file = e.target.files?.[0];
+                    e.currentTarget.value = '';
                     if (!file) return;
                     if (!dpdpConsent) {
                       toast('Enable DPDP speaker consent first');

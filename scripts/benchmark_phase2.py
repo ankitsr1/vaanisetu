@@ -288,9 +288,11 @@ async def _run_single_ws_pair(
     out_pcm = b"".join(audio_chunks)
     out_dur_sec = (len(out_pcm) / 2) / 24_000.0
     sample_wav_path = samples_dir / f"ws_{src_lang}_to_{tgt_lang}.wav"
-    samples_dir.mkdir(parents=True, exist_ok=True)
+    await asyncio.to_thread(samples_dir.mkdir, parents=True, exist_ok=True)
     wav_samples = np.frombuffer(out_pcm, dtype="<i2").astype(np.float32) / 32768.0
-    write_wav_pcm16(sample_wav_path, wav_samples.tolist(), sample_rate=24_000)
+    await asyncio.to_thread(
+        write_wav_pcm16, sample_wav_path, wav_samples.tolist(), sample_rate=24_000
+    )
 
     # Enforce hard validation gates
     gate_failures: list[str] = []

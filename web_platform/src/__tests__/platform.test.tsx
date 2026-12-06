@@ -5,7 +5,7 @@ import { PlatformProvider } from '../context/PlatformContext';
 import { AppRoutes } from '../App';
 import { STORAGE_KEYS, discoverBackendFromKV, validateBackendUrl } from '../lib/apiClient';
 import { resolveHometownOrPin } from '../data/languages';
-import { extractDocQualityBadges, mapBackendFieldsToBBox } from '../data/docSamples';
+import { extractDocQualityBadges, mapBackendFieldsToBBox, resolveTemplateForDocCategory } from '../data/docSamples';
 import { computeMonthlyCosts } from '../components/SavingsCalculator';
 
 function renderAt(path: string) {
@@ -398,5 +398,11 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.2.0-web)', () => {
     expect(mapped[0].box.top).toBe('25.00%');
     expect(mapped[0].box.width).toBe('50.00%');
     expect(mapped[0].box.height).toBe('10.00%');
+  });
+
+  it('maps detected document categories to matching extraction templates', () => {
+    expect(resolveTemplateForDocCategory('ID_AADHAAR', 'medical_rx')).toBe('aadhaar_kyc');
+    expect(resolveTemplateForDocCategory('GST_INVOICE', 'medical_rx')).toBe('gst_invoice');
+    expect(resolveTemplateForDocCategory('UNKNOWN_CUSTOM_TYPE', 'medical_rx')).toBe('medical_rx');
   });
 });

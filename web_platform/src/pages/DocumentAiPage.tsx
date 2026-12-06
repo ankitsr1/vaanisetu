@@ -10,6 +10,7 @@ import {
   buildPreviewPillarOutput,
   extractDocQualityBadges,
   mapBackendFieldsToBBox,
+  resolveTemplateForDocCategory,
   splitSpeechChunks,
 } from '../data/docSamples';
 
@@ -44,6 +45,7 @@ export const DocumentAiPage: React.FC = () => {
   const [showApiModal, setShowApiModal] = useState(false);
   const [pagePreviewUrl, setPagePreviewUrl] = useState<string>('');
   const [docBadges, setDocBadges] = useState<string[]>([]);
+  const [detectedTemplateId, setDetectedTemplateId] = useState<string>('');
   const [dragActive, setDragActive] = useState(false);
   const speakSessionRef = useRef(0);
   const lastFileKeyRef = useRef('');
@@ -61,10 +63,11 @@ export const DocumentAiPage: React.FC = () => {
 
   useEffect(() => {
     if (lastFile) {
-      const nextKey = `${lastFile.name}:${lastFile.size}:${targetLang}:${String(redactPii)}`;
+      const nextKey = `${lastFile.name}:${lastFile.size}:${targetLang}:${String(redactPii)}:${String(translateDoc)}`;
       if (lastFileKeyRef.current && lastFileKeyRef.current !== nextKey && backendStatus === 'live') {
         lastFileKeyRef.current = nextKey;
         const sample = DOC_SAMPLES[selectedTemplate] ?? DOC_SAMPLES['OPD Prescription'];
+        let cancelled = false;
         void api
           .processDocument(lastFile, {
             targetLang,
@@ -72,18 +75,36 @@ export const DocumentAiPage: React.FC = () => {
             redactPii,
             translate: translateDoc,
             pillar,
-            templateId: sample.templateId,
+            templateId: detectedTemplateId || sample.templateId,
             extractedMarkdown: extractedMd,
           })
           .then((res) => {
+            if (cancelled) return;
             const md = String(res.markdown || res.raw_text || extractedMd);
             const tx = String(res.translated_markdown || res.translated_text || '');
+            const schemaEntries = Object.entries((res.extracted as Record<string, unknown>) || {});
             setExtractedMd(md);
-            if (tx) setTranslatedMd(tx);
+            if (pillar === 'extract' && schemaEntries.length > 0) {
+              const summary = schemaEntries
+                .map(([k, v]) => `- **${k}**: ${v === null ? 'null' : String(v)}`)
+                .join('\n');
+              setTranslatedMd(
+                `### Schema Extraction (${String(res.template_id || detectedTemplateId || sample.templateId)})\n${summary}\n\n---\n${md}`,
+              );
+            } else if (tx) {
+              setTranslatedMd(tx);
+            } else if (!translateDoc || targetLang === 'en') {
+              setTranslatedMd(md);
+            }
           })
           .catch((err) => {
-            toast(err instanceof Error ? err.message : 'Unable to refresh uploaded file translation');
+            if (!cancelled) {
+              toast(err instanceof Error ? err.message : 'Unable to refresh uploaded file translation');
+            }
           });
+        return () => {
+          cancelled = true;
+        };
       }
       return;
     }
@@ -93,7 +114,7 @@ export const DocumentAiPage: React.FC = () => {
     setExtractedMd(rawForRedact);
     if (pillar !== 'parse' && pillar !== 'translate') return;
 
-    if (targetLang === 'en') {
+    if (!translateDoc || targetLang === 'en') {
       setTranslatedMd(rawForRedact);
       return;
     }
@@ -131,7 +152,7 @@ export const DocumentAiPage: React.FC = () => {
       };
     }
     setTranslatedMd(`${rawForRedact}\n\n[${tgtMeta.nativeName} · ${tgtMeta.name} Output]`);
-  }, [targetLang, selectedTemplate, redactPii, backendStatus, pillar, lastFile, api, tgtMeta.name, tgtMeta.nativeName]);
+  }, [targetLang, selectedTemplate, redactPii, translateDoc, backendStatus, pillar, lastFile, api, tgtMeta.name, tgtMeta.nativeName, detectedTemplateId]);
 
   const applyBackendPillarResult = (
     targetPillar: DocPillar,
@@ -144,6 +165,20 @@ export const DocumentAiPage: React.FC = () => {
     if (nextFields[0]) setActiveFieldId(nextFields[0].id);
     const badges = extractDocQualityBadges(res);
     if (badges.length > 0) setDocBadges(badges);
+    const resolvedTpl =
+      typeof res.template_id === 'string' && res.template_id
+        ? res.template_id
+        : resolveTemplateForDocCategory(
+            typeof res.doc_category === 'string'
+              ? res.doc_category
+              : typeof res.predicted_type === 'string'
+                ? res.predicted_type
+                : undefined,
+            sample.templateId,
+          );
+    if (hasUploadedFile && resolvedTpl) {
+      setDetectedTemplateId(resolvedTpl);
+    }
     const previews = Array.isArray(res.page_previews) ? (res.page_previews as Array<Record<string, unknown>>) : [];
     if (previews[0]?.data_b64) {
       const mime = String(previews[0].mime || 'image/jpeg');
@@ -279,7 +314,7 @@ export const DocumentAiPage: React.FC = () => {
                 redactPii,
                 translate: translateDoc,
                 pillar: nextPillar,
-                templateId: sample.templateId,
+                templateId: fileToSend ? detectedTemplateId || sample.templateId : sample.templateId,
                 extractedMarkdown: textPayload,
               },
             );
@@ -308,6 +343,8 @@ export const DocumentAiPage: React.FC = () => {
 
   const loadSample = (name: string) => {
     setSelectedTemplate(name);
+    lastFileKeyRef.current = '';
+    setDetectedTemplateId('');
     setLastFile(null);
     setPagePreviewUrl('');
     setDocBadges([]);
@@ -325,7 +362,8 @@ export const DocumentAiPage: React.FC = () => {
 
   const handleFile = async (file?: File) => {
     if (!file) return;
-    lastFileKeyRef.current = `${file.name}:${file.size}:${targetLang}:${String(redactPii)}`;
+    lastFileKeyRef.current = `${file.name}:${file.size}:${targetLang}:${String(redactPii)}:${String(translateDoc)}`;
+    setDetectedTemplateId('');
     setLastFile(file);
     setDocBadges([]);
     if (file.type.startsWith('image/') && typeof URL.createObjectURL === 'function') {
@@ -354,7 +392,13 @@ export const DocumentAiPage: React.FC = () => {
         setQaLoading(false);
         return;
       } catch (err) {
-        toast(err instanceof Error ? err.message : 'Grounded Q&A preview used');
+        const msg = err instanceof Error ? err.message : 'Grounded Q&A failed';
+        toast(msg);
+        if (lastFile) {
+          setQaAnswer(`Q&A Error: ${msg}`);
+          setQaLoading(false);
+          return;
+        }
       }
     }
     setQaAnswer(`Grounded Answer (${tgtMeta.name}): ${activeSample.qaHint}`);
@@ -604,7 +648,11 @@ export const DocumentAiPage: React.FC = () => {
               type="file"
               accept=".pdf,image/*,.docx,.xlsx,.pptx,.html,.txt,.md,.csv,.tsv,.json,.zip"
               className="hidden"
-              onChange={(e) => void handleFile(e.target.files?.[0])}
+              onChange={(e) => {
+                const selected = e.target.files?.[0];
+                e.currentTarget.value = '';
+                void handleFile(selected);
+              }}
             />
             <UploadCloud className="mx-auto mb-2 h-8 w-8" style={{ color: 'var(--brand-saffron)' }} />
             <div className="text-sm font-extrabold" style={{ color: 'var(--ink-primary)' }}>

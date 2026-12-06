@@ -69,6 +69,14 @@ export const SpeechToSpeechPage: React.FC = () => {
   const tgtMeta = getLanguageMeta(targetLang);
 
   useEffect(() => {
+    return () => {
+      audio.stopMicCapture();
+      wsRef.current?.close();
+      wsRef.current = null;
+    };
+  }, [audio]);
+
+  useEffect(() => {
     setFeed((prev) =>
       prev.map((entry) =>
         entry.id === 'seed_1'
@@ -151,7 +159,7 @@ export const SpeechToSpeechPage: React.FC = () => {
                 setWaveState('idle');
               }
             } catch {
-              // Ignore
+              toast('Malformed WebSocket control frame received');
             }
           } else if (ev.data instanceof ArrayBuffer) {
             setWaveState('speaking');
@@ -176,10 +184,12 @@ export const SpeechToSpeechPage: React.FC = () => {
         setListening(true);
         setWaveState('listening');
         return;
-      } catch {
+      } catch (err) {
         audio.stopMicCapture();
         setListening(false);
         setWaveState('idle');
+        toast(err instanceof Error ? `Mic connection failed: ${err.message}` : 'Unable to start live S2S mic');
+        return;
       }
     }
 
@@ -243,7 +253,9 @@ export const SpeechToSpeechPage: React.FC = () => {
         ]);
         return;
       } catch (err) {
-        toast(err instanceof Error ? err.message : 'Preview phrase fallback used');
+        setWaveState('idle');
+        toast(err instanceof Error ? `Phrase translation failed: ${err.message}` : 'Live phrase request failed');
+        return;
       }
     }
 
@@ -304,7 +316,9 @@ export const SpeechToSpeechPage: React.FC = () => {
         toast(`Translated voice note in ${res.total_ms} ms`);
         return;
       } catch (err) {
-        toast(err instanceof Error ? err.message : 'Preview fallback used');
+        setWaveState('idle');
+        toast(err instanceof Error ? `Voice note upload failed: ${err.message}` : 'Voice note upload failed');
+        return;
       }
     }
     runSimulatedPhrase(`[Voice Note: ${file.name}] कृपया मेरा OPD नंबर कन्फर्म करें।`);
@@ -521,7 +535,11 @@ export const SpeechToSpeechPage: React.FC = () => {
                 type="file"
                 accept="audio/*"
                 className="hidden"
-                onChange={(e) => void handleVoiceNoteUpload(e.target.files?.[0])}
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  e.currentTarget.value = '';
+                  void handleVoiceNoteUpload(file);
+                }}
               />
             </label>
             <button

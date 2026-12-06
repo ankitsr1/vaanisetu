@@ -81,6 +81,13 @@ export const VoiceAgentsPage: React.FC = () => {
   const graphNodes = selectedAgent?.graph?.nodes ?? DEFAULT_TEMPLATES[0].graph!.nodes!;
 
   useEffect(() => {
+    return () => {
+      callWsRef.current?.close();
+      callWsRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
     if (backendStatus !== 'live' || !selectedAgent?.agent_id) return;
     let cancelled = false;
     void api
@@ -195,10 +202,14 @@ export const VoiceAgentsPage: React.FC = () => {
         setCallActive(true);
         ws.onmessage = (ev) => {
           if (typeof ev.data === 'string') {
-            const msg = JSON.parse(ev.data) as Record<string, unknown>;
-            if (msg.type === 'agent_turn') {
-              setCallLog((prev) => [...prev, { role: 'agent', text: String(msg.text || '') }]);
-              setActiveNodeIdx((idx) => (idx + 1) % graphNodes.length);
+            try {
+              const msg = JSON.parse(ev.data) as Record<string, unknown>;
+              if (msg.type === 'agent_turn') {
+                setCallLog((prev) => [...prev, { role: 'agent', text: String(msg.text || '') }]);
+                setActiveNodeIdx((idx) => (idx + 1) % graphNodes.length);
+              }
+            } catch {
+              toast('Received malformed message frame from Voice Agent WebSocket');
             }
           } else if (ev.data instanceof ArrayBuffer) {
             audio.enqueuePcm16Chunk(ev.data, 24000);
@@ -212,8 +223,10 @@ export const VoiceAgentsPage: React.FC = () => {
           setCallActive(false);
         };
         return;
-      } catch {
-        // Fallback below
+      } catch (err) {
+        setCallActive(false);
+        toast(err instanceof Error ? `Live call failed: ${err.message}` : 'Unable to start live agent call');
+        return;
       }
     }
 
@@ -251,8 +264,11 @@ export const VoiceAgentsPage: React.FC = () => {
           `✓ A/B Verification Passed (${String(res.winner || 'Variant B')}) · Guardrails 100% TRAI DND safe.`,
         );
         return;
-      } catch {
-        // Fallback
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'A/B verification request failed';
+        setAbSummary(`Verification Error: ${msg}`);
+        toast(msg);
+        return;
       }
     }
     setAbSummary('✓ Variant B passed 100% TRAI DND & DPDP checks and reduced TTFA by -42 ms (avg 648 ms).');
@@ -624,6 +640,7 @@ export const VoiceAgentsPage: React.FC = () => {
                 className="hidden"
                 onChange={(e) => {
                   const file = e.target.files?.[0];
+                  e.currentTarget.value = '';
                   if (!file) return;
                   if (backendStatus === 'live') {
                     void file
