@@ -25,6 +25,7 @@ from backend.api.document_ai import create_document_ai_router
 from backend.api.feedback import FeedbackStore, create_feedback_router
 from backend.api.pack_catalog import PackCatalog, create_edge_router
 from backend.api.preferences import PreferencesStore, create_preferences_router
+from backend.api.smart_frame import create_smart_frame_router
 from backend.api.voice_agents import create_voice_agents_router
 from backend.api.ws_session import (
     DEFAULT_WS_IDLE_TIMEOUT_SEC,  # noqa: F401
@@ -260,7 +261,8 @@ def create_app(
 
     @app.get("/demo", response_class=HTMLResponse)
     async def demo_client() -> HTMLResponse:
-        return HTMLResponse(DEMO_HTML_PATH.read_text(encoding="utf-8"))
+        html_content = await asyncio.to_thread(DEMO_HTML_PATH.read_text, encoding="utf-8")
+        return HTMLResponse(html_content)
 
     @app.get("/api/v1/models/registry")
     async def get_model_registry() -> dict[str, Any]:
@@ -330,6 +332,13 @@ def create_app(
         create_bridge_rooms_router(
             runtime_getter=_get_runtime, gateway=gateway, resolver=shared_resolver,
             security_policy=shared_sec, gpu_semaphore=shared_gpu_sem, rate_limiter=http_rl,
+        )
+    )
+    app.include_router(
+        create_smart_frame_router(
+            runtime_getter=_get_runtime, gateway=gateway, resolver=shared_resolver,
+            security_policy=shared_sec, tone_adapter=shared_tone,
+            gpu_semaphore=shared_gpu_sem, rate_limiter=http_rl,
         )
     )
 

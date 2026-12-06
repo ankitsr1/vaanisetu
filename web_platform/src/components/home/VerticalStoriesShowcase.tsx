@@ -138,15 +138,25 @@ export const VerticalStoriesShowcase: React.FC<VerticalStoriesShowcaseProps> = (
           <strong>Q-AR Nexus</strong> smart glasses built by Quantum Mind Network across 140+ global target markets.
         </p>
       </div>
-      <a
-        href="https://www.quantummindnetwork.com"
-        target="_blank"
-        rel="noopener noreferrer"
-        className="inline-flex items-center gap-2 rounded-full border border-slate-900/15 bg-[#FAF8F4] px-5 py-2.5 text-xs font-bold text-[#0E172E] no-underline transition hover:border-[#F26419] dark:border-slate-700 dark:bg-slate-900 dark:text-white"
-      >
-        <ShieldCheck className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
-        Explore Quantum Mind Network
-      </a>
+      <div className="flex flex-wrap items-center gap-2.5">
+        <button
+          type="button"
+          onClick={() => onNavigate('/products/smart-frame')}
+          className="inline-flex items-center gap-2 rounded-full bg-[#F26419] px-5 py-2.5 text-xs font-bold text-white transition hover:bg-[#d9520e]"
+        >
+          <Glasses className="h-4 w-4" />
+          Launch Smart AI Frame AR HUD →
+        </button>
+        <a
+          href="https://www.quantummindnetwork.com"
+          target="_blank"
+          rel="noopener noreferrer"
+          className="inline-flex items-center gap-2 rounded-full border border-slate-900/15 bg-[#FAF8F4] px-5 py-2.5 text-xs font-bold text-[#0E172E] no-underline transition hover:border-[#F26419] dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+        >
+          <ShieldCheck className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
+          Explore Quantum Mind Network
+        </a>
+      </div>
     </div>
   </section>
 );

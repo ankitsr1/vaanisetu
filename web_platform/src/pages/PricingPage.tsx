@@ -39,7 +39,7 @@ const PLANS = [
     features: [
       'Embeddable Android / iOS / Web SDK with SHA-256 packs',
       'Air-gapped NVIDIA L4 / A100 hospital or BFSI appliance',
-      '10-Tool vaanisetu-mcp + strict commercial_clean lock',
+      '11-Tool vaanisetu-mcp + strict commercial_clean lock',
       'Zero external SaaS proxies or telemetry egress',
     ],
     cta: 'Inspect Security & SDK',

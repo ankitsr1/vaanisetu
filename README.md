@@ -17,7 +17,7 @@
   - **Tier 1 Flagship Edge (`>= 8 GB RAM`):** `Indic-Transcribe-core` INT8 ONNX + `CTranslate2 INT8` IndicTrans2 + `Indic-Speak` Q5_K_M GGUF / Vocos INT8 across all 22 languages offline.
   - **Tier 2 Mid-Range Edge (`>= 4 GB RAM`):** Per-language `sherpa-onnx` IndicConformer INT8 + CTranslate2 INT8 + `Mithi v1 Flash` (Apache-2.0) 11 major languages.
   - **Tier 3 Cloud Streaming:** Sub-2s streaming WebSocket pipeline (`/v1/s2s/stream`) with token-level SNAC TTS streaming and instant voice barge-in.
-- **Consumer Flagship Web Platform (`web_platform/`) & Offline-First Mobile App (`app_mobile_web/`):** Native multi-page web platform built with React 19 + TypeScript + Tailwind CSS + Framer Motion + Three.js (`web_platform`) talking to our 100% own-model FastAPI backend (`POST /v1/s2s/translate-audio`, `/v1/documents/*`, `/api/v1/agents/*`, `/api/v1/studio/*`, `/api/v1/user/speech-preferences`) alongside a synchronized `v2.0.0` Flutter Android/iOS mobile app (`app_mobile_web`) and 17 SHA-256 verified downloadable offline packs hosted on Hugging Face Hub CDN.
+- **Consumer Flagship Web Platform (`web_platform/`) & Offline-First Mobile App (`app_mobile_web/`):** Native 11-route multi-page web platform built with React 19 + TypeScript + Tailwind CSS + Framer Motion + Three.js (`web_platform`)—now including **Smart AI Frame™ (`/products/smart-frame`)** (`Q-Translate AI™`, `Q-Vision AI™`, `Q-AR Nexus™`), **Multi-Speaker QR Bridge Rooms**, and Cloudflare Pages Per-Route Edge SEO (`_middleware.js`)—talking to our 100% own-model FastAPI backend (`POST /v1/s2s/translate-audio`, `/v1/documents/*`, `/api/v1/agents/*`, `/api/v1/studio/*`, `/api/v1/rooms/*`, `/api/v1/smart-frame/*`, `/api/v1/user/speech-preferences`), `11`-tool `vaanisetu-mcp`, and `22`-gate autonomous evaluation harness (`v2.4.0-web`), alongside a frozen `v2.0.0` Flutter Android/iOS mobile baseline (`app_mobile_web`) and 17 SHA-256 verified downloadable offline packs hosted on Hugging Face Hub CDN.
 - **5-Pillar Sovereign Document, ID & Picture AI:** End-to-end **Parse, Extract, Classify, Split & Batch-Translate** workbench across PDFs, images/scans, IDs (`Aadhaar`/`PAN`/`GSTIN` checksums before DPDP masking), Office docs (`.docx`/`.xlsx`/`.pptx`/`.html`/`.json`), and `.zip` bundles—combining zero-GPU Stage 0 extraction, Stage 0.5 adaptive blur/glare restoration, Stage 2 RapidOCR + confidence-gated VLM (`_should_invoke_vlm` / `VAANISETU_VLM_MODE`), and 24 kHz Voice Read-Aloud across all 23 supported languages.
 - **Windows One-Click Local RTX GPU Lifecycle:** `start_vaanisetu_gpu.bat`, `stop_vaanisetu_gpu.bat`, and `restart_vaanisetu_gpu.bat` launch local Ollama (`glm-ocr:q8_0`), the 8 GB RTX FastAPI server, and Cloudflare Quick Tunnel auto-publishing `/runtime-config.json` to Cloudflare KV (`0 B` persistent audio/document retention).
 - **India DPDP Act 2023 & Security Hardening:** Ephemeral in-RAM audio processing (zero raw audio retention on server), opt-in text-only RL preference feedback (`POST /v1/feedback/preference`) with PII redaction (`scripts/export_rl_preferences.py`), WebSocket Origin/API-key/frame guards (`backend/security/guard.py`), and hardened CSP/HSTS headers.
@@ -30,9 +30,9 @@
 python -m ruff check backend scripts tests harness edge_export
 python -m pytest -W error -q
 python -m harness.vaanisetu_eval_harness --mode local --check-links
-npm --prefix web_platform run typecheck
-npm --prefix web_platform test
+npm --prefix web_platform run lint
 npm --prefix web_platform run build
+node --check packages/vaanisetu-mcp/src/server.mjs
 ```
 
 ---

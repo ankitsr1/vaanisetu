@@ -5,16 +5,18 @@ import { DEFAULT_PUBLIC_API_HTTP, DEFAULT_PUBLIC_API_WS } from '../lib/runtimeOr
 
 export const SdkQuickstart: React.FC = () => {
   const { toast, backendHttp, backendWs } = usePlatform();
-  const [tab, setTab] = useState<'mcp' | 'python' | 'ts' | 'curl'>('mcp');
+  const [tab, setTab] = useState<'mcp' | 'smartframe' | 'python' | 'ts' | 'curl'>('mcp');
 
   const apiBase = backendHttp || DEFAULT_PUBLIC_API_HTTP;
   const wsBase = backendWs || DEFAULT_PUBLIC_API_WS;
 
-  const snippets = useMemo<Record<'mcp' | 'python' | 'ts' | 'curl', { label: string; code: string }>>(
+  const snippets = useMemo<
+    Record<'mcp' | 'smartframe' | 'python' | 'ts' | 'curl', { label: string; code: string }>
+  >(
     () => ({
       mcp: {
-        label: 'vaanisetu-mcp (10 Tools)',
-        code: `// Add VaaniSetu Sovereign 10-Tool MCP to Antigravity, Claude Desktop, or Cursor
+        label: 'vaanisetu-mcp (11 Tools)',
+        code: `// Add VaaniSetu Sovereign 11-Tool MCP (incl. vaanisetu_analyze_ar_frame) to Antigravity, Claude Desktop, or Cursor
 // Local dev GPU server: http://127.0.0.1:8000 | Live Cloud/Tunnel: ${apiBase}
 {
   "mcpServers": {
@@ -27,6 +29,20 @@ export const SdkQuickstart: React.FC = () => {
     }
   }
 }`,
+      },
+      smartframe: {
+        label: 'Smart AI Frame (AR HUD)',
+        code: `import httpx
+
+# Q-Vision AI (Apache-2.0 OpenCV + RapidOCR CUDA) + Q-Translate AI + Q-AR Nexus (0 B Disk, 0 AGPL)
+with open("station_signage.jpg", "rb") as img:
+    hud = httpx.post(
+        "${apiBase}/api/v1/smart-frame/analyze-frame",
+        files={"file": ("station_signage.jpg", img, "image/jpeg")},
+        data={"target_lang": "ta", "scenario": "railway_signage", "redact_pii": "true", "speak_cue": "true"},
+    ).json()
+print("OCR anchors:", hud["ocr_anchors"], "Audio cue B64 len:", len(hud.get("audio_wav_b64", "")))
+# Streaming HUD WebSocket (256 KiB frame cap): ${wsBase}/api/v1/smart-frame/hud?target_lang=ta`,
       },
       python: {
         label: 'Python (5-Pillar Doc AI)',

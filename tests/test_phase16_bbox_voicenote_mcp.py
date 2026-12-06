@@ -312,7 +312,8 @@ def test_vaanisetu_mcp_stdio_and_tool_dispatch_with_api_key() -> None:
         }
         assert responses[1]["result"]["serverInfo"]["version"] == "2.2.0"
         tool_names = [t["name"] for t in responses[2]["result"]["tools"]]
-        assert len(tool_names) == 10
+        assert len(tool_names) == 11
+        assert "vaanisetu_analyze_ar_frame" in tool_names
         assert "vaanisetu_classify_document" in tool_names
         assert "vaanisetu_split_document" in tool_names
         assert "vaanisetu_list_agents" in tool_names

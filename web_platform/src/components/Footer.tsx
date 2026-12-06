@@ -48,6 +48,9 @@ export const Footer: React.FC = () => {
               <Link to="/products/content-studio" className="no-underline hover:underline" style={{ color: 'var(--ink-muted)' }}>
                 Content Studio &amp; Dubbing
               </Link>
+              <Link to="/products/smart-frame" className="no-underline hover:underline" style={{ color: 'var(--ink-muted)' }}>
+                Smart AI Frame™ (Q-AR Nexus)
+              </Link>
               <Link to="/products/edge" className="no-underline hover:underline" style={{ color: 'var(--ink-muted)' }}>
                 17 Offline Edge Packs
               </Link>
@@ -66,7 +69,7 @@ export const Footer: React.FC = () => {
                 Pricing &amp; Savings Calculator
               </Link>
               <Link to="/developers" className="no-underline hover:underline" style={{ color: 'var(--ink-muted)' }}>
-                Model Registry &amp; 10-Tool MCP
+                Model Registry &amp; 11-Tool MCP
               </Link>
               <a
                 href="https://github.com/ankitsr1/vaanisetu/releases/latest"
@@ -130,7 +133,7 @@ export const Footer: React.FC = () => {
           style={{ borderColor: 'var(--border-hairline)', color: 'var(--ink-muted)' }}
         >
           <span>© 2026 Quantum Mind Network · Principal Architect: Ankit Srivastava · ISO 27001 &amp; NIST AI RMF Aligned</span>
-          <span className="font-mono-tabular">100% Own Models · MIT &amp; Apache-2.0 Commercial Track · v2.2.0-web</span>
+          <span className="font-mono-tabular">100% Own Models · MIT &amp; Apache-2.0 Commercial Track · v2.4.0-web</span>
         </div>
       </div>
     </footer>

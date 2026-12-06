@@ -11,7 +11,7 @@
 3. **TRAI-Guarded Voice Agent Studio (`/products/voice-agents`)**: Deterministic flow builder, automated Hindi/Tamil/English compliance verification (9:00 AM–9:00 PM IST DND window enforcement, consent gates), WebRTC/Telephony providers, and CSV campaign dispatch.
 4. **Multilingual Content Studio (`/products/content-studio`)**: Zero-disk script translation, block-level dubbing line regeneration, pitch/pace DSP, and 24 kHz expressiveness-tuned TTS preview.
 5. **Zero-COGS Offline Edge (`/products/edge`)**: Android APK (`49.4 MB`, `v2.0.0`) & iOS IPA (`20.4 MB`, `v2.0.0`) plus `17` SHA-256 verified CTranslate2 INT8 / Sherpa-ONNX offline packs hosted on Hugging Face Hub CDN.
-6. **Hardware Synergy (`Smart AI Frame`)**: Powers Q-Translate AI across 22 Indian languages and Q-AR Nexus wearables built by Quantum Mind Network (Global R&D presence in India & Russia, ISO 27001 & NIST AI RMF aligned).
+6. **Smart AI Frame™ Multimodal AR HUD (`/products/smart-frame`)**: Combines Q-Translate AI™, Q-Vision AI™ (Apache-2.0 RF-DETR/D-FINE/OpenCV + CUDA RapidOCR + `glm-ocr:q8_0` escalation, 0 AGPL models), and Q-AR Nexus™ (`SpatialAnchorTracker`, 6 interactive POV scenarios, Wearable AI Agent Mesh Q&A, `WS /api/v1/smart-frame/hud`, NVIDIA Orin / Xavier NX edge-cloud neural handoff architecture) built for Quantum Mind Network (`quantummindnetwork.com/products/smart-glass/`).
 
 ## Key Public Routes
 - `/` — Interactive Sovereign Voice & Bento Experience
@@ -20,8 +20,9 @@
 - `/products/voice-agents` — Voice Agent Studio & TRAI Compliance Builder
 - `/products/content-studio` — Multilingual Dubbing & TTS Studio
 - `/products/edge` — Offline Edge Packs (`v2.0.0` APK `49.4 MB` / IPA `20.4 MB`) & Hardware Router
+- `/products/smart-frame` — Smart AI Frame™ (`Q-Translate AI™`, `Q-Vision AI™`, `Q-AR Nexus™`) Interactive AR HUD
 - `/use-cases` — High-Impact Indian Industry Playbooks
 - `/pricing` — Zero-COGS Sovereign & Enterprise Deployment Tiers
-- `/developers` — REST / WebSocket API, 10-Tool `vaanisetu-mcp` & 21-Gate Eval Harness
+- `/developers` — REST / WebSocket API, 11-Tool `vaanisetu-mcp` & 22-Gate Eval Harness
 - `/security` — Sovereign Privacy, Zero-Disk Audio & ISO 27001 / NIST AI RMF Posture
 - `/llms.txt` — Machine-readable platform summary

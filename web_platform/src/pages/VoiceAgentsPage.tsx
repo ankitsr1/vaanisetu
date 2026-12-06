@@ -414,9 +414,9 @@ export const VoiceAgentsPage: React.FC = () => {
             key={id}
             type="button"
             onClick={() => setTab(id)}
-            className="rounded-full border px-4 py-2 text-xs font-bold transition"
+            className="rounded-full border px-4 py-2 text-xs font-bold transition-[transform,border-color,box-shadow,opacity]"
             style={{
-              background: tab === id ? 'var(--ink-primary)' : 'var(--bg-surface)',
+              backgroundColor: tab === id ? 'var(--ink-primary)' : 'var(--bg-surface)',
               color: tab === id ? 'var(--bg-canvas)' : 'var(--ink-secondary)',
               borderColor: tab === id ? 'transparent' : 'var(--border-hairline)',
             }}
@@ -508,8 +508,8 @@ export const VoiceAgentsPage: React.FC = () => {
                         setTab('calls');
                         if (!callActive) toggleLiveCall();
                       }}
-                      className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-bold text-white"
-                      style={{ background: 'var(--ink-primary)', color: 'var(--bg-canvas)' }}
+                      className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-bold"
+                      style={{ backgroundColor: 'var(--ink-primary)', color: 'var(--bg-canvas)' }}
                     >
                       <PhoneCall className="h-3 w-3" /> Test Call
                     </button>
@@ -589,9 +589,9 @@ export const VoiceAgentsPage: React.FC = () => {
                         setActiveNodeIdx(0);
                       }
                     }}
-                    className="flex cursor-pointer items-center justify-between gap-2 rounded-xl border p-3 transition"
+                    className="flex cursor-pointer items-center justify-between gap-2 rounded-xl border p-3 transition-[transform,border-color,box-shadow,opacity]"
                     style={{
-                      background: isSel ? 'var(--brand-saffron-soft)' : 'var(--bg-subtle)',
+                      backgroundColor: isSel ? 'var(--brand-saffron-soft)' : 'var(--bg-subtle)',
                       borderColor: isSel ? 'var(--brand-saffron)' : 'var(--border-hairline)',
                     }}
                   >
@@ -658,9 +658,9 @@ export const VoiceAgentsPage: React.FC = () => {
               <div
                 key={n.id}
                 onClick={() => setActiveNodeIdx(idx)}
-                className="min-w-[210px] shrink-0 cursor-pointer rounded-2xl border p-4 transition"
+                className="min-w-[210px] shrink-0 cursor-pointer rounded-2xl border p-4 transition-[transform,border-color,box-shadow,opacity]"
                 style={{
-                  background: 'var(--bg-surface-solid)',
+                  backgroundColor: 'var(--bg-surface-solid)',
                   borderColor: idx === clampedNodeIdx ? 'var(--brand-saffron)' : 'var(--border-strong)',
                   boxShadow: idx === clampedNodeIdx ? '0 0 0 4px var(--brand-saffron-soft)' : 'none',
                 }}

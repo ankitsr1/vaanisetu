@@ -29,7 +29,11 @@ HTMLMediaElement.prototype.pause = () => {};
 // Provide clean Canvas 2D mock for JSDOM unit tests
 HTMLCanvasElement.prototype.getContext = (() => ({
   clearRect: () => {},
+  fillRect: () => {},
+  strokeRect: () => {},
+  fillText: () => {},
   createLinearGradient: () => ({ addColorStop: () => {} }),
+  createRadialGradient: () => ({ addColorStop: () => {} }),
   beginPath: () => {},
   moveTo: () => {},
   lineTo: () => {},

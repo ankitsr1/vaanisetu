@@ -763,9 +763,9 @@ export const DocumentAiPage: React.FC = () => {
             type="button"
             data-testid="doc-pii-pill"
             onClick={() => setRedactPii((v) => !v)}
-            className="inline-flex h-10 items-center gap-2 rounded-xl border px-3.5 text-xs font-bold leading-none transition"
+            className="inline-flex h-10 items-center gap-2 rounded-xl border px-3.5 text-xs font-bold leading-none transition-[transform,border-color,box-shadow,opacity]"
             style={{
-              background: redactPii ? 'var(--brand-emerald-soft)' : 'var(--bg-subtle)',
+              backgroundColor: redactPii ? 'var(--brand-emerald-soft)' : 'var(--bg-subtle)',
               borderColor: redactPii ? 'var(--brand-emerald)' : 'var(--border-hairline)',
               color: redactPii ? 'var(--brand-emerald)' : 'var(--ink-secondary)',
             }}
@@ -778,9 +778,9 @@ export const DocumentAiPage: React.FC = () => {
             type="button"
             data-testid="doc-translate-pill"
             onClick={() => setTranslateDoc((v) => !v)}
-            className="inline-flex h-10 items-center gap-2 rounded-xl border px-3.5 text-xs font-bold leading-none transition"
+            className="inline-flex h-10 items-center gap-2 rounded-xl border px-3.5 text-xs font-bold leading-none transition-[transform,border-color,box-shadow,opacity]"
             style={{
-              background: translateDoc ? 'var(--ink-primary)' : 'var(--bg-subtle)',
+              backgroundColor: translateDoc ? 'var(--ink-primary)' : 'var(--bg-subtle)',
               borderColor: translateDoc ? 'transparent' : 'var(--border-hairline)',
               color: translateDoc ? 'var(--bg-canvas)' : 'var(--ink-secondary)',
             }}
@@ -830,9 +830,9 @@ export const DocumentAiPage: React.FC = () => {
             key={id}
             type="button"
             onClick={() => void executePillar(id)}
-            className="rounded-full border px-4 py-2 text-xs font-bold transition"
+            className="rounded-full border px-4 py-2 text-xs font-bold transition-[transform,border-color,box-shadow,opacity]"
             style={{
-              background: pillar === id ? 'var(--ink-primary)' : 'var(--bg-surface)',
+              backgroundColor: pillar === id ? 'var(--ink-primary)' : 'var(--bg-surface)',
               color: pillar === id ? 'var(--bg-canvas)' : 'var(--ink-secondary)',
               borderColor: pillar === id ? 'transparent' : 'var(--border-hairline)',
             }}
@@ -849,9 +849,9 @@ export const DocumentAiPage: React.FC = () => {
             key={tpl}
             type="button"
             onClick={() => loadSample(tpl)}
-            className="shrink-0 rounded-full border px-3 py-1.5 text-xs font-semibold transition"
+            className="shrink-0 rounded-full border px-3 py-1.5 text-xs font-semibold transition-[transform,border-color,box-shadow,opacity]"
             style={{
-              background: selectedTemplate === tpl ? 'var(--brand-saffron-soft)' : 'var(--bg-surface)',
+              backgroundColor: selectedTemplate === tpl ? 'var(--brand-saffron-soft)' : 'var(--bg-surface)',
               borderColor: selectedTemplate === tpl ? 'var(--brand-saffron)' : 'var(--border-hairline)',
               color: selectedTemplate === tpl ? 'var(--brand-saffron)' : 'var(--ink-secondary)',
             }}
@@ -876,9 +876,9 @@ export const DocumentAiPage: React.FC = () => {
               const dropped = e.dataTransfer?.files?.[0];
               if (dropped) void handleFile(dropped);
             }}
-            className="mb-5 block cursor-pointer rounded-2xl border-2 border-dashed p-6 text-center transition"
+            className="mb-5 block cursor-pointer rounded-2xl border-2 border-dashed p-6 text-center transition-[transform,border-color,box-shadow,opacity]"
             style={{
-              background: dragActive ? 'var(--brand-emerald-soft)' : 'var(--brand-saffron-soft)',
+              backgroundColor: dragActive ? 'var(--brand-emerald-soft)' : 'var(--brand-saffron-soft)',
               borderColor: dragActive ? 'var(--brand-emerald)' : 'var(--brand-saffron)',
             }}
           >

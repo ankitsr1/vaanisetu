@@ -213,6 +213,28 @@ BUILTIN_OWN_MODELS: tuple[RegisteredModelSpec, ...] = (
         vram_gb_est=0.0,
         capabilities=("graph_state_machine", "trai_guardrails", "tool_calling"),
     ),
+    RegisteredModelSpec(
+        model_id="vision_q_vision_edge",
+        stage="vision_edge",
+        display_name="Q-Vision AI Edge Detector + RapidOCR CUDA",
+        repo_or_endpoint="local://q-vision-rapidocr+rf-detr-apache2",
+        license_id="Apache-2.0",
+        device_target="cuda+cpu",
+        commercial_clean=True,
+        vram_gb_est=0.25,
+        capabilities=("object_anchors", "edge_ocr", "signage_translation", "6dof_smoothing"),
+    ),
+    RegisteredModelSpec(
+        model_id="ar_nexus_fusion",
+        stage="ar_nexus",
+        display_name="Q-AR Nexus Multimodal HUD & Wearable Mesh",
+        repo_or_endpoint="local://q-ar-nexus-fusion+indictrans2",
+        license_id="MIT",
+        device_target="cuda+cpu",
+        commercial_clean=True,
+        vram_gb_est=0.15,
+        capabilities=("spatial_cues", "ar_cog_sync", "wearable_agent_mesh", "bridge_room_captions"),
+    ),
 )
 
 

@@ -76,13 +76,14 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.2.0-web)', () => {
     expect(cityHi?.lang).toBe('hi');
   });
 
-  it('renders all 10 routes cleanly without errors via lazy chunks', async () => {
+  it('renders all 11 routes cleanly without errors via lazy chunks', async () => {
     const routes = [
       ['/', /Built for All of India/i],
       ['/products/speech-to-speech', /Speak Any Indian Language/i],
       ['/products/document-ai', /Parse, Extract, Classify, Split/i],
       ['/products/voice-agents', /Self-Improve Voice Agents/i],
       ['/products/content-studio', /Neural Voices, Multi-Speaker Dubbing/i],
+      ['/products/smart-frame', /Q-Translate AI™ · Q-Vision AI™ · Q-AR Nexus™/i],
       ['/products/edge', /17 SHA-256 Verified Offline Packs/i],
       ['/use-cases', /Where Connectivity, Languages/i],
       ['/pricing', /Scale Without Per-Minute Tax/i],
@@ -211,10 +212,10 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.2.0-web)', () => {
     unmount();
   });
 
-  it('verifies v2.2 release badge in footer and navbar banner', async () => {
+  it('verifies v2.4 release badge in footer and navbar banner', async () => {
     const { unmount } = renderAt('/');
-    expect(screen.getByText(/VaaniSetu Sovereign Stack v2\.2/i)).toBeInTheDocument();
-    expect(screen.getByText(/v2\.2\.0-web/i)).toBeInTheDocument();
+    expect(screen.getByText(/VaaniSetu Sovereign Stack v2\.4/i)).toBeInTheDocument();
+    expect(screen.getByText(/v2\.4\.0-web/i)).toBeInTheDocument();
     unmount();
   });
 
@@ -646,11 +647,15 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.2.0-web)', () => {
     unmount();
   });
 
-  it('uses fixed Worker gateway fallback instead of dead api.vaanisetu.quantummindnetwork.com URLs', async () => {
+  it('uses fixed Worker gateway fallback instead of dead api.vaanisetu.quantummindnetwork.com URLs and 11-Tool Smart Frame snippets', async () => {
     const { unmount: unmountDev } = renderAt('/developers');
     await screen.findByText(/Sovereign Own-Model Gateway/i);
     expect(document.body.textContent).not.toContain('api.vaanisetu.quantummindnetwork.com');
     expect(document.body.textContent).toContain('https://vaanisetu-api.hukum-ki-tikki.workers.dev');
+    expect(screen.getByRole('button', { name: 'vaanisetu-mcp (11 Tools)' })).toBeInTheDocument();
+    expect(document.body.textContent).toContain('vaanisetu_analyze_ar_frame');
+    fireEvent.click(screen.getByRole('button', { name: 'Smart AI Frame (AR HUD)' }));
+    expect(document.body.textContent).toContain('/api/v1/smart-frame/analyze-frame');
     unmountDev();
 
     const { unmount: unmountDoc } = renderAt('/products/document-ai');
@@ -954,6 +959,28 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.2.0-web)', () => {
     fireEvent.click(screen.getByTestId('bridge-create-btn'));
     expect(await screen.findByTestId('bridge-qr-svg')).toBeInTheDocument();
     expect(screen.getByText(/Room Code: VS-OPD4/i)).toBeInTheDocument();
+    unmount();
+  });
+
+  it('renders Smart AI Frame route, legacy /smart-glass.html redirect, 6 POV scenarios & Wearable Agent Mesh', async () => {
+    const { unmount: uRedirect } = renderAt('/smart-glass.html');
+    expect(await screen.findByText(/Q-Translate AI™ · Q-Vision AI™ · Q-AR Nexus™/i)).toBeInTheDocument();
+    uRedirect();
+
+    const { unmount } = renderAt('/products/smart-frame');
+    expect(await screen.findByTestId('ar-cog-sync-log')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Hospital OPD Rounds/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Logistics GST Picking/i })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Hospital OPD Rounds/i }));
+    fireEvent.click(screen.getByTestId('smart-frame-scan-btn'));
+    await waitFor(() => {
+      expect(screen.getByTestId('ar-cog-sync-log').textContent).toContain('POV simulation locked');
+    });
+
+    fireEvent.click(screen.getByTestId('smart-frame-mesh-ask-btn'));
+    expect(await screen.findByTestId('smart-frame-mesh-answer')).toBeInTheDocument();
+    expect(screen.getByTestId('smart-frame-mesh-answer').textContent).toContain('0 B DISK');
     unmount();
   });
 });

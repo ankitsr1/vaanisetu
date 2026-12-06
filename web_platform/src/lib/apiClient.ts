@@ -1,3 +1,45 @@
+export interface SmartFrameAnchor {
+  anchor_id: string;
+  bbox: [number, number, number, number];
+  source_text: string;
+  translated_text: string;
+  confidence: number;
+  z_depth_m: number;
+}
+
+export interface SmartFrameAnalysisResponse {
+  scenario: string;
+  detected_format: string;
+  target_lang: string;
+  target_language_name: string;
+  ocr_engine: string;
+  objects: Array<{ object_id: string; label: string; confidence: number; bbox: [number, number, number, number] }>;
+  ocr_anchors: SmartFrameAnchor[];
+  spatial_cues: Array<{ cue_id: string; severity: string; title: string; detail: string }>;
+  scene_summary: string;
+  translated_summary: string;
+  redacted_count: number;
+  ar_cog_sync_log?: Array<{ tag: string; msg: string }>;
+  stage_ms: { preprocess_ms?: number; detect_ms?: number; ocr_ms?: number; mt_ms?: number; total_ms: number };
+  audio_wav_b64?: string;
+  bytes_stored_on_disk: number;
+}
+
+export interface SmartFrameMeshResponse {
+  question: string;
+  target_lang: string;
+  target_language_name: string;
+  grounded: boolean;
+  answer: string;
+  answer_source: string;
+  quotes: string[];
+  scenario: string;
+  action_badge: string;
+  audio_wav_b64?: string;
+  bytes_stored_on_disk: number;
+  processing_ms: number;
+}
+
 export interface RuntimeConfigJson {
   backend_ws_url?: string;
   backendUrl?: string;
@@ -909,5 +951,39 @@ export class VaaniApiClient {
     participants: Array<{ id: string; name: string; lang: string; lang_name: string; native_name: string }>;
   }> {
     return this.requestJson(`/api/v1/rooms/${encodeURIComponent(roomCode.trim().toUpperCase())}`);
+  }
+
+  async getSmartFrameCapabilities(): Promise<Record<string, unknown>> {
+    return this.requestJson('/api/v1/smart-frame/capabilities');
+  }
+
+  async analyzeSmartFrame(
+    file: File | Blob,
+    opts: { targetLang: string; hometown?: string; scenario?: string; redactPii?: boolean; speakCue?: boolean; signal?: AbortSignal },
+  ): Promise<SmartFrameAnalysisResponse> {
+    const fd = new FormData();
+    fd.append('file', file, file instanceof File ? file.name : 'hud_frame.jpg');
+    fd.append('target_lang', opts.targetLang);
+    if (opts.hometown) fd.append('hometown', opts.hometown);
+    fd.append('scenario', opts.scenario ?? 'auto');
+    fd.append('redact_pii', opts.redactPii === false ? 'false' : 'true');
+    fd.append('speak_cue', opts.speakCue === true ? 'true' : 'false');
+    return this.requestJson('/api/v1/smart-frame/analyze-frame', { method: 'POST', body: fd, signal: opts.signal }, 45000);
+  }
+
+  async askSmartFrameMesh(payload: {
+    question: string;
+    target_lang: string;
+    scenario: string;
+    scene_summary: string;
+    detected_texts: string[];
+    objects: string[];
+    speak_answer: boolean;
+  }): Promise<SmartFrameMeshResponse> {
+    return this.requestJson('/api/v1/smart-frame/agent-mesh', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
   }
 }

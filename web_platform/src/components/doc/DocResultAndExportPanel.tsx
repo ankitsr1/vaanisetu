@@ -141,9 +141,9 @@ export const DocResultAndExportPanel: React.FC<DocResultAndExportPanelProps> = (
               <div
                 key={f.id}
                 onClick={() => setActiveFieldId(f.id)}
-                className="cursor-pointer rounded-xl border p-2.5 transition"
+                className="cursor-pointer rounded-xl border p-2.5 transition-[transform,border-color,box-shadow,opacity]"
                 style={{
-                  background: isAct ? 'var(--brand-saffron-soft)' : 'var(--bg-subtle)',
+                  backgroundColor: isAct ? 'var(--brand-saffron-soft)' : 'var(--bg-subtle)',
                   borderColor: isAct ? 'var(--brand-saffron)' : 'var(--border-hairline)',
                 }}
               >

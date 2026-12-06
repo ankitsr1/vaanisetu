@@ -71,9 +71,9 @@ export const HomeLowerShowcases: React.FC<HomeLowerShowcasesProps> = ({ onPlayDe
               <button
                 type="button"
                 onClick={() => onPlayDemoSample(d.file, d.route)}
-                className="mt-4 inline-flex w-full items-center justify-center gap-2 rounded-full border px-4 py-2 text-sm font-semibold transition"
+                className="mt-4 inline-flex w-full items-center justify-center gap-2 rounded-full border px-4 py-2 text-sm font-semibold transition-[transform,border-color,box-shadow,opacity]"
                 style={{
-                  background: 'var(--bg-subtle)',
+                  backgroundColor: 'var(--bg-subtle)',
                   borderColor: 'var(--border-strong)',
                   color: 'var(--ink-primary)',
                 }}
@@ -104,9 +104,9 @@ export const HomeLowerShowcases: React.FC<HomeLowerShowcasesProps> = ({ onPlayDe
                 key={uc.id}
                 type="button"
                 onClick={() => setActiveUseCase(uc.id)}
-                className="rounded-full border px-4 py-2 text-xs font-bold transition sm:text-sm"
+                className="rounded-full border px-4 py-2 text-xs font-bold transition-[transform,border-color,box-shadow,opacity] sm:text-sm"
                 style={{
-                  background: active ? 'var(--ink-primary)' : 'var(--bg-surface)',
+                  backgroundColor: active ? 'var(--ink-primary)' : 'var(--bg-surface)',
                   color: active ? 'var(--bg-canvas)' : 'var(--ink-secondary)',
                   borderColor: active ? 'transparent' : 'var(--border-hairline)',
                 }}

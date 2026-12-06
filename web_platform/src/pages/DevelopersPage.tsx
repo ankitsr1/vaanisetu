@@ -9,13 +9,15 @@ const STATIC_MODEL_FALLBACK = [
   { model_id: 'mt_indictrans2_ct2', stage: 'mt', display_name: 'IndicTrans2 Direct 22×22 CT2 INT8', license_id: 'MIT', commercial_clean: true, vram_gb_est: 0.7 },
   { model_id: 'tts_mithi_v1', stage: 'tts', display_name: 'Oomni Mithi v1 Flash 24 kHz Streaming', license_id: 'Apache-2.0', commercial_clean: true, vram_gb_est: 0.8 },
   { model_id: 'vlm_glm_ocr', stage: 'document_vlm', display_name: 'Ollama glm-ocr:q8_0 + Stage-0 Office', license_id: 'MIT / Apache-2.0', commercial_clean: true, vram_gb_est: 1.8 },
+  { model_id: 'vision_q_vision_edge', stage: 'vision_edge', display_name: 'Q-Vision AI Edge Detector + RapidOCR CUDA', license_id: 'Apache-2.0', commercial_clean: true, vram_gb_est: 0.25 },
+  { model_id: 'ar_nexus_fusion', stage: 'ar_nexus', display_name: 'Q-AR Nexus Multimodal HUD & Wearable Mesh', license_id: 'MIT', commercial_clean: true, vram_gb_est: 0.15 },
 ];
 
 export const DevelopersPage: React.FC = () => {
   const { backendStatus, api } = usePlatform();
   const [models, setModels] = useState<Array<Record<string, unknown>>>(STATIC_MODEL_FALLBACK);
   const [playgroundRes, setPlaygroundRes] = useState<string>(
-    '{\n  "status": "ready",\n  "sovereign_own_models": true,\n  "third_party_ai_proxies": 0,\n  "eval_harness_gates": "20/20 PASS"\n}',
+    '{\n  "status": "ready",\n  "sovereign_own_models": true,\n  "third_party_ai_proxies": 0,\n  "mcp_tools": 11,\n  "eval_harness_gates": "22/22 PASS"\n}',
   );
 
   useEffect(() => {
@@ -47,8 +49,8 @@ export const DevelopersPage: React.FC = () => {
             mode: 'interactive_preview',
             sovereign_own_models: true,
             third_party_ai_proxies: 0,
-            mcp_tools: 10,
-            eval_gates: 20,
+            mcp_tools: 11,
+            eval_gates: 22,
           },
           null,
           2,
@@ -69,7 +71,7 @@ export const DevelopersPage: React.FC = () => {
       <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
         <div>
           <span className="text-xs font-extrabold uppercase tracking-[0.12em]" style={{ color: 'var(--brand-saffron)' }}>
-            Developer Hub · Model Registry · 10-Tool MCP · 21-Gate Eval Harness
+            Developer Hub · Model Registry · 11-Tool MCP · 22-Gate Eval Harness
           </span>
           <h1 className="font-display mt-1 text-3xl sm:text-5xl" style={{ color: 'var(--ink-primary)' }}>
             Sovereign Own-Model Gateway &amp; APIs
@@ -152,7 +154,7 @@ export const DevelopersPage: React.FC = () => {
             Quantum Mind Network · ISO 27001 &amp; NIST AI RMF Governance
           </div>
           <div className="mt-1 text-lg font-extrabold" style={{ color: 'var(--ink-primary)' }}>
-            21-Gate Eval Harness · O(1) Hot Paths · Memory-DoS &amp; Edge SSRF Hardening · Zero-Warning CI
+            22-Gate Eval Harness · O(1) Hot Paths · Memory-DoS &amp; Smart AI Frame HUD · Zero-Warning CI
           </div>
           <p className="mt-1 text-xs" style={{ color: 'var(--ink-muted)' }}>
             Engineered by Quantum Mind Network (Enterprise AI, Smart AI Frame / Q-Translate AI &amp; Quantum Computing ·{' '}

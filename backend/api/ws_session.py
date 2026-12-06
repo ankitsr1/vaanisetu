@@ -272,6 +272,9 @@ class S2SSessionHandler:
             loop = asyncio.get_running_loop()
             chunk_queue: asyncio.Queue[TTSChunk | BaseException | None] = asyncio.Queue()
 
+            mt_ms = 0.0
+            rest_mt_task: asyncio.Task[None] | None = None
+
             if len(src_clauses) >= 2 and len(mt_input.strip()) >= 20:
                 import queue as std_queue  # noqa: PLC0415
 
@@ -280,17 +283,25 @@ class S2SSessionHandler:
                 tr0 = self.tone_adapter.post_process_mt(
                     raw_tr0, tgt_lang=tgt_info.code, tone=self.tone
                 )
+                mt_clause1_ms = round((time.perf_counter() - mt_t0) * 1000.0, 2)
                 tts_t0 = time.perf_counter()
                 if tr0.strip():
                     translated_clauses_q.put(tr0.strip())
+                    await self._send_json(
+                        {
+                            "type": "mt_partial",
+                            "text": tr0.strip(),
+                            "src_flores": src_info.flores_code,
+                            "tgt_flores": tgt_info.flores_code,
+                            "mt_clause1_ms": mt_clause1_ms,
+                        }
+                    )
 
                 def _tts_stream_clauses_producer() -> None:
                     try:
                         while True:
                             clause_str = translated_clauses_q.get()
-                            if clause_str is None:
-                                break
-                            if cancel_event.is_set():
+                            if clause_str is None or cancel_event.is_set():
                                 break
                             for chunk in synthesize_stream_resilient(
                                 self.runtime.tts,
@@ -308,39 +319,53 @@ class S2SSessionHandler:
                     finally:
                         loop.call_soon_threadsafe(chunk_queue.put_nowait, None)
 
+                async def _translate_remaining_clauses() -> None:
+                    nonlocal mt_ms
+                    rest_pieces: list[str] = []
+                    try:
+                        tail_clauses = src_clauses[1:]
+                        for tail_chunk in tail_clauses:
+                            if cancel_event.is_set():
+                                break
+                            clean_tail = tail_chunk.strip()
+                            if not clean_tail:
+                                continue
+                            raw_part = await asyncio.to_thread(_run_mt, clean_tail)
+                            tr_part = (
+                                self.tone_adapter.post_process_mt(
+                                    raw_part, tgt_lang=tgt_info.code, tone=self.tone
+                                )
+                                if raw_part.strip()
+                                else ""
+                            )
+                            if tr_part.strip() and not cancel_event.is_set():
+                                clean_tr = tr_part.strip()
+                                rest_pieces.append(clean_tr)
+                                translated_clauses_q.put(clean_tr)
+                    finally:
+                        translated_clauses_q.put(None)
+
+                    translated_full = " ".join(
+                        part for part in (tr0.strip(), *rest_pieces) if part
+                    ).strip()
+                    mt_ms = round((time.perf_counter() - mt_t0) * 1000.0, 2)
+                    if self.gateway is not None:
+                        self.gateway.registry.record_call("mt_indictrans2_ct2", mt_ms)
+                    await self._send_json(
+                        {
+                            "type": "mt",
+                            "text": translated_full,
+                            "src_flores": src_info.flores_code,
+                            "tgt_flores": tgt_info.flores_code,
+                            "mt_ms": mt_ms,
+                            "mt_clause1_ms": mt_clause1_ms,
+                        }
+                    )
+
                 producer_task = asyncio.create_task(
                     asyncio.to_thread(_tts_stream_clauses_producer)
                 )
-                rest_src = " ".join(src_clauses[1:]).strip()
-                raw_tr_rest = await asyncio.to_thread(_run_mt, rest_src) if rest_src else ""
-                tr_rest = (
-                    self.tone_adapter.post_process_mt(
-                        raw_tr_rest, tgt_lang=tgt_info.code, tone=self.tone
-                    )
-                    if raw_tr_rest.strip()
-                    else ""
-                )
-                if tr_rest.strip():
-                    translated_clauses_q.put(tr_rest.strip())
-                translated_clauses_q.put(None)
-
-                translated = f"{tr0.strip()} {tr_rest.strip()}".strip()
-                mt_ms = round((time.perf_counter() - mt_t0) * 1000.0, 2)
-                if self.gateway is not None:
-                    self.gateway.registry.record_call("mt_indictrans2_ct2", mt_ms)
-                await self._send_json(
-                    {
-                        "type": "mt",
-                        "text": translated,
-                        "src_flores": src_info.flores_code,
-                        "tgt_flores": tgt_info.flores_code,
-                        "mt_ms": mt_ms,
-                    }
-                )
-                if cancel_event.is_set() or not translated:
-                    cancel_event.set()
-                    await producer_task
-                    return
+                rest_mt_task = asyncio.create_task(_translate_remaining_clauses())
             else:
                 raw_translated = await asyncio.to_thread(_run_mt, mt_input)
                 translated = self.tone_adapter.post_process_mt(
@@ -391,6 +416,8 @@ class S2SSessionHandler:
                 if item is None:
                     break
                 if isinstance(item, BaseException):
+                    if rest_mt_task is not None and not rest_mt_task.done():
+                        await rest_mt_task
                     raise item
                 if cancel_event.is_set():
                     continue
@@ -401,6 +428,8 @@ class S2SSessionHandler:
                 total_audio_bytes += len(item.pcm16_bytes)
                 await self._send_bytes(item.pcm16_bytes)
 
+            if rest_mt_task is not None:
+                await rest_mt_task
             await producer_task
             tts_ms = round((time.perf_counter() - tts_t0) * 1000.0, 2)
             if self.gateway is not None:

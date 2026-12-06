@@ -50,6 +50,14 @@ export const ROUTE_META = {
     headline: "Zero-COGS Offline Edge & 17 Verified Mobile Packs",
     category: "MobileApplication",
   },
+  "/products/smart-frame": {
+    title: "Smart AI Frame™ (Q-Translate AI · Q-Vision AI · Q-AR Nexus) — VaaniSetu",
+    description:
+      "Quantum Mind Network wearable AR HUD studio across 22 Indian languages + English: Apache-2.0 Q-Vision signage & object anchors, Q-Translate live subtitles, 6-DoF optical simulation, Wearable AI Agent Mesh, and 0 B DPDP disk retention.",
+    canonical: `${SITE_ORIGIN}/products/smart-frame`,
+    headline: "Smart AI Frame™ Multimodal AR HUD & Wearable AI Agent Mesh",
+    category: "AIApplication",
+  },
   "/use-cases": {
     title: "Indian Vertical Playbooks & Unit Economics — VaaniSetu",
     description:
@@ -67,11 +75,11 @@ export const ROUTE_META = {
     category: "BusinessApplication",
   },
   "/developers": {
-    title: "Developers, Model Registry & 10-Tool MCP — VaaniSetu",
+    title: "Developers, Model Registry & 11-Tool MCP — VaaniSetu",
     description:
-      "Own-Model InferenceGateway registry (third_party_ai_proxies: 0), 10-tool stdio MCP server (npx vaanisetu-mcp), versioned REST & WebSocket APIs, and 21-gate automated evaluation harness.",
+      "Own-Model InferenceGateway registry (third_party_ai_proxies: 0), 11-tool stdio MCP server (npx vaanisetu-mcp), Smart AI Frame REST/WS HUD APIs, and 22-gate automated evaluation harness.",
     canonical: `${SITE_ORIGIN}/developers`,
-    headline: "Developer Hub · Model Registry · 10-Tool MCP Server",
+    headline: "Developer Hub · Model Registry · 11-Tool MCP Server",
     category: "DeveloperApplication",
   },
   "/security": {

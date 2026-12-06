@@ -1,4 +1,4 @@
-"""VaaniSetu 21-Gate Autonomous Evaluation, Security & Release Readiness Harness.
+"""VaaniSetu 22-Gate Autonomous Evaluation, Security & Release Readiness Harness.
 
 Gates:
   1. Static analysis (`ruff`), zero-warning `pytest`, and repo footprint (< 20 MB tracked source).
@@ -639,6 +639,7 @@ class VaaniSetuEvalHarness:
             self.gate_19_flagship_luxury_edge_security_and_geo(),
             self.gate_20_mobile_parity_and_daemon_resilience(),
             self.gate_21_edge_seo_and_bridge_rooms(),
+            self.gate_22_smart_ai_frame_multimodal_and_ar_hud(),
         ]
         final_report = HarnessReport(
             mode=self.mode,
@@ -2622,7 +2623,7 @@ class VaaniSetuEvalHarness:
             "DEFAULT_PUBLIC_API_HTTP" in origin_ts
             and "DEFAULT_PUBLIC_API_ORIGIN" in mcp_js
             and "112+ Widget/Unit Tests" in ci_yml
-            and "21-Gate" in ci_yml
+            and ("21-Gate" in ci_yml or "22-Gate" in ci_yml)
             and qr_ts.is_file()
             and bridge_tsx.is_file()
             and len(bridge_tsx.read_text(encoding="utf-8").splitlines()) < 300
@@ -2743,10 +2744,233 @@ class VaaniSetuEvalHarness:
             },
         )
 
+    def gate_22_smart_ai_frame_multimodal_and_ar_hud(self) -> GateResult:
+        """Gate 22: Smart AI Frame multimodal pipeline, 11-route SEO, 11-tool MCP & HUD WS."""
+        t0 = time.perf_counter()
+        import shutil  # noqa: PLC0415
+
+        from fastapi.testclient import TestClient  # noqa: PLC0415
+        from PIL import Image, ImageDraw, ImageFont  # noqa: PLC0415
+
+        from backend.api.ws_stream import create_app  # noqa: PLC0415
+        from backend.pipeline.local_rtx_profile import build_mock_runtime  # noqa: PLC0415
+        from backend.pipeline.smart_frame import (  # noqa: PLC0415
+            MAX_WS_HUD_FRAME_BYTES,
+            assert_commercial_clean_vision_engine,
+        )
+
+        # 1. Commercial-clean AGPL detector exclusion
+        agpl_blocked_ok = False
+        try:
+            assert_commercial_clean_vision_engine("ultralytics/yolo11n.pt", license_id="AGPL-3.0")
+        except PermissionError:
+            agpl_blocked_ok = True
+
+        # 2. Smart Frame capabilities, /analyze-frame, spoof 415, /agent-mesh & WS /hud
+        img = Image.new("RGB", (720, 260), (246, 248, 252))
+        draw = ImageDraw.Draw(img)
+        font = ImageFont.load_default(size=24)
+        draw.text((32, 60), "CAUTION 415V PANEL +91-9810012345", fill=(15, 23, 42), font=font)
+        img_buf = io.BytesIO()
+        img.save(img_buf, format="PNG")
+        img.close()
+        png_bytes = img_buf.getvalue()
+
+        capabilities_ok = False
+        analyze_ok = False
+        spoof_415_ok = False
+        mesh_ok = False
+        hud_ws_ok = False
+        app = create_app(runtime=build_mock_runtime())
+        with TestClient(app) as client:
+            caps = client.get("/api/v1/smart-frame/capabilities")
+            if caps.status_code == 200:
+                cd = caps.json()
+                capabilities_ok = (
+                    cd.get("third_party_ai_proxies") == 0
+                    and cd.get("agpl_engines") == 0
+                    and cd.get("bytes_stored_on_disk") == 0
+                )
+
+            bad = client.post(
+                "/api/v1/smart-frame/analyze-frame",
+                files={"file": ("bad.png", b"%PDF-1.4 FAKE", "image/png")},
+                data={"target_lang": "gu"},
+            )
+            spoof_415_ok = bad.status_code == 415
+
+            ok = client.post(
+                "/api/v1/smart-frame/analyze-frame",
+                files={"file": ("frame.png", png_bytes, "image/png")},
+                data={
+                    "target_lang": "hi",
+                    "scenario": "industrial",
+                    "redact_pii": "true",
+                    "speak_cue": "true",
+                },
+                headers={"Origin": "https://vaanisetu.pages.dev"},
+            )
+            if ok.status_code == 200:
+                od = ok.json()
+                analyze_ok = (
+                    od.get("bytes_stored_on_disk") == 0
+                    and od.get("agpl_engines") == 0
+                    and "9810012345" not in json.dumps(od)
+                    and bool(od.get("spatial_cues"))
+                )
+
+            mesh = client.post(
+                "/api/v1/smart-frame/agent-mesh",
+                json={
+                    "question": "Is this panel safe to touch?",
+                    "target_lang": "hi",
+                    "scenario": "industrial",
+                    "scene_summary": "415V panel isolate lockout",
+                    "speak_answer": True,
+                },
+                headers={"Origin": "https://vaanisetu.pages.dev"},
+            )
+            if mesh.status_code == 200:
+                md = mesh.json()
+                mesh_ok = (
+                    md.get("bytes_stored_on_disk") == 0
+                    and bool(md.get("answer"))
+                    and bool(md.get("audio_wav_b64"))
+                )
+
+            with client.websocket_connect(
+                "/api/v1/smart-frame/hud?target_lang=ta&scenario=industrial",
+                headers={"Origin": "https://vaanisetu.pages.dev"},
+            ) as ws:
+                ready = ws.receive_json()
+                ws.send_bytes(png_bytes)
+                frame_res = ws.receive_json()
+                ws.send_json(
+                    {
+                        "type": "subtitle_turn",
+                        "text": "Isolate 415V main breaker.",
+                        "src_lang": "en",
+                    }
+                )
+                sub_res = ws.receive_json()
+                hud_ws_ok = (
+                    ready.get("type") == "hud_ready"
+                    and ready.get("ws_frame_cap_bytes") == MAX_WS_HUD_FRAME_BYTES
+                    and frame_res.get("type") == "hud_frame"
+                    and sub_res.get("type") == "hud_subtitle"
+                )
+
+        # 3. 11-route Edge SEO middleware, 11-tool MCP, SmartFrame UI modularity & Mobile freeze
+        node_bin = shutil.which("node")
+        mw_path = self.repo_root / "web_platform" / "functions" / "_middleware.js"
+        mcp_bin = self.repo_root / "packages" / "vaanisetu-mcp" / "bin" / "vaanisetu-mcp.mjs"
+        seo_11_ok = False
+        mcp_11_ok = False
+        if node_bin and mw_path.is_file():
+            js_probe = (
+                f"import * as mw from {json.dumps(mw_path.as_uri())};"
+                "console.log(JSON.stringify({"
+                "count: Object.keys(mw.ROUTE_META).length,"
+                "hasSmartFrame: Boolean(mw.ROUTE_META['/products/smart-frame'])"
+                "}));"
+            )
+            probe = self._run_cmd([node_bin, "--input-type=module", "-e", js_probe], timeout=15)
+            if probe.returncode == 0 and probe.stdout.strip():
+                pdata = json.loads(probe.stdout.strip())
+                seo_11_ok = pdata.get("count") == 11 and bool(pdata.get("hasSmartFrame"))
+
+        if node_bin and mcp_bin.is_file():
+            rpc_input = "\n".join(
+                [
+                    json.dumps(
+                        {
+                            "jsonrpc": "2.0",
+                            "id": 1,
+                            "method": "initialize",
+                            "params": {"protocolVersion": "2024-11-05"},
+                        }
+                    ),
+                    json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}}),
+                ]
+            ) + "\n"
+            run_kw: dict[str, Any] = {
+                "input": rpc_input,
+                "capture_output": True,
+                "text": True,
+                "encoding": "utf-8",
+                "stdin": None,
+                "timeout": 15,
+                "check": False,
+            }
+            if sys.platform == "win32":
+                run_kw["creationflags"] = SUBPROCESS_CREATION_FLAGS
+            proc_mcp = subprocess.run([node_bin, str(mcp_bin)], **run_kw)  # noqa: S603
+            if proc_mcp.returncode == 0:
+                msgs = [json.loads(ln) for ln in proc_mcp.stdout.splitlines() if ln.strip()]
+                tools_msg = next((m for m in msgs if m.get("id") == 2), {})
+                tool_names = [
+                    t.get("name", "") for t in tools_msg.get("result", {}).get("tools", [])
+                ]
+                mcp_11_ok = (
+                    len(tool_names) == 11 and "vaanisetu_analyze_ar_frame" in tool_names
+                )
+
+        sf_dir = self.repo_root / "web_platform" / "src" / "components" / "smartframe"
+        sf_page = self.repo_root / "web_platform" / "src" / "pages" / "SmartFramePage.tsx"
+        hud_vp = sf_dir / "ArHudViewport.tsx"
+        mesh_sb = sf_dir / "SmartFrameMeshSidebar.tsx"
+        hud_hook = sf_dir / "useSmartFrameHudController.ts"
+        mobile_ci = (
+            self.repo_root / ".github" / "workflows" / "build_mobile.yml"
+        ).read_text(encoding="utf-8")
+        ui_and_freeze_ok = (
+            all(
+                p.is_file() and len(p.read_text(encoding="utf-8").splitlines()) < 300
+                for p in (sf_page, hud_vp, mesh_sb, hud_hook)
+            )
+            and "branches:" not in mobile_ci
+            and "tags:" in mobile_ci
+        )
+
+        passed = all(
+            (
+                agpl_blocked_ok,
+                capabilities_ok,
+                analyze_ok,
+                spoof_415_ok,
+                mesh_ok,
+                hud_ws_ok,
+                seo_11_ok,
+                mcp_11_ok,
+                ui_and_freeze_ok,
+            )
+        )
+        return GateResult(
+            gate_id="gate_22",
+            name="Smart AI Frame Multimodal Pipeline, 11-Route SEO & 11-Tool MCP",
+            passed=passed,
+            duration_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+            summary=(
+                f"agpl0={agpl_blocked_ok}, frame={analyze_ok}, spoof415={spoof_415_ok}, "
+                f"mesh={mesh_ok}, hud_ws={hud_ws_ok}, seo11={seo_11_ok}, mcp11={mcp_11_ok}"
+            ),
+            details={
+                "agpl_blocked_ok": agpl_blocked_ok,
+                "capabilities_ok": capabilities_ok,
+                "analyze_ok": analyze_ok,
+                "spoof_415_ok": spoof_415_ok,
+                "mesh_ok": mesh_ok,
+                "hud_ws_ok": hud_ws_ok,
+                "seo_11_ok": seo_11_ok,
+                "mcp_11_ok": mcp_11_ok,
+                "ui_and_freeze_ok": ui_and_freeze_ok,
+            },
+        )
+
 
 def build_cli_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Run VaaniSetu Google-grade 21-gate evaluation & security harness."
+        description="Run VaaniSetu Google-grade 22-gate evaluation & security harness."
     )
     parser.add_argument("--mode", choices=["local", "live"], default="local")
     parser.add_argument("--backend-url", default="")

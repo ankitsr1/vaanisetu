@@ -53,7 +53,7 @@ def split_clauses(text: str, *, min_clause_chars: int = 8) -> list[str]:
 
 
 _MT_CONJUNCTION_RE = re.compile(
-    r"\s+(?=(?:and|but|so|because|then|while|और|लेकिन|मगर|तो|क्योंकि|फिर|तथा)\b)",
+    r"\s+(?=(?:and|but|so|because|then|while|or|for|with|और|या|अथवा|लेकिन|मगर|तो|क्योंकि|फिर|तथा|आणि|पण|किंवा|மற்றும்|ஆனால்|அல்லது|அதனால்|మరియు|కానీ|లేదా|అందువల్ల|এবং|কিন্তু|অথবা|અને|પણ|ಅಥವಾ|ಮತ್ತು|ಆದರೆ)(?=\s|$|[।॥,.?!]))",
     re.IGNORECASE,
 )
 
@@ -64,11 +64,12 @@ def split_mt_streaming_clauses(
     min_clause_chars: int = 10,
     min_prefix_words: int = 3,
 ) -> list[str]:
-    """Split input text at punctuation or safe coordinating conjunctions for MT->TTS overlap.
+    """Split input text at punctuation, Indic/EN conjunctions, or long unpunctuated turns.
 
-    Keeps simple single clauses (like "confirmed my railway ticket from Kanpur to Chennai")
-    intact so Indic SOV word order is preserved, while allowing multi-clause unpunctuated
-    spoken turns to start synthesizing Clause 1 before trailing clauses finish translating.
+    Keeps simple single clauses (like 8-word "confirmed my railway ticket from Kanpur
+    to Chennai") intact so Indic SOV word order is preserved, while allowing multi-clause
+    or long unpunctuated spoken turns (>= 9 words and >= 52 chars) to start synthesizing
+    Clause 1 before trailing words finish translating.
     """
     base = split_clauses(text, min_clause_chars=min_clause_chars)
     if len(base) >= 2:
@@ -82,6 +83,12 @@ def split_mt_streaming_clauses(
         prefix = cleaned[: match.start()].strip()
         rest = cleaned[match.start() :].strip()
         if len(prefix.split()) >= min_prefix_words and len(rest.split()) >= min_prefix_words:
+            return [prefix, rest]
+
+    if len(words) >= 9 and len(cleaned) >= 48:
+        prefix = " ".join(words[:min_prefix_words]).strip()
+        rest = " ".join(words[min_prefix_words:]).strip()
+        if len(prefix) >= 12 and len(rest.split()) >= 5:
             return [prefix, rest]
     return [cleaned]
 

@@ -20,6 +20,9 @@ const ContentStudioPage = lazy(() =>
 const EdgePacksPage = lazy(() =>
   import('./pages/EdgePacksPage').then((m) => ({ default: m.EdgePacksPage })),
 );
+const SmartFramePage = lazy(() =>
+  import('./pages/SmartFramePage').then((m) => ({ default: m.SmartFramePage })),
+);
 const UseCasesPage = lazy(() =>
   import('./pages/UseCasesPage').then((m) => ({ default: m.UseCasesPage })),
 );
@@ -40,9 +43,10 @@ const ROUTE_TITLES: Record<string, string> = {
   '/products/voice-agents': 'TRAI-Guarded Voice Agent Studio — VaaniSetu',
   '/products/content-studio': 'Content Studio (Voices · Dubbing · Cloning) — VaaniSetu',
   '/products/edge': 'Offline Edge & 17 Verified Mobile Packs — VaaniSetu',
+  '/products/smart-frame': 'Smart AI Frame™ (Q-Translate · Q-Vision · Q-AR Nexus) — VaaniSetu',
   '/use-cases': 'Indian Vertical Playbooks & Unit Economics — VaaniSetu',
   '/pricing': 'Pricing & Hybrid Edge Cost Calculator — VaaniSetu',
-  '/developers': 'Developers, Model Registry & 10-Tool MCP — VaaniSetu',
+  '/developers': 'Developers, Model Registry & 11-Tool MCP — VaaniSetu',
   '/security': 'Security, ISO 27001, NIST AI RMF & DPDP Trust Center — VaaniSetu',
 };
 
@@ -74,6 +78,7 @@ export const AppRoutes: React.FC = () => (
           <Route path="/products/voice-agents" element={<VoiceAgentsPage />} />
           <Route path="/products/content-studio" element={<ContentStudioPage />} />
           <Route path="/products/edge" element={<EdgePacksPage />} />
+          <Route path="/products/smart-frame" element={<SmartFramePage />} />
           <Route path="/use-cases" element={<UseCasesPage />} />
           <Route path="/pricing" element={<PricingPage />} />
           <Route path="/developers" element={<DevelopersPage />} />
@@ -85,6 +90,7 @@ export const AppRoutes: React.FC = () => (
           <Route path="/voice-agents.html" element={<Navigate to="/products/voice-agents" replace />} />
           <Route path="/content-studio.html" element={<Navigate to="/products/content-studio" replace />} />
           <Route path="/edge.html" element={<Navigate to="/products/edge" replace />} />
+          <Route path="/smart-glass.html" element={<Navigate to="/products/smart-frame" replace />} />
           <Route path="/use-cases.html" element={<Navigate to="/use-cases" replace />} />
           <Route path="/pricing.html" element={<Navigate to="/pricing" replace />} />
           <Route path="/developers.html" element={<Navigate to="/developers" replace />} />

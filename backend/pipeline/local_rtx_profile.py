@@ -513,6 +513,8 @@ class MithiFlashStreamingTTS(BaseTTS):
             ("ta", "தயவுசெய்து உதவுங்கள்"),
             ("te", "నమస్తే"),
             ("te", "దయచేసి సహాయం చేయండి"),
+            ("mr", "नमस्कार"),
+            ("kn", "ನಮಸ್ಕಾರ"),
         ):
             try:
                 with stream_ctx, torch.inference_mode():
@@ -549,7 +551,7 @@ class MithiFlashStreamingTTS(BaseTTS):
             tts = self._ensure_loaded()
         voice = "satvik" if speaker.strip().lower() == "male" or code == "en" else "charvi"
         clauses = (
-            split_streaming_clauses(text, first_max_chars=14, next_max_chars=48)
+            split_streaming_clauses(text, first_max_chars=12, next_max_chars=48)
             or split_clauses(text)
             or [text]
         )
@@ -573,11 +575,11 @@ class MithiFlashStreamingTTS(BaseTTS):
             else:
                 with self._lock, stream_ctx, inference_ctx():
                     raw_audio = tts.synthesize(clause, lang=code, voice=voice)
-                    audio = (
-                        raw_audio
-                        if isinstance(raw_audio, np.ndarray) and raw_audio.dtype == np.float32
-                        else np.asarray(raw_audio, dtype=np.float32)
-                    )
+                audio = (
+                    raw_audio
+                    if isinstance(raw_audio, np.ndarray) and raw_audio.dtype == np.float32
+                    else np.asarray(raw_audio, dtype=np.float32)
+                )
                 pcm16 = floats_to_pcm16_bytes(audio)
                 if pcm16 and not cache_bypass and len(cache_key[2]) <= 96:
                     self._pcm_cache[cache_key] = pcm16

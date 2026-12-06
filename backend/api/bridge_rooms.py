@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import logging
+import os
 import re
 import secrets
 import time
@@ -176,6 +178,9 @@ def _resolve_participant_match(
     return resolver.resolve(query)
 
 
+logger = logging.getLogger(__name__)
+
+
 def _resolve_src_flores(
     resolver: HometownResolver, src_lang: str, fallback_match: HometownMatch
 ) -> tuple[str, str]:
@@ -184,8 +189,8 @@ def _resolve_src_flores(
         try:
             matched = resolver.resolve(clean)
             return matched.language.code, matched.language.flores_code
-        except ValueError:
-            pass
+        except ValueError as exc:
+            logger.debug("Fallback source lang used for %r: %s", clean, exc)
     return fallback_match.language.code, fallback_match.language.flores_code
 
 
@@ -204,6 +209,10 @@ def create_bridge_rooms_router(
     room_registry = registry or BridgeRoomRegistry()
     room_rl = rate_limiter or SlidingWindowRateLimiter(max_requests=60, window_seconds=60.0)
     shared_gpu_sem = gpu_semaphore or asyncio.Semaphore(1)
+    bridge_tts_concurrency = max(
+        1, min(4, int(os.environ.get("VAANISETU_BRIDGE_TTS_CONCURRENCY", "2")))
+    )
+    tts_fanout_sem = asyncio.Semaphore(bridge_tts_concurrency)
 
     @router.post("/api/v1/rooms")
     async def create_room(payload: CreateRoomRequest, request: Request) -> dict[str, Any]:
@@ -276,7 +285,7 @@ def create_bridge_rooms_router(
         if not members:
             return
 
-        # O(1) language-group deduplication: translate/synthesize at most once per unique language
+        # O(1) language-group deduplication + bounded concurrent MT & TTS fan-out
         unique_targets: dict[str, RoomParticipant] = {}
         for member in members:
             unique_targets.setdefault(member.lang_code, member)
@@ -285,39 +294,50 @@ def create_bridge_rooms_router(
         tts_calls = 0
         translated_by_lang: dict[str, tuple[str, str, float, float]] = {}
 
-        def _compute_group_outputs() -> None:
-            nonlocal mt_calls, tts_calls
-            for tgt_code, rep in unique_targets.items():
-                if tgt_code == src_code or rep.flores_code == src_flores:
-                    translated_text, mt_ms = clean_text, 0.0
-                else:
-                    translated_text, mt_ms = gateway.translate_text(
-                        clean_text,
-                        src_flores=src_flores,
-                        tgt_flores=rep.flores_code,
-                        cache_bypass=cache_bypass,
-                    )
-                    mt_calls += 1
+        async def _synthesize_group(
+            tgt_code: str, rep: RoomParticipant
+        ) -> tuple[str, tuple[str, str, float, float], int, int]:
+            mt_exec = 0
+            tts_exec = 0
+            if tgt_code == src_code or rep.flores_code == src_flores:
+                translated_text, mt_ms = clean_text, 0.0
+            else:
+                translated_text, mt_ms = await asyncio.to_thread(
+                    gateway.translate_text,
+                    clean_text,
+                    src_flores=src_flores,
+                    tgt_flores=rep.flores_code,
+                    cache_bypass=cache_bypass,
+                )
+                mt_exec = 1
 
-                wav_b64 = ""
-                tts_ms = 0.0
-                if speak:
-                    pcm16, sr, tts_ms = gateway.synthesize_pcm16(
+            wav_b64 = ""
+            tts_ms = 0.0
+            if speak and translated_text.strip():
+                async with tts_fanout_sem:
+                    pcm16, sr, tts_ms = await asyncio.to_thread(
+                        gateway.synthesize_pcm16,
                         translated_text,
                         tgt_lang=tgt_code,
                         speaker=rep.speaker,
                         cache_bypass=cache_bypass,
                     )
-                    tts_calls += 1
-                    if pcm16:
-                        wav_b64 = base64.b64encode(
-                            encode_pcm16_to_wav_bytes(pcm16, sample_rate=sr)
-                        ).decode("ascii")
+                tts_exec = 1
+                if pcm16:
+                    wav_bytes = await asyncio.to_thread(
+                        encode_pcm16_to_wav_bytes, pcm16, sample_rate=sr
+                    )
+                    wav_b64 = base64.b64encode(wav_bytes).decode("ascii")
 
-                translated_by_lang[tgt_code] = (translated_text, wav_b64, mt_ms, tts_ms)
+            return tgt_code, (translated_text, wav_b64, mt_ms, tts_ms), mt_exec, tts_exec
 
-        async with shared_gpu_sem:
-            await asyncio.to_thread(_compute_group_outputs)
+        results = await asyncio.gather(
+            *(_synthesize_group(tgt_code, rep) for tgt_code, rep in unique_targets.items())
+        )
+        for tgt_code, group_tuple, mt_exec, tts_exec in results:
+            translated_by_lang[tgt_code] = group_tuple
+            mt_calls += mt_exec
+            tts_calls += tts_exec
 
         turn_id = f"turn_{int(time.time() * 1000)}_{secrets.token_hex(2)}"
         dedup_metrics = {
@@ -567,8 +587,8 @@ def create_bridge_rooms_router(
                                 speak=speak_flag,
                                 cache_bypass=bypass_flag,
                             )
-        except (TimeoutError, WebSocketDisconnect):
-            pass
+        except (TimeoutError, WebSocketDisconnect) as exc:
+            logger.debug("Bridge Room WS closed (%s): %s", room.room_code, type(exc).__name__)
         finally:
             pcm_buf.clear()
             async with room.lock:

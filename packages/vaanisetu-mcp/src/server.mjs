@@ -324,6 +324,56 @@ export const VAANISETU_TOOLS = [
       additionalProperties: false,
     },
   },
+  {
+    name: "vaanisetu_analyze_ar_frame",
+    description:
+      "Analyze a Smart AI Frame camera snapshot (.png, .jpg, .webp) strictly in RAM (0 B stored on disk): extracts salient objects, RapidOCR signage bounding boxes, DPDP PII-masked spans, 22-language translations, spatial decision cues, and AR_COG_SYNC_LOG telemetry.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        image_b64: {
+          type: "string",
+          description: "Base64-encoded image frame bytes (max 5 MiB).",
+        },
+        image_path: {
+          type: "string",
+          description: "Optional local image path when image_b64 is not supplied.",
+        },
+        filename: {
+          type: "string",
+          default: "frame.jpg",
+          description: "Frame filename with extension (.jpg, .png, .webp).",
+        },
+        target_lang: {
+          type: "string",
+          default: "hi",
+          description: "Target Indian language code (e.g. 'hi', 'ta', 'gu', 'te').",
+        },
+        hometown: {
+          type: "string",
+          default: "",
+          description: "Optional hometown override resolved server-side (e.g. 'Ahmedabad').",
+        },
+        scenario: {
+          type: "string",
+          default: "auto",
+          description:
+            "AR scenario preset ('auto', 'industrial', 'medical_opd', 'railway_signage', 'retail_accessibility', 'logistics_warehouse', 'conference_captions').",
+        },
+        redact_pii: {
+          type: "boolean",
+          default: true,
+          description: "Apply Indian DPDP PII redaction before signage translation.",
+        },
+        speak_cue: {
+          type: "boolean",
+          default: false,
+          description: "Also synthesize a 24 kHz WAV spatial cue response.",
+        },
+      },
+      additionalProperties: false,
+    },
+  },
 ];
 
 export const DEFAULT_LOCAL_API_URL = "http://127.0.0.1:8000";
@@ -602,6 +652,29 @@ export async function callTool(name, args = {}, env = process.env) {
       return await fetchJson(
         `${apiUrl}/api/v1/user/speech-preferences`,
         { method: "GET", headers: clientHeaders },
+        env
+      );
+    }
+
+    case "vaanisetu_analyze_ar_frame": {
+      const { buffer, safeName } = await loadBinaryInput({
+        b64Value: safeArgs.image_b64,
+        filePathValue: safeArgs.image_path,
+        fallbackName: safeArgs.filename || "frame.jpg",
+        maxBytes: 5 * 1024 * 1024,
+      });
+      const form = new FormData();
+      form.append("file", new Blob([buffer]), safeName);
+      form.append("target_lang", String(safeArgs.target_lang || "hi"));
+      if (safeArgs.hometown) {
+        form.append("hometown", String(safeArgs.hometown));
+      }
+      form.append("scenario", String(safeArgs.scenario || "auto"));
+      form.append("redact_pii", safeArgs.redact_pii === false ? "false" : "true");
+      form.append("speak_cue", safeArgs.speak_cue === true ? "true" : "false");
+      return await fetchJson(
+        `${apiUrl}/api/v1/smart-frame/analyze-frame`,
+        { method: "POST", body: form },
         env
       );
     }

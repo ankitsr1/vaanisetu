@@ -97,8 +97,9 @@ def test_edge_middleware_rewrites_all_10_routes_and_bypasses_static_assets() -> 
 
     data = _node_run(js_probe)
     routes = data["routes"]
-    assert len(routes) == 10
-    assert len({v["title"] for v in routes.values()}) == 10
+    assert len(routes) == 11
+    assert len({v["title"] for v in routes.values()}) == 11
+    assert "Smart AI Frame" in routes["/products/smart-frame"]["title"]
     assert "5-Pillar Document AI Studio" in routes["/products/document-ai"]["title"]
     assert (
         routes["/products/document-ai"]["canonical"]

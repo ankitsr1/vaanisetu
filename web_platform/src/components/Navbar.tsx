@@ -4,6 +4,7 @@ import {
   ChevronDown,
   Cpu,
   FileText,
+  Glasses,
   Headphones,
   Menu,
   Mic,
@@ -43,6 +44,12 @@ const PRODUCT_MENU = [
     Icon: Volume2,
   },
   {
+    to: '/products/smart-frame',
+    title: 'Smart AI Frame™ (AR HUD)',
+    desc: 'Q-Translate AI · Q-Vision AI · Q-AR Nexus · 6 POV Scenarios (0 AGPL)',
+    Icon: Glasses,
+  },
+  {
     to: '/products/edge',
     title: 'Offline Edge & Mobile Packs',
     desc: '17 SHA-256 Verified INT8 Packs · Airplane Mode · Android & iOS',
@@ -51,7 +58,7 @@ const PRODUCT_MENU = [
   {
     to: '/developers',
     title: 'Own-Model Hub & MCP',
-    desc: 'Live Model Registry · 10-Tool npx vaanisetu-mcp · 19-Gate Harness',
+    desc: 'Live Model Registry · 11-Tool npx vaanisetu-mcp · 22-Gate Harness',
     Icon: Sparkles,
   },
 ];
@@ -85,7 +92,7 @@ export const Navbar: React.FC = () => {
         }}
       >
         <span>
-          ✦ VaaniSetu Sovereign Stack v2.2 · Built by{' '}
+          ✦ VaaniSetu Sovereign Stack v2.4 · Built by{' '}
           <a
             href="https://www.quantummindnetwork.com"
             target="_blank"
@@ -267,9 +274,9 @@ export const Navbar: React.FC = () => {
               type="button"
               onClick={() => void refreshKV(true)}
               data-testid="live-kv-status-pill"
-              className="inline-flex items-center gap-2 rounded-full border px-2.5 py-1.5 text-xs font-semibold transition"
+              className="inline-flex items-center gap-2 rounded-full border px-2.5 py-1.5 text-xs font-semibold transition-[transform,border-color,box-shadow,opacity]"
               style={{
-                background: backendStatus === 'live' ? 'var(--brand-emerald-soft)' : 'var(--brand-blue-soft)',
+                backgroundColor: backendStatus === 'live' ? 'var(--brand-emerald-soft)' : 'var(--brand-blue-soft)',
                 color: backendStatus === 'live' ? 'var(--brand-emerald)' : 'var(--brand-blue)',
                 borderColor: backendStatus === 'live' ? 'rgba(16,185,129,0.28)' : 'rgba(37,99,235,0.25)',
               }}

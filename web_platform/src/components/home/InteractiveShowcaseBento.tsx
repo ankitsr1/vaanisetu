@@ -203,7 +203,7 @@ export const InteractiveShowcaseBento: React.FC<InteractiveShowcaseBentoProps> =
         >
           <div className="flex items-center justify-between">
             <span className="inline-flex items-center gap-1.5 rounded-lg bg-blue-500/12 px-2.5 py-1 font-mono text-xs font-bold text-blue-700 dark:text-sky-400">
-              <Terminal className="h-3.5 w-3.5" /> 10 MCP TOOLS · 19-GATE HARNESS
+              <Terminal className="h-3.5 w-3.5" /> 11 MCP TOOLS · 22-GATE HARNESS
             </span>
             <ArrowUpRight className="h-4 w-4 text-slate-400 group-hover:text-blue-500" />
           </div>
