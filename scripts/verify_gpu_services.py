@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import ctypes
 import json
+import os
 import sys
 import time
 import urllib.error
@@ -16,6 +18,30 @@ import websockets
 
 TRUSTED_ORIGIN = "https://vaanisetu.pages.dev"
 USER_AGENT = "VaaniSetu-Service-Verifier/2.2"
+
+
+def _is_pid_running(pid: int) -> bool:
+    """Return True if process ``pid`` is currently alive (cross-platform)."""
+    if pid <= 0:
+        return False
+    if sys.platform == "win32":
+        process_query_limited_info = 0x1000
+        still_active = 259
+        handle = ctypes.windll.kernel32.OpenProcess(process_query_limited_info, False, int(pid))
+        if not handle:
+            return False
+        try:
+            exit_code = ctypes.c_ulong(0)
+            if ctypes.windll.kernel32.GetExitCodeProcess(handle, ctypes.byref(exit_code)) == 0:
+                return False
+            return int(exit_code.value) == still_active
+        finally:
+            ctypes.windll.kernel32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return False
+    return True
 
 
 def _fetch_json(
@@ -61,6 +87,7 @@ def wait_for_services_ready(
     live_web_url: str = TRUSTED_ORIGIN,
     timeout_sec: float = 120.0,
     check_kv: bool = True,
+    launcher_pid: int | None = None,
 ) -> dict[str, Any]:
     """Poll local FastAPI /health, /warmup, and live Cloudflare KV until ready."""
     deadline = time.monotonic() + timeout_sec
@@ -75,6 +102,12 @@ def wait_for_services_ready(
                 break
         except Exception as exc:  # noqa: BLE001
             last_err = str(exc)
+        if launcher_pid is not None and not _is_pid_running(launcher_pid):
+            detail = last_err or "early exit"
+            raise RuntimeError(
+                f"Background launcher PID {launcher_pid} exited before "
+                f"{local_base}/health became ready ({detail})"
+            )
         time.sleep(1.5)
     else:
         raise TimeoutError(f"Timed out waiting for {local_base}/health: {last_err}")
@@ -267,6 +300,7 @@ def build_cli_parser() -> argparse.ArgumentParser:
     parser.add_argument("--ollama-url", default="http://127.0.0.1:11434")
     parser.add_argument("--wait-ready", action="store_true")
     parser.add_argument("--timeout", type=float, default=120.0)
+    parser.add_argument("--launcher-pid", type=int, default=None)
     parser.add_argument("--skip-kv", action="store_true")
     parser.add_argument("--skip-ws", action="store_true")
     parser.add_argument("--require-cuda", action="store_true")
@@ -282,6 +316,7 @@ def main(argv: list[str] | None = None) -> int:
                 live_web_url=args.live_web_url,
                 timeout_sec=args.timeout,
                 check_kv=not args.skip_kv,
+                launcher_pid=args.launcher_pid,
             )
         report = verify_all_gpu_services(
             base_url=args.base_url,

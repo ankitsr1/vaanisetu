@@ -1,4 +1,4 @@
-"""VaaniSetu 10-Gate Autonomous Evaluation, Security & Release Readiness Harness.
+"""VaaniSetu 21-Gate Autonomous Evaluation, Security & Release Readiness Harness.
 
 Gates:
   1. Static analysis (`ruff`), zero-warning `pytest`, and repo footprint (< 20 MB tracked source).
@@ -638,6 +638,7 @@ class VaaniSetuEvalHarness:
             self.gate_18_perf_o1_and_deep_security(),
             self.gate_19_flagship_luxury_edge_security_and_geo(),
             self.gate_20_mobile_parity_and_daemon_resilience(),
+            self.gate_21_edge_seo_and_bridge_rooms(),
         ]
         final_report = HarnessReport(
             mode=self.mode,
@@ -2508,10 +2509,244 @@ class VaaniSetuEvalHarness:
             },
         )
 
+    def gate_21_edge_seo_and_bridge_rooms(self) -> GateResult:
+        """Gate 21: Edge SEO/AEO middleware, Origin/Worker failover & QR Bridge Rooms."""
+        t0 = time.perf_counter()
+        import shutil  # noqa: PLC0415
+
+        from fastapi.testclient import TestClient  # noqa: PLC0415
+
+        from backend.api.ws_stream import create_app  # noqa: PLC0415
+        from backend.pipeline.local_rtx_profile import build_mock_runtime  # noqa: PLC0415
+
+        node_bin = shutil.which("node")
+        mw_path = self.repo_root / "web_platform" / "functions" / "_middleware.js"
+        worker_path = self.repo_root / "deploy" / "cf_worker_gateway" / "src" / "index.js"
+        origin_ts = (
+            self.repo_root / "web_platform" / "src" / "lib" / "runtimeOrigin.ts"
+        ).read_text(encoding="utf-8")
+        mcp_js = (
+            self.repo_root / "packages" / "vaanisetu-mcp" / "src" / "server.mjs"
+        ).read_text(encoding="utf-8")
+        ci_yml = (self.repo_root / ".github" / "workflows" / "ci_harness.yml").read_text(
+            encoding="utf-8"
+        )
+        qr_ts = self.repo_root / "web_platform" / "src" / "lib" / "qrSvg.ts"
+        bridge_tsx = (
+            self.repo_root / "web_platform" / "src" / "components" / "s2s" / "BridgeRoomPanel.tsx"
+        )
+
+        # 1. Verify Edge SEO middleware across all 10 routes + Worker SSRF/failover in Node
+        edge_seo_ok = False
+        worker_failover_ssrf_ok = False
+        if node_bin and mw_path.is_file() and worker_path.is_file():
+            js_probe = (
+                f"import * as mw from {json.dumps(mw_path.as_uri())};"
+                f"import gwMod, {{ resolveUpstreamBase }} from {json.dumps(worker_path.as_uri())};"
+                "const expectedRoutes = ["
+                "'/', '/products/speech-to-speech', '/products/document-ai',"
+                "'/products/voice-agents', '/products/content-studio', '/products/edge',"
+                "'/use-cases', '/pricing', '/developers', '/security'"
+                "];"
+                "const titles = expectedRoutes.map((r) => mw.resolveRouteMeta(r).title);"
+                "const uniqueTitles = new Set(titles).size;"
+                "const bypassOk = !mw.isHtmlRouteRequest('/runtime-config.json') "
+                "&& !mw.isHtmlRouteRequest('/assets/app.js') "
+                "&& mw.isHtmlRouteRequest('/products/document-ai');"
+                "const ldOk = mw.buildJsonLd(mw.resolveRouteMeta('/pricing'))"
+                ".includes('Quantum Mind Network');"
+                "const nsOk = mw.buildNoscriptHtml(mw.resolveRouteMeta('/products/document-ai'))"
+                ".includes('data-vaanisetu-edge-seo=\"1\"');"
+                "const ssrfOk = resolveUpstreamBase('https://100.64.0.10', 'api.test') === '' "
+                "&& resolveUpstreamBase('https://[fd12::1]', 'api.test') === '' "
+                "&& resolveUpstreamBase('https://169.254.169.254', 'api.test') === '' "
+                "&& resolveUpstreamBase('https://x.workers.dev', 'api.test') === '' "
+                "&& resolveUpstreamBase('https://gpu.example.com', 'api.test') === 'https://gpu.example.com';"
+                "const origFetch = globalThis.fetch;"
+                "const seenUrls = [];"
+                "globalThis.fetch = async (u, init) => {"
+                "  seenUrls.push(["
+                "    String(u), init?.headers?.get?.('X-VaaniSetu-Failover') || ''"
+                "  ]);"
+                "  if (String(u).startsWith('https://primary.example.com')) {"
+                "    return new Response('bad', { status: 530 });"
+                "  }"
+                "  return new Response("
+                "    JSON.stringify({ status: 'ok', via: 'fallback' }),"
+                "    { status: 200, headers: { 'Content-Type': 'application/json' } }"
+                "  );"
+                "};"
+                "const env = {"
+                "  FALLBACK_ORIGIN_URL: 'https://fallback.example.com',"
+                "  VAANISETU_RUNTIME: {"
+                "    get: async (k) => k === 'active_backend_ws'"
+                "      ? 'wss://primary.example.com' : ''"
+                "  },"
+                "};"
+                "const req = new Request('https://api.test/health', {"
+                "  headers: { Origin: 'https://vaanisetu.pages.dev' }"
+                "});"
+                "const r = await gwMod.fetch(req, env);"
+                "const body = await r.json();"
+                "globalThis.fetch = origFetch;"
+                "console.log(JSON.stringify({"
+                "  uniqueTitles, bypassOk, ldOk, nsOk, ssrfOk,"
+                "  failoverOk: r.status === 200 && body.via === 'fallback'"
+                "    && seenUrls.length === 2 && seenUrls[1][1] === '1'"
+                "}));"
+            )
+            kwargs: dict[str, Any] = {
+                "capture_output": True,
+                "text": True,
+                "stdin": subprocess.DEVNULL,
+                "timeout": 15,
+                "check": False,
+            }
+            if sys.platform == "win32":
+                kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW  # type: ignore[attr-defined]
+            proc = subprocess.run([node_bin, "--input-type=module", "-e", js_probe], **kwargs)  # noqa: S603
+            if proc.returncode == 0 and proc.stdout.strip():
+                probe_res = json.loads(proc.stdout.strip())
+                edge_seo_ok = (
+                    probe_res.get("uniqueTitles") == 10
+                    and bool(probe_res.get("bypassOk"))
+                    and bool(probe_res.get("ldOk"))
+                    and bool(probe_res.get("nsOk"))
+                )
+                worker_failover_ssrf_ok = bool(probe_res.get("ssrfOk")) and bool(
+                    probe_res.get("failoverOk")
+                )
+
+        # 2. Single-source origin config, MCP default origin & CI label hygiene
+        single_origin_ci_ok = (
+            "DEFAULT_PUBLIC_API_HTTP" in origin_ts
+            and "DEFAULT_PUBLIC_API_ORIGIN" in mcp_js
+            and "112+ Widget/Unit Tests" in ci_yml
+            and "21-Gate" in ci_yml
+            and qr_ts.is_file()
+            and bridge_tsx.is_file()
+            and len(bridge_tsx.read_text(encoding="utf-8").splitlines()) < 300
+        )
+
+        # 3. Live Bridge Room E2E (O(1) language-group dedup + seat limit 8 + 0 B disk)
+        bridge_room_ok = False
+        app = create_app(runtime=build_mock_runtime())
+        with TestClient(app) as client:
+            r_create = client.post(
+                "/api/v1/rooms",
+                json={"host_name": "Host", "host_lang": "hi", "title": "OPD Room"},
+                headers={"Origin": "https://vaanisetu.pages.dev"},
+            )
+            if r_create.status_code == 200:
+                code = r_create.json()["room_code"]
+                with (
+                    client.websocket_connect(
+                        f"/api/v1/rooms/{code}/ws?name=Host&lang=en",
+                        headers={"Origin": "https://vaanisetu.pages.dev"},
+                    ) as ws_en,
+                    client.websocket_connect(
+                        f"/api/v1/rooms/{code}/ws?name=Asha&lang=hi",
+                        headers={"Origin": "https://vaanisetu.pages.dev"},
+                    ) as ws_hi1,
+                    client.websocket_connect(
+                        f"/api/v1/rooms/{code}/ws?name=Ravi&lang=hi",
+                        headers={"Origin": "https://vaanisetu.pages.dev"},
+                    ) as ws_hi2,
+                    client.websocket_connect(
+                        f"/api/v1/rooms/{code}/ws?name=Priya&lang=ta",
+                        headers={"Origin": "https://vaanisetu.pages.dev"},
+                    ) as ws_ta,
+                ):
+                    for sock in (ws_en, ws_hi1, ws_hi2, ws_ta):
+                        _ = sock.receive_json()
+
+                    ws_en.send_json(
+                        {
+                            "type": "text",
+                            "text": "Please come to OPD counter four.",
+                            "src_lang": "en",
+                            "speak": False,
+                        }
+                    )
+
+                    def _next_turn(ws):
+                        for _ in range(10):
+                            frame = ws.receive_json()
+                            if frame.get("type") == "room_turn":
+                                return frame
+                        return {}
+
+                    turn_hi1 = _next_turn(ws_hi1)
+                    turn_hi2 = _next_turn(ws_hi2)
+                    turn_ta = _next_turn(ws_ta)
+                    metrics = turn_hi1.get("group_dedup_metrics", {})
+                    dedup_ok = (
+                        turn_hi1.get("target_lang") == "hi"
+                        and turn_hi2.get("target_lang") == "hi"
+                        and turn_ta.get("target_lang") == "ta"
+                        and metrics.get("total_listeners") == 4
+                        and metrics.get("unique_target_langs") == 3
+                        and metrics.get("mt_calls_executed") == 2
+                    )
+
+                    # Fill seats 5..8 and assert 9th seat closes with 4008
+                    seat9_code = 0
+                    with (
+                        client.websocket_connect(
+                            f"/api/v1/rooms/{code}/ws?name=S5&lang=te",
+                            headers={"Origin": "https://vaanisetu.pages.dev"},
+                        ),
+                        client.websocket_connect(
+                            f"/api/v1/rooms/{code}/ws?name=S6&lang=bn",
+                            headers={"Origin": "https://vaanisetu.pages.dev"},
+                        ),
+                        client.websocket_connect(
+                            f"/api/v1/rooms/{code}/ws?name=S7&lang=mr",
+                            headers={"Origin": "https://vaanisetu.pages.dev"},
+                        ),
+                        client.websocket_connect(
+                            f"/api/v1/rooms/{code}/ws?name=S8&lang=kn",
+                            headers={"Origin": "https://vaanisetu.pages.dev"},
+                        ),
+                    ):
+                        try:
+                            with client.websocket_connect(
+                                f"/api/v1/rooms/{code}/ws?name=Overflow9&lang=hi",
+                                headers={"Origin": "https://vaanisetu.pages.dev"},
+                            ) as ws9:
+                                _ = ws9.receive_json()
+                                _ = ws9.receive_json()
+                        except Exception as exc:  # noqa: BLE001
+                            seat9_code = getattr(exc, "code", 0)
+
+                    health_resp = client.get("/health").json()
+                    zero_disk_ok = (
+                        health_resp.get("persistence", {}).get("audio_bytes_persisted") == 0
+                    )
+                    bridge_room_ok = dedup_ok and seat9_code == 4008 and zero_disk_ok
+
+        passed = all((edge_seo_ok, worker_failover_ssrf_ok, single_origin_ci_ok, bridge_room_ok))
+        return GateResult(
+            gate_id="gate_21",
+            name="Edge SEO Middleware, Worker Failover & Multi-Speaker QR Bridge Rooms",
+            passed=passed,
+            duration_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+            summary=(
+                f"edge_seo={edge_seo_ok}, worker_failover={worker_failover_ssrf_ok}, "
+                f"origin_ci={single_origin_ci_ok}, bridge_rooms={bridge_room_ok}"
+            ),
+            details={
+                "edge_seo_ok": edge_seo_ok,
+                "worker_failover_ssrf_ok": worker_failover_ssrf_ok,
+                "single_origin_ci_ok": single_origin_ci_ok,
+                "bridge_room_ok": bridge_room_ok,
+            },
+        )
+
 
 def build_cli_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Run VaaniSetu Google-grade 20-gate evaluation & security harness."
+        description="Run VaaniSetu Google-grade 21-gate evaluation & security harness."
     )
     parser.add_argument("--mode", choices=["local", "live"], default="local")
     parser.add_argument("--backend-url", default="")

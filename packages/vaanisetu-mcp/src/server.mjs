@@ -326,8 +326,15 @@ export const VAANISETU_TOOLS = [
   },
 ];
 
+export const DEFAULT_LOCAL_API_URL = "http://127.0.0.1:8000";
+export const DEFAULT_PUBLIC_API_ORIGIN = "https://vaanisetu-api.hukum-ki-tikki.workers.dev";
+
 export function resolveApiUrl(env = process.env) {
-  const raw = (env.VAANISETU_API_URL || "http://127.0.0.1:8000").trim();
+  const raw = (
+    env.VAANISETU_API_URL ||
+    env.VAANISETU_DEFAULT_API_ORIGIN ||
+    DEFAULT_LOCAL_API_URL
+  ).trim();
   return raw.replace(/\/+$/, "");
 }
 

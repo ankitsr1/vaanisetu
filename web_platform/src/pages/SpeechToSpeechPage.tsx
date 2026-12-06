@@ -1,7 +1,9 @@
 import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { ArrowLeftRight, FileAudio, MapPin, Mic, Square, Zap } from 'lucide-react';
 import { HOMETOWN_PRESETS, LANGUAGES_23, getLanguageMeta, resolveHometownOrPin } from '../data/languages';
 import { usePlatform } from '../context/usePlatform';
+import { BridgeRoomPanel } from '../components/s2s/BridgeRoomPanel';
 import { S2SLiveStreamCard, S2STurnEntry } from '../components/s2s/S2SLiveStreamCard';
 
 const AcousticBridgeCanvas = lazy(() => import('../components/three/AcousticBridgeCanvas'));
@@ -49,6 +51,8 @@ export const SpeechToSpeechPage: React.FC = () => {
     toast,
   } = usePlatform();
 
+  const [searchParams] = useSearchParams();
+  const initialRoomCode = (searchParams.get('room') || '').trim().toUpperCase();
   const [pinQuery, setPinQuery] = useState(hometownLabel || 'Kanpur');
   const [faceToFace, setFaceToFace] = useState(false);
   const [showWaterfall, setShowWaterfall] = useState(true);
@@ -586,6 +590,8 @@ export const SpeechToSpeechPage: React.FC = () => {
           feed={displayFeed}
         />
       </div>
+
+      <BridgeRoomPanel initialRoomCode={initialRoomCode} />
     </div>
   );
 };

@@ -36,7 +36,9 @@ function isPrivateOrMetadataHost(host) {
   return false;
 }
 
-function resolveUpstreamBase(rawUrl, requestHost) {
+const FAILOVER_HTTP_STATUSES = new Set([502, 503, 530]);
+
+export function resolveUpstreamBase(rawUrl, requestHost) {
   if (typeof rawUrl !== "string") return "";
   const trimmed = rawUrl.trim().replace(/\/+$/, "");
   if (!trimmed || trimmed.length > 256 || trimmed.includes("..")) return "";
@@ -96,6 +98,25 @@ function jsonResponse(payload, status, request) {
   });
 }
 
+async function resolveFallbackBase(env, kv, requestHost) {
+  const kvFallback = kv ? await kv.get("fallback_origin_url") : "";
+  const rawFallback = String(env.FALLBACK_ORIGIN_URL || kvFallback || "").trim();
+  return rawFallback ? resolveUpstreamBase(rawFallback, requestHost) : "";
+}
+
+async function fetchUpstreamAttempt(targetBase, reqUrl, fwdHeaders, isUpgrade, method, bodySource) {
+  const targetUrl = `${targetBase}${reqUrl.pathname}${reqUrl.search}`;
+  const init = {
+    method,
+    headers: fwdHeaders,
+    redirect: "manual",
+  };
+  if (!isUpgrade && method !== "GET" && method !== "HEAD" && bodySource !== null) {
+    init.body = bodySource;
+  }
+  return fetch(targetUrl, init);
+}
+
 export default {
   async fetch(request, env) {
     const reqUrl = new URL(request.url);
@@ -106,8 +127,9 @@ export default {
     const kv = env.VAANISETU_RUNTIME;
     const rawTarget = kv ? await kv.get("active_backend_ws") : "";
     const upstreamBase = resolveUpstreamBase(rawTarget, reqUrl.hostname);
+    const fallbackBase = await resolveFallbackBase(env, kv, reqUrl.hostname);
 
-    if (!upstreamBase) {
+    if (!upstreamBase && !fallbackBase) {
       return jsonResponse(
         {
           status: "offline",
@@ -125,7 +147,8 @@ export default {
         {
           status: "ok",
           fixed_gateway: reqUrl.origin,
-          upstream_origin: upstreamBase,
+          upstream_origin: upstreamBase || fallbackBase,
+          fallback_configured: Boolean(fallbackBase),
           updated_at: updatedAt,
         },
         200,
@@ -133,29 +156,70 @@ export default {
       );
     }
 
-    const targetUrl = `${upstreamBase}${reqUrl.pathname}${reqUrl.search}`;
     const fwdHeaders = new Headers(request.headers);
     fwdHeaders.delete("host");
     fwdHeaders.set("X-Forwarded-Host", reqUrl.hostname);
 
     const isUpgrade = (request.headers.get("Upgrade") || "").toLowerCase() === "websocket";
-    const init = {
-      method: request.method,
-      headers: fwdHeaders,
-      redirect: "manual",
-    };
-    if (!isUpgrade && request.method !== "GET" && request.method !== "HEAD") {
-      init.body = request.body;
+    const hasBody = !isUpgrade && request.method !== "GET" && request.method !== "HEAD";
+    let clonedForFailover = null;
+    if (upstreamBase && fallbackBase && hasBody) {
+      try {
+        clonedForFailover = request.clone();
+      } catch {
+        clonedForFailover = null;
+      }
     }
 
-    let upstreamResp;
-    try {
-      upstreamResp = await fetch(targetUrl, init);
-    } catch (err) {
+    let upstreamResp = null;
+    let lastErrMsg = "Upstream fetch failed";
+
+    if (upstreamBase) {
+      try {
+        upstreamResp = await fetchUpstreamAttempt(
+          upstreamBase,
+          reqUrl,
+          fwdHeaders,
+          isUpgrade,
+          request.method,
+          hasBody ? request.body : null,
+        );
+      } catch (err) {
+        lastErrMsg = err instanceof Error ? err.message : "Upstream fetch failed";
+        upstreamResp = null;
+      }
+    }
+
+    const shouldFailover =
+      Boolean(fallbackBase) &&
+      (!upstreamResp || FAILOVER_HTTP_STATUSES.has(upstreamResp.status));
+
+    if (shouldFailover && (!hasBody || clonedForFailover !== null || !upstreamBase)) {
+      const failoverHeaders = new Headers(fwdHeaders);
+      failoverHeaders.set("X-VaaniSetu-Failover", "1");
+      const failoverBody = hasBody
+        ? (clonedForFailover ? clonedForFailover.body : request.body)
+        : null;
+      try {
+        upstreamResp = await fetchUpstreamAttempt(
+          fallbackBase,
+          reqUrl,
+          failoverHeaders,
+          isUpgrade,
+          request.method,
+          failoverBody,
+        );
+      } catch (err) {
+        lastErrMsg = err instanceof Error ? err.message : "Fallback upstream fetch failed";
+        upstreamResp = null;
+      }
+    }
+
+    if (!upstreamResp) {
       return jsonResponse(
         {
-          error: 'Upstream RTX/Cloud backend unreachable',
-          detail: err instanceof Error ? err.message : 'Upstream fetch failed',
+          error: "Upstream RTX/Cloud backend unreachable",
+          detail: lastErrMsg,
         },
         502,
         request,
@@ -170,7 +234,7 @@ export default {
     for (const [k, v] of Object.entries(cors)) {
       outHeaders.set(k, v);
     }
-    outHeaders.set('Vary', 'Origin');
+    outHeaders.set("Vary", "Origin");
     return new Response(upstreamResp.body, {
       status: upstreamResp.status,
       statusText: upstreamResp.statusText,

@@ -1,13 +1,14 @@
 import React, { useMemo, useState } from 'react';
 import { Copy } from 'lucide-react';
 import { usePlatform } from '../context/usePlatform';
+import { DEFAULT_PUBLIC_API_HTTP, DEFAULT_PUBLIC_API_WS } from '../lib/runtimeOrigin';
 
 export const SdkQuickstart: React.FC = () => {
   const { toast, backendHttp, backendWs } = usePlatform();
   const [tab, setTab] = useState<'mcp' | 'python' | 'ts' | 'curl'>('mcp');
 
-  const apiBase = backendHttp || 'https://vaanisetu-api.hukum-ki-tikki.workers.dev';
-  const wsBase = backendWs || 'wss://vaanisetu-api.hukum-ki-tikki.workers.dev';
+  const apiBase = backendHttp || DEFAULT_PUBLIC_API_HTTP;
+  const wsBase = backendWs || DEFAULT_PUBLIC_API_WS;
 
   const snippets = useMemo<Record<'mcp' | 'python' | 'ts' | 'curl', { label: string; code: string }>>(
     () => ({

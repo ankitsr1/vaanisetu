@@ -15,6 +15,8 @@ import { resolveHometownOrPin } from '../data/languages';
 import { extractDocQualityBadges, mapBackendFieldsToBBox, resolveTemplateForDocCategory } from '../data/docSamples';
 import { computeScaledDimensions, isPreprocessableRasterImage, preprocessImageForOcr } from '../lib/imagePreprocess';
 import { computeMonthlyCosts } from '../data/pricing';
+import { buildQrMatrix, buildQrSvgPath } from '../lib/qrSvg';
+import { DEFAULT_PUBLIC_API_HTTP, DEFAULT_PUBLIC_API_WS } from '../lib/runtimeOrigin';
 
 function renderAt(path: string) {
   return render(
@@ -927,5 +929,31 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.2.0-web)', () => {
     const { unmount: u2 } = renderAt('/developers.html');
     expect(await screen.findByText(/Sovereign Own-Model Gateway/i)).toBeInTheDocument();
     u2();
+  });
+
+  it('renders QR Bridge Room panel, ?room= invite prefill, single-source origin & deterministic QR SVG', async () => {
+    expect(DEFAULT_PUBLIC_API_HTTP).toBe('https://vaanisetu-api.hukum-ki-tikki.workers.dev');
+    expect(DEFAULT_PUBLIC_API_WS).toBe('wss://vaanisetu-api.hukum-ki-tikki.workers.dev');
+
+    const invite = 'https://vaanisetu.pages.dev/products/speech-to-speech?room=VS-OPD4';
+    const matrix = buildQrMatrix(invite);
+    expect(matrix.length).toBeGreaterThanOrEqual(29);
+    // Verify top-left 7x7 finder pattern dark ring corners
+    expect(matrix[0][0]).toBe(1);
+    expect(matrix[0][6]).toBe(1);
+    expect(matrix[6][0]).toBe(1);
+    expect(matrix[6][6]).toBe(1);
+    expect(matrix[3][3]).toBe(1);
+    const svgData = buildQrSvgPath(invite);
+    expect(svgData.pathData.startsWith('M')).toBe(true);
+
+    const { unmount } = renderAt('/products/speech-to-speech?room=VS-RM29');
+    expect(await screen.findByTestId('bridge-rooms-panel')).toBeInTheDocument();
+    expect((screen.getByLabelText(/Join room code/i) as HTMLInputElement).value).toBe('VS-RM29');
+
+    fireEvent.click(screen.getByTestId('bridge-create-btn'));
+    expect(await screen.findByTestId('bridge-qr-svg')).toBeInTheDocument();
+    expect(screen.getByText(/Room Code: VS-OPD4/i)).toBeInTheDocument();
+    unmount();
   });
 });

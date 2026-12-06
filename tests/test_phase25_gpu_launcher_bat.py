@@ -71,6 +71,40 @@ def test_start_vaanisetu_gpu_bat_dry_run_and_help_under_cmd() -> None:
     assert help_proc.returncode == 0
     assert "--restart" in help_proc.stdout and "--stop" in help_proc.stdout
 
+    for script_name, args, expected_rc in (
+        ("start_vaanisetu_gpu.bat", ["--definitely-invalid-flag"], 2),
+        ("start_vaanisetu_gpu.bat", ["--restart", "--invalid-subflag"], 2),
+        ("stop_vaanisetu_gpu.bat", ["--help"], 0),
+        ("stop_vaanisetu_gpu.bat", ["--invalid-flag"], 2),
+        ("restart_vaanisetu_gpu.bat", ["--help"], 0),
+        ("restart_vaanisetu_gpu.bat", ["--invalid-flag"], 2),
+    ):
+        res = subprocess.run(
+            ["cmd.exe", "/d", "/c", str(ROOT_DIR / script_name), *args],  # noqa: S603, S607
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=15,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+        assert res.returncode == expected_rc, f"{script_name} {args}: {res.stdout} {res.stderr}"
+
+
+def test_wait_for_services_fails_fast_when_launcher_pid_exits(monkeypatch) -> None:
+    monkeypatch.setattr(
+        verify_gpu_services,
+        "_fetch_json",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(OSError("Connection refused")),
+    )
+    monkeypatch.setattr(verify_gpu_services, "_is_pid_running", lambda _pid: False)
+    with pytest.raises(RuntimeError, match="Background launcher PID 999999 exited"):
+        verify_gpu_services.wait_for_services_ready(
+            timeout_sec=30.0,
+            check_kv=False,
+            launcher_pid=999999,
+        )
+
 
 def test_verify_gpu_services_checks_all_endpoints(monkeypatch) -> None:
     app = create_app(runtime=build_mock_runtime())

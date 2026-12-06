@@ -39,6 +39,8 @@ export const STORAGE_KEYS = {
   clientId: 'vaanisetu.client_id',
 } as const;
 
+import { DEFAULT_PUBLIC_API_HTTP, DEFAULT_PUBLIC_API_WS } from './runtimeOrigin';
+
 export function toHttpUrl(wsOrHttp: string): string {
   const clean = wsOrHttp.trim().replace(/\/+$/, '');
   if (clean.startsWith('wss://')) return 'https://' + clean.slice(6);
@@ -53,8 +55,8 @@ export function toWsUrl(wsOrHttp: string): string {
   return clean;
 }
 
-export const FIXED_WORKER_GATEWAY_WS = 'wss://vaanisetu-api.hukum-ki-tikki.workers.dev';
-export const FIXED_WORKER_GATEWAY_HTTP = 'https://vaanisetu-api.hukum-ki-tikki.workers.dev';
+export const FIXED_WORKER_GATEWAY_WS = DEFAULT_PUBLIC_API_WS;
+export const FIXED_WORKER_GATEWAY_HTTP = DEFAULT_PUBLIC_API_HTTP;
 
 export function isEphemeralTunnel(url: string): boolean {
   return url.toLowerCase().includes('.trycloudflare.com');
@@ -875,5 +877,37 @@ export class VaaniApiClient {
     vram: Record<string, unknown>;
   }> {
     return this.requestJson('/api/v1/models/registry');
+  }
+
+  async createBridgeRoom(payload: {
+    host_name: string;
+    host_lang: string;
+    hometown?: string;
+    title?: string;
+  }): Promise<{
+    room_code: string;
+    title: string;
+    seat_count: number;
+    max_seats: number;
+    ttl_sec: number;
+    invite_path: string;
+    zero_disk_audio: boolean;
+  }> {
+    return this.requestJson('/api/v1/rooms', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  }
+
+  async getBridgeRoom(roomCode: string): Promise<{
+    room_code: string;
+    title: string;
+    seat_count: number;
+    max_seats: number;
+    ttl_remaining_sec: number;
+    participants: Array<{ id: string; name: string; lang: string; lang_name: string; native_name: string }>;
+  }> {
+    return this.requestJson(`/api/v1/rooms/${encodeURIComponent(roomCode.trim().toUpperCase())}`);
   }
 }

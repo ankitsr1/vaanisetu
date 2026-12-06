@@ -2,6 +2,7 @@ import React from 'react';
 import { Download, FileUp, Loader2, MessageSquare, Sparkles, Square, Volume2, X } from 'lucide-react';
 import { LanguageMeta } from '../../data/languages';
 import { usePlatform } from '../../context/usePlatform';
+import { DEFAULT_PUBLIC_API_HTTP } from '../../lib/runtimeOrigin';
 
 export interface DocBBoxField {
   id: string;
@@ -70,7 +71,7 @@ export const DocResultAndExportPanel: React.FC<DocResultAndExportPanelProps> = (
   handleExportFormat,
 }) => {
   const { backendHttp } = usePlatform();
-  const apiBase = backendHttp || 'https://vaanisetu-api.hukum-ki-tikki.workers.dev';
+  const apiBase = backendHttp || DEFAULT_PUBLIC_API_HTTP;
   return (
   <>
     <div className="vs-card flex flex-col justify-between p-6">

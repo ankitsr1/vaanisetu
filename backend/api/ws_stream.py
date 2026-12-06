@@ -19,6 +19,7 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from backend.agents.agent_store import AgentStore
 from backend.agents.telephony import CampaignManager
 from backend.api.audio_translate import create_audio_translate_router
+from backend.api.bridge_rooms import create_bridge_rooms_router
 from backend.api.content_studio import create_content_studio_router
 from backend.api.document_ai import create_document_ai_router
 from backend.api.feedback import FeedbackStore, create_feedback_router
@@ -288,13 +289,9 @@ def create_app(
         }
 
     app.include_router(
-        create_edge_router(
-            catalog=PackCatalog(), resolver=shared_resolver, rate_limiter=http_rl
-        )
+        create_edge_router(catalog=PackCatalog(), resolver=shared_resolver, rate_limiter=http_rl)
     )
-    app.include_router(
-        create_feedback_router(store=feedback_store, security_policy=shared_sec)
-    )
+    app.include_router(create_feedback_router(store=feedback_store, security_policy=shared_sec))
     app.include_router(
         create_preferences_router(
             store=preferences_store,
@@ -305,44 +302,34 @@ def create_app(
     )
     app.include_router(
         create_content_studio_router(
-            gateway=gateway,
-            resolver=shared_resolver,
-            security_policy=shared_sec,
-            tone_adapter=shared_tone,
-            gpu_semaphore=shared_gpu_sem,
-            rate_limiter=http_rl,
-            state_store=state_store,
+            gateway=gateway, resolver=shared_resolver, security_policy=shared_sec,
+            tone_adapter=shared_tone, gpu_semaphore=shared_gpu_sem,
+            rate_limiter=http_rl, state_store=state_store,
         )
     )
     app.include_router(
         create_voice_agents_router(
-            gateway=gateway,
-            resolver=shared_resolver,
-            security_policy=shared_sec,
-            store=agent_store,
-            campaign_manager=campaign_manager,
-            gpu_semaphore=shared_gpu_sem,
-            rate_limiter=http_rl,
+            gateway=gateway, resolver=shared_resolver, security_policy=shared_sec,
+            store=agent_store, campaign_manager=campaign_manager,
+            gpu_semaphore=shared_gpu_sem, rate_limiter=http_rl,
         )
     )
     app.include_router(
         create_document_ai_router(
-            runtime_getter=_get_runtime,
-            resolver=shared_resolver,
-            security_policy=shared_sec,
-            tone_adapter=shared_tone,
-            processor=shared_doc_proc,
-            gpu_semaphore=shared_gpu_sem,
+            runtime_getter=_get_runtime, resolver=shared_resolver, security_policy=shared_sec,
+            tone_adapter=shared_tone, processor=shared_doc_proc, gpu_semaphore=shared_gpu_sem,
         )
     )
     app.include_router(
         create_audio_translate_router(
-            runtime_getter=_get_runtime,
-            resolver=shared_resolver,
-            security_policy=shared_sec,
-            tone_adapter=shared_tone,
-            gpu_semaphore=shared_gpu_sem,
-            rate_limiter=http_rl,
+            runtime_getter=_get_runtime, resolver=shared_resolver, security_policy=shared_sec,
+            tone_adapter=shared_tone, gpu_semaphore=shared_gpu_sem, rate_limiter=http_rl,
+        )
+    )
+    app.include_router(
+        create_bridge_rooms_router(
+            runtime_getter=_get_runtime, gateway=gateway, resolver=shared_resolver,
+            security_policy=shared_sec, gpu_semaphore=shared_gpu_sem, rate_limiter=http_rl,
         )
     )
 

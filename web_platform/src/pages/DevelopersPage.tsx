@@ -69,7 +69,7 @@ export const DevelopersPage: React.FC = () => {
       <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
         <div>
           <span className="text-xs font-extrabold uppercase tracking-[0.12em]" style={{ color: 'var(--brand-saffron)' }}>
-            Developer Hub · Model Registry · 10-Tool MCP · 20-Gate Eval Harness
+            Developer Hub · Model Registry · 10-Tool MCP · 21-Gate Eval Harness
           </span>
           <h1 className="font-display mt-1 text-3xl sm:text-5xl" style={{ color: 'var(--ink-primary)' }}>
             Sovereign Own-Model Gateway &amp; APIs
@@ -152,7 +152,7 @@ export const DevelopersPage: React.FC = () => {
             Quantum Mind Network · ISO 27001 &amp; NIST AI RMF Governance
           </div>
           <div className="mt-1 text-lg font-extrabold" style={{ color: 'var(--ink-primary)' }}>
-            20-Gate Eval Harness · O(1) Hot Paths · Memory-DoS &amp; Edge SSRF Hardening · Zero-Warning CI
+            21-Gate Eval Harness · O(1) Hot Paths · Memory-DoS &amp; Edge SSRF Hardening · Zero-Warning CI
           </div>
           <p className="mt-1 text-xs" style={{ color: 'var(--ink-muted)' }}>
             Engineered by Quantum Mind Network (Enterprise AI, Smart AI Frame / Q-Translate AI &amp; Quantum Computing ·{' '}

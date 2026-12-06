@@ -13,8 +13,12 @@
 )
 
 $ErrorActionPreference = "Stop"
+[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
+$OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 $RepoRoot = Split-Path $PSScriptRoot -Parent
 Set-Location $RepoRoot
+
+$PythonExe = if ($env:VS_PYTHON_EXE -and (Test-Path $env:VS_PYTHON_EXE)) { $env:VS_PYTHON_EXE } else { "python" }
 
 if ([string]::IsNullOrWhiteSpace($CacheDir)) {
     if ($env:VAANISETU_CACHE_DIR) {
@@ -32,8 +36,12 @@ New-Item -ItemType Directory -Path $HfCache, $TorchCache -Force | Out-Null
 # Load optional .env tokens cleanly into process env without echoing raw secrets
 $EnvFile = Join-Path $RepoRoot ".env"
 if (Test-Path $EnvFile) {
-    $loadedEnv = python -c "import json; from dotenv import dotenv_values; print(json.dumps({k: v for k, v in dotenv_values(r'$EnvFile').items() if v}))"
-    if ($LASTEXITCODE -eq 0 -and -not [string]::IsNullOrWhiteSpace($loadedEnv)) {
+    $prevEapEnv = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    $loadedEnv = & $PythonExe -c "import json, sys; from dotenv import dotenv_values; print(json.dumps({k: v for k, v in dotenv_values(sys.argv[1]).items() if v}))" "$EnvFile" 2>$null
+    $envExit = $LASTEXITCODE
+    $ErrorActionPreference = $prevEapEnv
+    if ($envExit -eq 0 -and -not [string]::IsNullOrWhiteSpace($loadedEnv)) {
         $parsedEnv = $loadedEnv | ConvertFrom-Json
         foreach ($prop in $parsedEnv.PSObject.Properties) {
             if (-not [Environment]::GetEnvironmentVariable($prop.Name)) {
@@ -105,10 +113,17 @@ if ((Test-Path $GlmManifest) -and -not $env:VAANISETU_GLM_OCR_URL) {
     Write-Host "[VaaniSetu VC Demo] Optional GPU VLM idle - run 'ollama pull glm-ocr:q8_0' (~1.8 GB external cache) for blurry ID boost."
 }
 
-# Ensure tiny pure-Python QR helper is ready outside workspace
-python -c "import qrcode" 2>$null
-if ($LASTEXITCODE -ne 0) {
-    python -m pip install --quiet qrcode | Out-Null
+# Ensure tiny pure-Python QR helper is ready outside workspace without tripping Stop-on-stderr
+$prevEapQr = $ErrorActionPreference
+$ErrorActionPreference = "Continue"
+& $PythonExe -c "import qrcode" 2>$null
+$qrExit = $LASTEXITCODE
+$ErrorActionPreference = $prevEapQr
+if ($qrExit -ne 0) {
+    $prevEapPip = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    & $PythonExe -m pip install --quiet qrcode 2>$null | Out-Null
+    $ErrorActionPreference = $prevEapPip
 }
 
 if (-not (Get-Command cloudflared -ErrorAction SilentlyContinue)) {
@@ -123,7 +138,7 @@ $cfErrLog = [System.IO.Path]::GetTempFileName()
 
 try {
     Write-Host "[VaaniSetu VC Demo] Starting FastAPI ($Profile / $LicenseMode) on 127.0.0.1:$Port..."
-    $uvicornProc = Start-Process -FilePath "python" `
+    $uvicornProc = Start-Process -FilePath $PythonExe `
         -ArgumentList @("-m", "uvicorn", "backend.app:app", "--host", "127.0.0.1", "--port", "$Port", "--log-level", "warning") `
         -PassThru -NoNewWindow
 
@@ -303,7 +318,10 @@ try {
         Write-Host "  Note        : Cloudflare KV sync skipped (run 'npx wrangler login' to enable fixed URL)." -ForegroundColor Yellow
     }
     Write-Host ""
-    python -m scripts.qr_terminal "$PrimaryUrl"
+    $prevEapQrRender = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
+    & $PythonExe -m scripts.qr_terminal "$PrimaryUrl"
+    $ErrorActionPreference = $prevEapQrRender
     Write-Host ""
     Write-Host "  Scan the QR code on your phone to speak live! Press Ctrl+C to shut down cleanly." -ForegroundColor Yellow
     Write-Host "========================================================================" -ForegroundColor Cyan
