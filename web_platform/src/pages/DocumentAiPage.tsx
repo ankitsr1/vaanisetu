@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Check, Code2, UploadCloud } from 'lucide-react';
 import { LANGUAGES_23, getLanguageMeta } from '../data/languages';
 import { usePlatform } from '../context/PlatformContext';
+import { preprocessImageForOcr } from '../lib/imagePreprocess';
 import { DocBBoxField, DocResultAndExportPanel } from '../components/doc/DocResultAndExportPanel';
 import {
   DOC_SAMPLES,
@@ -49,6 +50,7 @@ export const DocumentAiPage: React.FC = () => {
   const [dragActive, setDragActive] = useState(false);
   const speakSessionRef = useRef(0);
   const lastFileKeyRef = useRef('');
+  const clientOptBadgeRef = useRef('');
 
   useEffect(() => {
     return () => {
@@ -75,7 +77,7 @@ export const DocumentAiPage: React.FC = () => {
             redactPii,
             translate: translateDoc,
             pillar,
-            templateId: detectedTemplateId || sample.templateId,
+            templateId: detectedTemplateId || 'auto',
             extractedMarkdown: extractedMd,
           })
           .then((res) => {
@@ -164,7 +166,10 @@ export const DocumentAiPage: React.FC = () => {
     setFields(nextFields);
     if (nextFields[0]) setActiveFieldId(nextFields[0].id);
     const badges = extractDocQualityBadges(res);
-    if (badges.length > 0) setDocBadges(badges);
+    const mergedBadges = clientOptBadgeRef.current
+      ? [clientOptBadgeRef.current, ...badges.filter((b) => b !== clientOptBadgeRef.current)]
+      : badges;
+    if (mergedBadges.length > 0) setDocBadges(mergedBadges);
     const resolvedTpl =
       typeof res.template_id === 'string' && res.template_id
         ? res.template_id
@@ -314,7 +319,7 @@ export const DocumentAiPage: React.FC = () => {
                 redactPii,
                 translate: translateDoc,
                 pillar: nextPillar,
-                templateId: fileToSend ? detectedTemplateId || sample.templateId : sample.templateId,
+                templateId: fileToSend ? detectedTemplateId || 'auto' : sample.templateId,
                 extractedMarkdown: textPayload,
               },
             );
@@ -344,6 +349,7 @@ export const DocumentAiPage: React.FC = () => {
   const loadSample = (name: string) => {
     setSelectedTemplate(name);
     lastFileKeyRef.current = '';
+    clientOptBadgeRef.current = '';
     setDetectedTemplateId('');
     setLastFile(null);
     setPagePreviewUrl('');
@@ -362,16 +368,26 @@ export const DocumentAiPage: React.FC = () => {
 
   const handleFile = async (file?: File) => {
     if (!file) return;
-    lastFileKeyRef.current = `${file.name}:${file.size}:${targetLang}:${String(redactPii)}:${String(translateDoc)}`;
+    const prep = await preprocessImageForOcr(file);
+    const readyFile = prep.file;
+    lastFileKeyRef.current = `${readyFile.name}:${readyFile.size}:${targetLang}:${String(redactPii)}:${String(translateDoc)}`;
     setDetectedTemplateId('');
-    setLastFile(file);
-    setDocBadges([]);
-    if (file.type.startsWith('image/') && typeof URL.createObjectURL === 'function') {
-      setPagePreviewUrl(URL.createObjectURL(file));
+    setLastFile(readyFile);
+    if (prep.optimized) {
+      const optBadge = `Canvas ${prep.originalWidth}×${prep.originalHeight}→${prep.outputWidth}×${prep.outputHeight} (-${prep.savedPercent}% bytes)`;
+      clientOptBadgeRef.current = optBadge;
+      setDocBadges([optBadge]);
+      toast(`Client Canvas Optimized (-${prep.savedPercent}% payload)`);
+    } else {
+      clientOptBadgeRef.current = '';
+      setDocBadges([]);
+    }
+    if (readyFile.type.startsWith('image/') && typeof URL.createObjectURL === 'function') {
+      setPagePreviewUrl(URL.createObjectURL(readyFile));
     } else {
       setPagePreviewUrl('');
     }
-    await executePillar(pillar, file);
+    await executePillar(pillar, readyFile);
   };
 
   const handleAskDoc = async () => {

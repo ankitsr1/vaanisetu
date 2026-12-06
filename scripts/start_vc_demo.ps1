@@ -6,6 +6,8 @@
     [string]$LicenseMode = "commercial_clean",
     [string]$TunnelName = $env:CLOUDFLARED_TUNNEL_NAME,
     [string]$TunnelPublicUrl = $env:CLOUDFLARED_PUBLIC_URL,
+    [string]$TunnelConfig = $env:CLOUDFLARED_TUNNEL_CONFIG,
+    [string]$TunnelToken = $env:CLOUDFLARED_TUNNEL_TOKEN,
     [string]$CacheDir = "",
     [string]$RestorePermanentUrl = "wss://ankitsr--vaanisetu-s2s.us-east.modal.run"
 )
@@ -38,6 +40,27 @@ if (Test-Path $EnvFile) {
                 [Environment]::SetEnvironmentVariable($prop.Name, [string]$prop.Value, "Process")
             }
         }
+    }
+}
+
+if ([string]::IsNullOrWhiteSpace($TunnelName) -and $env:CLOUDFLARED_TUNNEL_NAME) { $TunnelName = $env:CLOUDFLARED_TUNNEL_NAME }
+if ([string]::IsNullOrWhiteSpace($TunnelPublicUrl) -and $env:CLOUDFLARED_PUBLIC_URL) { $TunnelPublicUrl = $env:CLOUDFLARED_PUBLIC_URL }
+if ([string]::IsNullOrWhiteSpace($TunnelConfig) -and $env:CLOUDFLARED_TUNNEL_CONFIG) { $TunnelConfig = $env:CLOUDFLARED_TUNNEL_CONFIG }
+if ([string]::IsNullOrWhiteSpace($TunnelToken) -and $env:CLOUDFLARED_TUNNEL_TOKEN) { $TunnelToken = $env:CLOUDFLARED_TUNNEL_TOKEN }
+
+# Auto-detect saved Named Tunnel YAML config (e.g. ~/.cloudflared/vaanisetu-rtx-config.yml)
+$DefaultNamedCfg = Join-Path (Join-Path $env:USERPROFILE ".cloudflared") "vaanisetu-rtx-config.yml"
+if ([string]::IsNullOrWhiteSpace($TunnelConfig) -and -not [string]::IsNullOrWhiteSpace($TunnelName)) {
+    $NamedCandidate = Join-Path (Join-Path $env:USERPROFILE ".cloudflared") "$TunnelName-config.yml"
+    if (Test-Path $NamedCandidate) { $TunnelConfig = $NamedCandidate }
+} elseif ([string]::IsNullOrWhiteSpace($TunnelName) -and (Test-Path $DefaultNamedCfg)) {
+    $TunnelConfig = $DefaultNamedCfg
+    $TunnelName = "vaanisetu-rtx"
+}
+if ([string]::IsNullOrWhiteSpace($TunnelPublicUrl) -and -not [string]::IsNullOrWhiteSpace($TunnelConfig) -and (Test-Path $TunnelConfig)) {
+    $cfgRaw = Get-Content $TunnelConfig -Raw -ErrorAction SilentlyContinue
+    if ($cfgRaw -match "(?m)^\s*-\s*hostname:\s*([a-z0-9.-]+)\s*$") {
+        $TunnelPublicUrl = "https://$($Matches[1].Trim())"
     }
 }
 
@@ -123,19 +146,60 @@ try {
         throw "Timed out waiting for http://127.0.0.1:$Port/health"
     }
 
+    function Wait-TunnelHealthy {
+        param([string]$HttpsBase, [int]$MaxAttempts = 30)
+        $cleanBase = $HttpsBase.TrimEnd("/")
+        for ($j = 0; $j -lt $MaxAttempts; $j++) {
+            try {
+                $th = Invoke-RestMethod -Uri "$cleanBase/health" -TimeoutSec 4
+                if ($th.status -eq "ok") {
+                    return $true
+                }
+            } catch {
+                Start-Sleep -Seconds 1
+            }
+        }
+        return $false
+    }
+
     $PublicHttpsUrl = ""
-    if (-not [string]::IsNullOrWhiteSpace($TunnelName)) {
+    $TunnelModeLabel = "Quick Tunnel (ephemeral)"
+    $UseNamedToken = (-not [string]::IsNullOrWhiteSpace($TunnelToken)) -and (-not [string]::IsNullOrWhiteSpace($TunnelPublicUrl))
+    $HasLocalNamedConfig = (-not [string]::IsNullOrWhiteSpace($TunnelName)) -and (
+        ((-not [string]::IsNullOrWhiteSpace($TunnelConfig)) -and (Test-Path $TunnelConfig)) -or
+        (Test-Path (Join-Path (Join-Path $env:USERPROFILE ".cloudflared") "cert.pem"))
+    )
+
+    if ($UseNamedToken) {
+        $PublicHttpsUrl = $TunnelPublicUrl.TrimEnd("/")
+        $TunnelModeLabel = "Named Tunnel Token -> $PublicHttpsUrl"
+        Write-Host "[VaaniSetu VC Demo] Launching Cloudflare Named Tunnel via Token -> $PublicHttpsUrl"
+        $cfProc = Start-Process -FilePath "cloudflared" `
+            -ArgumentList @("tunnel", "--no-autoupdate", "run", "--token", $TunnelToken) `
+            -RedirectStandardOutput $cfOutLog -RedirectStandardError $cfErrLog `
+            -PassThru -NoNewWindow
+        $null = Wait-TunnelHealthy -HttpsBase $PublicHttpsUrl -MaxAttempts 30
+    } elseif ($HasLocalNamedConfig) {
         if ([string]::IsNullOrWhiteSpace($TunnelPublicUrl)) {
             $TunnelPublicUrl = "https://api.quantummindnetwork.com"
         }
-        Write-Host "[VaaniSetu VC Demo] Launching Cloudflare Named Tunnel '$TunnelName' -> $TunnelPublicUrl"
+        $PublicHttpsUrl = $TunnelPublicUrl.TrimEnd("/")
+        $TunnelModeLabel = "Named Tunnel '$TunnelName' -> $PublicHttpsUrl"
+        $cfArgs = @("tunnel", "--no-autoupdate")
+        if (-not [string]::IsNullOrWhiteSpace($TunnelConfig) -and (Test-Path $TunnelConfig)) {
+            $cfArgs += @("--config", $TunnelConfig)
+        }
+        $cfArgs += @("run", $TunnelName)
+        Write-Host "[VaaniSetu VC Demo] Launching Cloudflare Named Tunnel '$TunnelName' -> $PublicHttpsUrl"
         $cfProc = Start-Process -FilePath "cloudflared" `
-            -ArgumentList @("tunnel", "--no-autoupdate", "run", $TunnelName) `
+            -ArgumentList $cfArgs `
             -RedirectStandardOutput $cfOutLog -RedirectStandardError $cfErrLog `
             -PassThru -NoNewWindow
-        $PublicHttpsUrl = $TunnelPublicUrl.TrimEnd("/")
-        Start-Sleep -Seconds 3
+        $null = Wait-TunnelHealthy -HttpsBase $PublicHttpsUrl -MaxAttempts 30
     } else {
+        if (-not [string]::IsNullOrWhiteSpace($TunnelName)) {
+            Write-Warning "CLOUDFLARED_TUNNEL_NAME='$TunnelName' set, but ~/.cloudflared credentials/config missing; falling back to Quick Tunnel."
+        }
         Write-Host "[VaaniSetu VC Demo] Launching Cloudflare Quick Tunnel -> http://127.0.0.1:$Port ..."
         $cfProc = Start-Process -FilePath "cloudflared" `
             -ArgumentList @("tunnel", "--no-autoupdate", "--url", "http://127.0.0.1:$Port") `
@@ -158,6 +222,8 @@ try {
         if ([string]::IsNullOrWhiteSpace($PublicHttpsUrl)) {
             throw "Timed out extracting trycloudflare.com URL from cloudflared logs."
         }
+        # Confirm edge tunnel responds HTTP 200 BEFORE publishing KV so browsers never hit 530 warm-up races
+        $null = Wait-TunnelHealthy -HttpsBase $PublicHttpsUrl -MaxAttempts 25
     }
 
     $WsUrl = $PublicHttpsUrl -replace "^https://", "wss://"
@@ -202,6 +268,7 @@ try {
     Write-Host "========================================================================" -ForegroundColor Cyan
     Write-Host "  VAANISETU VC DEMO MODE LIVE (`$0 Cost · Local Cache: $CacheDir)" -ForegroundColor Green
     Write-Host "========================================================================" -ForegroundColor Cyan
+    Write-Host "  Tunnel Mode : $TunnelModeLabel"
     Write-Host "  Backend API : $PublicHttpsUrl"
     Write-Host "  WebSocket   : $WsUrl/v1/s2s/stream"
     if ($KvSynced) {

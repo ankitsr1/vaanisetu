@@ -224,6 +224,9 @@ def create_document_ai_router(
                 "streaming_sse",
                 "coordinate_field_bboxes",
                 "adaptive_token_bucket_rate_limit",
+                "auto_template_inference",
+                "unified_id_taxonomy",
+                "cuda_warm_rapidocr",
             ],
             "schema_modes": list(SCHEMA_MODES),
         }

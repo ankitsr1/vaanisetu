@@ -11,6 +11,7 @@ tax-math checksums, DPDP PII redaction, and 24 kHz Voice Read-Aloud.
 from __future__ import annotations
 
 import base64
+import contextlib
 import csv
 import html
 import io
@@ -91,6 +92,9 @@ DOC_CATEGORIES: tuple[str, ...] = (
     "GST_INVOICE",
     "RECEIPT",
     "MEDICAL_PRESCRIPTION",
+    "BANK_STATEMENT",
+    "LEGAL_AGREEMENT",
+    "GOVT_CIRCULAR",
     "GENERAL_PICTURE",
 )
 
@@ -740,13 +744,56 @@ def _score_page_relevance(text: str, *, page_num: int, fmt: str) -> dict[str, An
     }
 
 
+_CUDA_DLL_DIR_HANDLES: list[Any] = []
+_CUDA_DLL_PATHS_CONFIGURED: set[str] = set()
+_SHARED_RAPIDOCR_BACKEND: RapidOcrBackend | None = None
+_SHARED_RAPIDOCR_LOCK = threading.Lock()
+
+
+def _configure_ort_cuda_env() -> bool:
+    """Register PyTorch bundled CUDA/cuDNN DLL dirs and verify ONNX CUDA EP cleanly."""
+    if os.environ.get("VAANISETU_PROFILE", "").strip().lower() == "mock":
+        return False
+    device_pref = os.environ.get("VAANISETU_OCR_DEVICE", "auto").strip().lower()
+    if device_pref == "cpu":
+        return False
+    try:
+        import pathlib  # noqa: PLC0415
+
+        import torch  # noqa: PLC0415
+
+        if not torch.cuda.is_available():
+            return False
+        tlib = pathlib.Path(torch.__file__).resolve().parent / "lib"
+        if tlib.is_dir():
+            tlib_str = str(tlib)
+            if tlib_str not in _CUDA_DLL_PATHS_CONFIGURED:
+                cur_path = os.environ.get("PATH", "")
+                if tlib_str not in cur_path:
+                    os.environ["PATH"] = tlib_str + os.pathsep + cur_path
+                if hasattr(os, "add_dll_directory"):
+                    with contextlib.suppress(OSError):
+                        _CUDA_DLL_DIR_HANDLES.append(os.add_dll_directory(tlib_str))
+                _CUDA_DLL_PATHS_CONFIGURED.add(tlib_str)
+            if os.name == "nt" and not (tlib / "cudnn64_9.dll").exists():
+                return False
+
+        import onnxruntime as ort  # noqa: PLC0415
+
+        return "CUDAExecutionProvider" in ort.get_available_providers()
+    except Exception:  # noqa: BLE001
+        return False
+
+
 class RapidOcrBackend:
-    """Lazy thread-safe commercial-clean OCR adapter backed by RapidOCR ONNX Runtime."""
+    """Thread-safe commercial-clean OCR adapter backed by RapidOCR (CUDA + CPU EP)."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._infer_lock = threading.Lock()
         self._engine: Any = None
+        self._warmed = False
+        self._execution_provider = "CPUExecutionProvider"
         self._load_error: str | None = None
 
     def _ensure_loaded(self) -> Any:
@@ -758,11 +805,52 @@ class RapidOcrBackend:
             try:
                 from rapidocr_onnxruntime import RapidOCR  # noqa: PLC0415
 
+                if _configure_ort_cuda_env():
+                    try:
+                        eng = RapidOCR(det_use_cuda=True, cls_use_cuda=True, rec_use_cuda=True)
+                        det_sess = getattr(getattr(eng, "text_det", None), "infer", None)
+                        providers = (
+                            det_sess.session.get_providers()
+                            if det_sess is not None and hasattr(det_sess, "session")
+                            else []
+                        )
+                        if "CUDAExecutionProvider" in providers:
+                            self._execution_provider = "CUDAExecutionProvider"
+                            self._engine = eng
+                            return self._engine
+                    except Exception:  # noqa: BLE001
+                        pass
+
                 self._engine = RapidOCR()
+                self._execution_provider = "CPUExecutionProvider"
                 return self._engine
             except Exception as exc:  # noqa: BLE001
                 self._load_error = str(exc)
                 return None
+
+    def warmup(self) -> dict[str, Any]:
+        """Pre-load RapidOCR sessions and run one tiny synthetic pass so CUDA JIT is hot."""
+        t0 = time.perf_counter()
+        engine = self._ensure_loaded()
+        if engine is None:
+            return {
+                "loaded": False,
+                "warmed": False,
+                "execution_provider": self._execution_provider,
+                "error": self._load_error or "rapidocr_unavailable",
+                "warm_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            }
+        if not self._warmed:
+            dummy = np.full((64, 256, 3), 255, dtype=np.uint8)
+            with self._infer_lock:
+                engine(dummy)
+            self._warmed = True
+        return {
+            "loaded": True,
+            "warmed": True,
+            "execution_provider": self._execution_provider,
+            "warm_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+        }
 
     def ocr_image_with_boxes(
         self, image: Image.Image, *, page: int = 1
@@ -816,6 +904,17 @@ class RapidOcrBackend:
         """Extract ordered lines from an RGB PIL image; returns (text, engine_name)."""
         text, engine, _ = self.ocr_image_with_boxes(image)
         return text, engine
+
+
+def get_shared_rapidocr_backend() -> RapidOcrBackend:
+    """Return process-wide warmed RapidOCR singleton so workers never reload ONNX weights."""
+    global _SHARED_RAPIDOCR_BACKEND
+    if _SHARED_RAPIDOCR_BACKEND is not None:
+        return _SHARED_RAPIDOCR_BACKEND
+    with _SHARED_RAPIDOCR_LOCK:
+        if _SHARED_RAPIDOCR_BACKEND is None:
+            _SHARED_RAPIDOCR_BACKEND = RapidOcrBackend()
+        return _SHARED_RAPIDOCR_BACKEND
 
 
 class _SafeHtmlExtractor(HTMLParser):
@@ -1002,6 +1101,33 @@ def classify_document_category(
         return "MEDICAL_PRESCRIPTION"
     if any(k in lower for k in ("gstin", "tax invoice", "cgst", "sgst", "igst", "hsn")):
         return "GST_INVOICE"
+    if any(
+        k in lower
+        for k in (
+            "bank statement",
+            "account statement",
+            "opening balance",
+            "closing balance",
+            "ifsc",
+        )
+    ):
+        return "BANK_STATEMENT"
+    if any(
+        k in lower
+        for k in ("leave and license", "rent agreement", "security deposit", "landlord", "lessor")
+    ):
+        return "LEGAL_AGREEMENT"
+    if any(
+        k in lower
+        for k in (
+            "govt circular",
+            "government circular",
+            "gazette notification",
+            "municipal tender",
+            "office memorandum",
+        )
+    ):
+        return "GOVT_CIRCULAR"
     if any(k in lower for k in ("receipt", "cash memo", "total payable", "invoice")):
         return "RECEIPT"
     if fmt in {"png", "jpeg", "webp", "bmp"} and (
@@ -1391,10 +1517,16 @@ class DocumentAIProcessor:
     ) -> None:
         self.resolver = resolver or HometownResolver()
         self.tone_adapter = tone_adapter or RegisterToneAdapter()
-        self._ocr_backend = RapidOcrBackend()
+        self._ocr_backend = get_shared_rapidocr_backend()
         self._custom_ocr_fn = ocr_fn is not None
         self._ocr_fn = ocr_fn or self._ocr_backend.ocr_image
         self._vlm_caller = vlm_caller
+
+    def warmup_ocr(self) -> dict[str, Any]:
+        """Pre-warm the shared RapidOCR session when no custom OCR hook is injected."""
+        if self._custom_ocr_fn:
+            return {"loaded": True, "warmed": True, "execution_provider": "custom_ocr_fn"}
+        return self._ocr_backend.warmup()
 
     def _run_ocr_with_boxes(
         self, image: Image.Image, *, page: int = 1
@@ -2963,6 +3095,22 @@ DOCUMENT_WORKFLOW_TEMPLATES: tuple[dict[str, Any], ...] = (
     },
 )
 
+DOC_CATEGORY_TO_TEMPLATE_ID: dict[str, str] = {
+    "ID_AADHAAR": "aadhaar_kyc",
+    "ID_PAN": "pan_card",
+    "ID_PASSPORT_DL": "passport_dl",
+    "GST_INVOICE": "gst_invoice",
+    "RECEIPT": "upi_receipt",
+    "MEDICAL_PRESCRIPTION": "medical_rx",
+    "BANK_STATEMENT": "bank_statement",
+    "LEGAL_AGREEMENT": "rent_agreement",
+    "GOVT_CIRCULAR": "govt_circular",
+}
+
+_LEGACY_CLASSIFY_ALIASES: dict[str, tuple[str, ...]] = {
+    "id_kyc": ("id_aadhaar", "id_pan", "id_passport_dl"),
+}
+
 _DEFAULT_CLASSIFY_CATEGORIES: tuple[dict[str, str], ...] = (
     {
         "type": "GST_INVOICE",
@@ -2971,9 +3119,22 @@ _DEFAULT_CLASSIFY_CATEGORIES: tuple[dict[str, str], ...] = (
         ),
     },
     {
-        "type": "ID_KYC",
+        "type": "ID_AADHAAR",
         "description": (
-            "Aadhaar UIDAI, PAN income tax, passport, driving licence, DOB, permanent account, KYC"
+            "Aadhaar UIDAI unique identification authority india "
+            "12-digit masked VID DOB gender address"
+        ),
+    },
+    {
+        "type": "ID_PAN",
+        "description": (
+            "PAN income tax department permanent account number father signature tax card"
+        ),
+    },
+    {
+        "type": "ID_PASSPORT_DL",
+        "description": (
+            "Passport driving licence DL republic of india issue expiry validity"
         ),
     },
     {
@@ -3317,6 +3478,42 @@ def _extract_field_from_analysis(
     }
 
 
+def _infer_template_for_document(doc_category: str, raw_text: str) -> str:
+    """Resolve the best built-in workflow template when caller omits template_id."""
+    direct = DOC_CATEGORY_TO_TEMPLATE_ID.get(doc_category)
+    if direct:
+        return direct
+    low = raw_text.lower()
+    if any(k in low for k in ("purchase order", "po no", "po #", "vendor")):
+        return "purchase_order"
+    if any(k in low for k in ("basic pay", "net pay", "salary slip", "payslip", "form-16")):
+        return "salary_slip"
+    if any(k in low for k in ("hemoglobin", "hba1c", "fasting glucose", "pathology", "lab report")):
+        return "lab_report"
+    if any(k in low for k in ("ifsc", "opening balance", "closing balance", "statement period")):
+        return "bank_statement"
+    if any(k in low for k in ("landlord", "tenant", "monthly rent", "leave and license")):
+        return "rent_agreement"
+    if any(k in low for k in ("circular", "gazette", "tender", "notice no", "office memorandum")):
+        return "govt_circular"
+    if any(k in low for k in ("aadhaar", "uidai", "unique identification")):
+        return "aadhaar_kyc"
+    if "income tax" in low or _PAN_RE.search(raw_text.upper()):
+        return "pan_card"
+    if any(k in low for k in ("utr", "upi ref", "merchant")):
+        return "upi_receipt"
+    if any(k in low for k in ("opd", "rx", "diagnosis", "paracetamol", "tablet")):
+        return "medical_rx"
+    return "gst_invoice"
+
+
+def _find_workflow_template(template_id: str) -> dict[str, Any] | None:
+    for tpl in DOCUMENT_WORKFLOW_TEMPLATES:
+        if tpl["id"] == template_id:
+            return tpl
+    return None
+
+
 def extract_structured_schema(
     processor: DocumentAIProcessor,
     *,
@@ -3329,22 +3526,21 @@ def extract_structured_schema(
     redact_pii: bool = True,
     page_range: str | None = None,
 ) -> dict[str, Any]:
-    """Extract custom schema fields strictly in RAM, returning explicit null when absent."""
+    """Extract schema fields in RAM, auto-inferring the template when omitted or 'auto'."""
     t0 = time.perf_counter()
     schema_list: list[dict[str, Any]] = []
-    resolved_template_id = (template_id or "").strip().lower()
+    req_template = (template_id or "").strip().lower()
+    resolved_template_id = "" if req_template == "auto" else req_template
     schema_mode = "auto"
 
     if resolved_template_id:
-        for tpl in DOCUMENT_WORKFLOW_TEMPLATES:
-            if tpl["id"] == resolved_template_id:
-                schema_list = [dict(f) for f in tpl["fields"]]
-                schema_mode = str(tpl.get("schema_mode", "auto"))
-                break
-        if not schema_list:
+        tpl = _find_workflow_template(resolved_template_id)
+        if tpl is None:
             raise DocumentValidationError(
                 f"Unknown template_id {template_id!r}", status_code=400
             )
+        schema_list = [dict(f) for f in tpl["fields"]]
+        schema_mode = str(tpl.get("schema_mode", "auto"))
 
     if fields_schema:
         cleaned_fields: list[dict[str, Any]] = []
@@ -3370,12 +3566,6 @@ def extract_structured_schema(
         if cleaned_fields:
             schema_list = cleaned_fields
 
-    if not schema_list:
-        raise DocumentValidationError(
-            "Provide at least one field in fields_schema or a valid template_id.",
-            status_code=400,
-        )
-
     analysis = processor.process_document(
         data=data,
         filename=filename,
@@ -3387,6 +3577,14 @@ def extract_structured_schema(
         translate=False,
         generate_audio=False,
     )
+
+    auto_inferred_template = False
+    if not schema_list:
+        inferred_id = _infer_template_for_document(analysis.doc_category, analysis.raw_text)
+        inferred_tpl = _find_workflow_template(inferred_id) or DOCUMENT_WORKFLOW_TEMPLATES[0]
+        resolved_template_id = str(inferred_tpl["id"])
+        schema_list = [dict(f) for f in inferred_tpl["fields"]]
+        auto_inferred_template = True
 
     details = [
         _extract_field_from_analysis(spec, analysis=analysis, redact_pii=redact_pii)
@@ -3400,6 +3598,7 @@ def extract_structured_schema(
         "page_count": analysis.page_count,
         "doc_category": analysis.doc_category,
         "template_id": resolved_template_id or "custom",
+        "auto_inferred_template": auto_inferred_template,
         "schema_fields": schema_list,
         "extracted": extracted,
         "field_details": details,
@@ -3441,9 +3640,18 @@ def _score_text_against_categories(
         keywords = type_words | desc_words
         hits = sorted(keywords & text_tokens)
         phrase_bonus = 2.5 if ctype.lower().replace("_", " ") in lowered else 0.0
-        cat_bonus = 2.0 if doc_category and (
-            _norm_key(doc_category) == _norm_key(ctype)
-            or _norm_key(ctype) in _norm_key(doc_category)
+        ctype_norm = _norm_key(ctype)
+        doc_norm = _norm_key(doc_category)
+        alias_match = bool(
+            doc_norm and doc_norm in _LEGACY_CLASSIFY_ALIASES.get(ctype_norm, ())
+        )
+        cat_bonus = 2.0 if (
+            doc_norm
+            and (
+                doc_norm == ctype_norm
+                or ctype_norm in doc_norm
+                or alias_match
+            )
         ) else 0.0
         raw_score = len(hits) * 1.4 + phrase_bonus + cat_bonus
         scored.append(

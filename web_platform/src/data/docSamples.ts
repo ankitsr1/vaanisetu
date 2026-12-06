@@ -336,11 +336,15 @@ const DOC_CATEGORY_TO_TEMPLATE_ID: Readonly<Record<string, string>> = {
   ID_AADHAAR: 'aadhaar_kyc',
   ID_PAN: 'pan_card',
   ID_PASSPORT_DL: 'passport_dl',
+  ID_KYC: 'aadhaar_kyc',
   GST_INVOICE: 'gst_invoice',
   RECEIPT: 'upi_receipt',
   MEDICAL_PRESCRIPTION: 'medical_rx',
   LAB_REPORT: 'lab_report',
   BANK_STATEMENT: 'bank_statement',
+  LEGAL_AGREEMENT: 'rent_agreement',
+  PURCHASE_ORDER: 'purchase_order',
+  SALARY_SLIP: 'salary_slip',
   GOVT_CIRCULAR: 'govt_circular',
 };
 

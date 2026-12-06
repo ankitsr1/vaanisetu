@@ -35,6 +35,7 @@ from backend.api.ws_session import (
 )
 from backend.core.hometown_resolver import HometownResolver
 from backend.core.model_gateway import InferenceGateway, ModelRegistry
+from backend.pipeline.document_ai import DocumentAIProcessor
 from backend.pipeline.register_agent import RegisterToneAdapter
 from backend.security.guard import (
     DEFAULT_WARMUP_PER_MIN_LIMIT,
@@ -132,6 +133,7 @@ def create_app(
     preferences_store = PreferencesStore(resolver=shared_resolver, state_store=state_store)
     agent_store = AgentStore(state_store=state_store)
     campaign_manager = CampaignManager(state_store=state_store)
+    shared_doc_proc = DocumentAIProcessor(resolver=shared_resolver, tone_adapter=shared_tone)
 
     @app.get("/health")
     async def health() -> dict[str, Any]:
@@ -165,6 +167,12 @@ def create_app(
             rt.mt.warmup()
         if hasattr(rt.tts, "_ensure_loaded") and getattr(rt.tts, "_tts", None) is None:
             rt.tts._ensure_loaded()
+        if (
+            os.environ.get("VAANISETU_PROFILE", "").strip().lower() != "mock"
+            and os.environ.get("VAANISETU_WARM_DOC_OCR", "1").strip() == "1"
+        ):
+            with contextlib.suppress(Exception):
+                state_holder["doc_ocr"] = shared_doc_proc.warmup_ocr()
 
     def _stabilize_windows_lazy_imports() -> None:
         """Import heavy native modules on main thread on Windows before threadpool warmup."""
@@ -211,6 +219,7 @@ def create_app(
             "brand": "VaaniSetu (वाणीसेतु · वाणीसेतुः)",
             "warm_ms": warm_ms,
             "vram": model_registry.snapshot()["vram"],
+            "doc_ocr": state_holder.get("doc_ocr", {}),
         }
 
     @app.get("/v1/languages")
@@ -302,6 +311,7 @@ def create_app(
             resolver=shared_resolver,
             security_policy=shared_sec,
             tone_adapter=shared_tone,
+            processor=shared_doc_proc,
             gpu_semaphore=shared_gpu_sem,
         )
     )

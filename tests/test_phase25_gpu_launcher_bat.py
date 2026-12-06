@@ -128,3 +128,35 @@ def test_wait_for_services_rejects_stale_kv_timestamp(monkeypatch) -> None:
     monkeypatch.setattr(verify_gpu_services, "_fetch_json", _stale_fetch)
     with pytest.raises(TimeoutError, match="Cloudflare KV/Tunnel"):
         verify_gpu_services.wait_for_services_ready(timeout_sec=1.5, check_kv=True)
+
+
+def test_named_tunnel_converges_without_15s_stale_kv_and_scripts_hardened(monkeypatch) -> None:
+    older_ts = (datetime.now(tz=UTC) - timedelta(hours=12)).isoformat()
+
+    def _named_fetch(url: str, *, timeout: float = 15.0, headers=None, include_origin: bool = True):
+        if url.endswith(":8000/health") or url == "http://127.0.0.1:8000/health":
+            return 200, {"status": "ok"}
+        if url.endswith("/warmup"):
+            return 200, {"status": "ready"}
+        if "runtime-config.json" in url:
+            return 200, {
+                "backend_ws_url": "wss://api.quantummindnetwork.com",
+                "updated_at": older_ts,
+                "ephemeral_tunnel": False,
+                "source": "cloudflare_kv",
+            }
+        if url == "https://api.quantummindnetwork.com/health":
+            return 200, {"status": "ok", "platform_version": "2.2.0"}
+        raise AssertionError(f"Unexpected URL probed: {url}")
+
+    monkeypatch.setattr(verify_gpu_services, "_fetch_json", _named_fetch)
+    res = verify_gpu_services.wait_for_services_ready(timeout_sec=2.0, check_kv=True)
+    assert res["runtime_config"]["ephemeral_tunnel"] is False
+
+    setup_ps1 = (ROOT_DIR / "scripts" / "setup_named_tunnel.ps1").read_text(encoding="utf-8")
+    assert "cloudflared tunnel route dns" in setup_ps1
+    assert "vaanisetu-rtx" in setup_ps1
+
+    vc_ps1 = (ROOT_DIR / "scripts" / "start_vc_demo.ps1").read_text(encoding="utf-8")
+    assert "Wait-TunnelHealthy" in vc_ps1
+    assert "CLOUDFLARED_TUNNEL_TOKEN" in vc_ps1

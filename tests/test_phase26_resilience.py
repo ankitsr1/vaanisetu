@@ -420,3 +420,84 @@ def test_adaptive_token_bucket_rate_limiter_isolates_route_classes() -> None:
     assert heavy_denied.retry_after_sec > 0
     # Exhausting heavy_doc never starves lightweight_tts for the same IP
     assert all(rl.allow("1.2.3.4", route_class="lightweight_tts") for _ in range(25))
+
+
+def test_unified_id_taxonomy_auto_extract_template_and_shared_ocr() -> None:
+    app = create_app(runtime=build_mock_runtime())
+    aadhaar_doc = (
+        b"Unique Identification Authority of India\n"
+        b"Name: Sunita Devi Verma\n"
+        b"DOB: 14/08/1989\n"
+        b"Gender: Female\n"
+        b"Aadhaar No: 2345 6789 0123\n"
+        b"Address: Sector 14, Gurugram, Haryana 122001\n"
+    )
+    gst_doc = (
+        b"TAX INVOICE\n"
+        b"Invoice No: INV-2026-991\n"
+        b"Supplier GSTIN: 09AAACM1234F1Z5\n"
+        b"Grand Total: Rs. 11,800.00\n"
+    )
+
+    with TestClient(app) as client:
+        # 1. Unified taxonomy: Classify matches Parse -> ID_AADHAAR (not generic ID_KYC)
+        cls_resp = client.post(
+            "/v1/documents/classify",
+            files={"file": ("aadhaar.txt", aadhaar_doc, "text/plain")},
+            headers={"Origin": "https://vaanisetu.pages.dev"},
+        )
+        assert cls_resp.status_code == 200
+        assert cls_resp.json()["predicted_type"] == "ID_AADHAAR"
+        assert cls_resp.json()["doc_category"] == "ID_AADHAAR"
+
+        # Legacy custom caller passing "ID_KYC" still matches cleanly via alias
+        cls_legacy = client.post(
+            "/v1/documents/classify",
+            files={"file": ("aadhaar.txt", aadhaar_doc, "text/plain")},
+            data={"categories": json.dumps(["ID_KYC", "GST_INVOICE"])},
+            headers={"Origin": "https://vaanisetu.pages.dev"},
+        )
+        assert cls_legacy.status_code == 200
+        assert cls_legacy.json()["predicted_type"] == "ID_KYC"
+
+        # 2. Backend auto-template inference when template_id omitted or "auto"
+        ext_auto = client.post(
+            "/v1/documents/extract",
+            files={"file": ("aadhaar.txt", aadhaar_doc, "text/plain")},
+            data={"redact_pii": "true"},
+            headers={"Origin": "https://vaanisetu.pages.dev"},
+        )
+        assert ext_auto.status_code == 200
+        ext_data = ext_auto.json()
+        assert ext_data["template_id"] == "aadhaar_kyc"
+        assert ext_data["auto_inferred_template"] is True
+        assert ext_data["extracted"]["full_name"] == "Sunita Devi Verma"
+        assert ext_data["extracted"]["pin_code"] == "122001"
+
+        ext_gst = client.post(
+            "/v1/documents/extract",
+            files={"file": ("bill.txt", gst_doc, "text/plain")},
+            data={"template_id": "auto", "redact_pii": "true"},
+            headers={"Origin": "https://vaanisetu.pages.dev"},
+        )
+        assert ext_gst.status_code == 200
+        assert ext_gst.json()["template_id"] == "gst_invoice"
+        assert ext_gst.json()["auto_inferred_template"] is True
+
+        # Explicit unknown template still fails closed with HTTP 400
+        ext_bad = client.post(
+            "/v1/documents/extract",
+            files={"file": ("aadhaar.txt", aadhaar_doc, "text/plain")},
+            data={"template_id": "nonexistent_tpl_xyz"},
+            headers={"Origin": "https://vaanisetu.pages.dev"},
+        )
+        assert ext_bad.status_code == 400
+
+    # 3. Shared RapidOCR singleton + warmup telemetry
+    p1 = DocumentAIProcessor()
+    p2 = DocumentAIProcessor()
+    assert p1._ocr_backend is p2._ocr_backend
+    warm = p1.warmup_ocr()
+    assert warm["loaded"] is True
+    assert warm["warmed"] is True
+    assert warm["execution_provider"] in {"CUDAExecutionProvider", "CPUExecutionProvider"}

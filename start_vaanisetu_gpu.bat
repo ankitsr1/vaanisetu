@@ -71,7 +71,7 @@ echo [VaaniSetu GPU] Dry-Run Prerequisite Check
 echo   Repo Root : %~dp0
 where nvidia-smi >nul 2>nul
 if !ERRORLEVEL! EQU 0 (
-    for /f "delims=" %%G in ('nvidia-smi --query-gpu=name,memory.total --format=csv,noheader 2^>nul') do echo   GPU       : %%G
+    for /f "delims=" %%G in ('nvidia-smi --query-gpu^=name^,memory.total --format^=csv^,noheader 2^>nul') do echo   GPU       : %%G
 ) else (
     echo   GPU       : nvidia-smi not found - CPU fallback active
 )
@@ -82,6 +82,11 @@ if !ERRORLEVEL! EQU 0 (
     echo   Ollama    : optional - not found on PATH
 )
 echo   Cloudflare: available
+if exist "%USERPROFILE%\.cloudflared\vaanisetu-rtx-config.yml" (
+    echo   Tunnel    : Named Tunnel config detected ^(%USERPROFILE%\.cloudflared\vaanisetu-rtx-config.yml^)
+) else (
+    echo   Tunnel    : Quick Tunnel fallback ^(run scripts\setup_named_tunnel.ps1 -Hostname api.^<domain^> to pin permanently^)
+)
 echo   Modes     : interactive default ^| --bg ^| --restart ^| --stop ^| --check ^| --dry-run
 echo   Script    : scripts\start_vc_demo.ps1 -Profile local_rtx_8gb -LicenseMode commercial_clean
 exit /b 0

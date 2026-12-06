@@ -6,6 +6,7 @@ import { AppRoutes } from '../App';
 import { STORAGE_KEYS, discoverBackendFromKV, validateBackendUrl } from '../lib/apiClient';
 import { resolveHometownOrPin } from '../data/languages';
 import { extractDocQualityBadges, mapBackendFieldsToBBox, resolveTemplateForDocCategory } from '../data/docSamples';
+import { computeScaledDimensions, isPreprocessableRasterImage, preprocessImageForOcr } from '../lib/imagePreprocess';
 import { computeMonthlyCosts } from '../components/SavingsCalculator';
 
 function renderAt(path: string) {
@@ -404,5 +405,29 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.2.0-web)', () => {
     expect(resolveTemplateForDocCategory('ID_AADHAAR', 'medical_rx')).toBe('aadhaar_kyc');
     expect(resolveTemplateForDocCategory('GST_INVOICE', 'medical_rx')).toBe('gst_invoice');
     expect(resolveTemplateForDocCategory('UNKNOWN_CUSTOM_TYPE', 'medical_rx')).toBe('medical_rx');
+  });
+
+  it('downscales oversized camera captures cleanly and skips non-raster uploads', async () => {
+    expect(computeScaledDimensions(4000, 3000, 2400)).toEqual({
+      width: 2400,
+      height: 1800,
+      resized: true,
+    });
+    expect(computeScaledDimensions(1600, 1200, 2400)).toEqual({
+      width: 1600,
+      height: 1200,
+      resized: false,
+    });
+
+    const jpgFile = new File([new Uint8Array([1, 2, 3])], 'phone_camera.jpg', { type: 'image/jpeg' });
+    const pdfFile = new File([new Uint8Array([1, 2, 3])], 'bundle.pdf', { type: 'application/pdf' });
+    const svgFile = new File(['<svg></svg>'], 'diagram.svg', { type: 'image/svg+xml' });
+    expect(isPreprocessableRasterImage(jpgFile)).toBe(true);
+    expect(isPreprocessableRasterImage(pdfFile)).toBe(false);
+    expect(isPreprocessableRasterImage(svgFile)).toBe(false);
+
+    const prep = await preprocessImageForOcr(jpgFile);
+    expect(prep.file).toBe(jpgFile);
+    expect(prep.optimized).toBe(false);
   });
 });

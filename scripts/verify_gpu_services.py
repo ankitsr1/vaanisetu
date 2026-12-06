@@ -104,11 +104,21 @@ def wait_for_services_ready(
                         ts_fresh = parsed_ts >= wait_started_utc
                     except ValueError:
                         ts_fresh = False
-                if code == 200 and ws_url.startswith("wss://") and ts_fresh:
-                    tunnel_http = "https://" + ws_url[len("wss://") :]
-                    t_code, t_health = _fetch_json(f"{tunnel_http}/health", timeout=8.0)
-                    if t_code == 200 and t_health.get("status") == "ok":
-                        break
+                if code == 200 and ws_url.startswith("wss://"):
+                    is_named_tunnel = (
+                        kv_body.get("ephemeral_tunnel") is False
+                        and not ws_url.lower().endswith(".trycloudflare.com")
+                    )
+                    if ts_fresh or is_named_tunnel:
+                        tunnel_http = "https://" + ws_url[len("wss://") :]
+                        t_code, t_health = _fetch_json(f"{tunnel_http}/health", timeout=8.0)
+                        if t_code == 200 and t_health.get("status") == "ok":
+                            break
+                        last_err = f"Tunnel health HTTP {t_code}: {t_health!r}"
+                    else:
+                        last_err = f"KV timestamp stale ({raw_ts or 'missing'})"
+                else:
+                    last_err = f"Invalid runtime-config.json ({code}): {kv_body!r}"
             except Exception as exc:  # noqa: BLE001
                 last_err = str(exc)
             time.sleep(2.0)
@@ -173,6 +183,7 @@ def verify_all_gpu_services(
         "platform_version": health.get("platform_version"),
         "warmup_ready": warmup.get("status") == "ready",
         "warm_ms": warmup.get("warm_ms"),
+        "doc_ocr": warmup.get("doc_ocr", {}),
         "cuda_available": bool(vram.get("cuda_available")),
         "device_name": vram.get("device_name"),
         "vram_used_gb": vram.get("used_gb"),
