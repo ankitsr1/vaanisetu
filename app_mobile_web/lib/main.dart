@@ -18,6 +18,7 @@ import 'ui/document_ai_screen.dart';
 import 'ui/home_showcase_screen.dart';
 import 'ui/hometown_picker_screen.dart';
 import 'ui/pack_manager_screen.dart';
+import 'ui/smart_frame_screen.dart';
 import 'ui/translator_screen.dart';
 import 'ui/voice_agent_studio_screen.dart';
 import 'ui/widgets/vaanisetu_brand_logo.dart';
@@ -98,7 +99,7 @@ class _VaaniSetuAppState extends State<VaaniSetuApp> {
   late HometownMatch _selectedTarget;
   late List<EdgePack> _packs;
   late int _tabIndex;
-  static const List<int> _desktopRailOrder = <int>[6, 1, 2, 4, 5, 0, 3];
+  static const List<int> _desktopRailOrder = <int>[6, 1, 2, 7, 4, 5, 0, 3];
 
   int _initialTabFromUrl() {
     final rawTab = Uri.base.queryParameters['tab']?.trim().toLowerCase() ?? '';
@@ -117,6 +118,9 @@ class _VaaniSetuAppState extends State<VaaniSetuApp> {
         return 4;
       case 'studio':
         return 5;
+      case 'smart-frame':
+      case 'ar':
+        return 7;
       default:
         return widget.initialTabIndex;
     }
@@ -125,32 +129,46 @@ class _VaaniSetuAppState extends State<VaaniSetuApp> {
   Future<void> _openMobileMoreSheet(BuildContext sheetContext) async {
     final chosen = await showModalBottomSheet<int>(
       context: sheetContext,
+      isScrollControlled: true,
       builder: (ctx) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            ListTile(
-              key: const Key('more_sheet_studio'),
-              leading: const Icon(Icons.graphic_eq_rounded),
-              title: const Text('Content Studio & Playground'),
-              subtitle: const Text('Own voices, transliteration & live model registry'),
-              onTap: () => Navigator.of(ctx).pop(5),
-            ),
-            ListTile(
-              key: const Key('more_sheet_hometown'),
-              leading: const Icon(Icons.location_on_outlined),
-              title: const Text('Hometown & Script Picker'),
-              subtitle: const Text('Choose any district across 22 scheduled Indian languages'),
-              onTap: () => Navigator.of(ctx).pop(0),
-            ),
-            ListTile(
-              key: const Key('more_sheet_packs'),
-              leading: const Icon(Icons.download_for_offline_outlined),
-              title: const Text('Offline Language Packs'),
-              subtitle: const Text('Manage airplane-mode on-device packs'),
-              onTap: () => Navigator.of(ctx).pop(3),
-            ),
-          ],
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              ListTile(
+                dense: true,
+                key: const Key('more_sheet_smart_frame'),
+                leading: const Icon(Icons.view_in_ar_rounded),
+                title: const Text('Smart AI Frame™ (AR)'),
+                subtitle: const Text('Q-Translate AI™ · Q-Vision AI™ · Q-AR Nexus™'),
+                onTap: () => Navigator.of(ctx).pop(7),
+              ),
+              ListTile(
+                dense: true,
+                key: const Key('more_sheet_studio'),
+                leading: const Icon(Icons.graphic_eq_rounded),
+                title: const Text('Content Studio & Playground'),
+                subtitle: const Text('Own voices, transliteration & live model registry'),
+                onTap: () => Navigator.of(ctx).pop(5),
+              ),
+              ListTile(
+                dense: true,
+                key: const Key('more_sheet_hometown'),
+                leading: const Icon(Icons.location_on_outlined),
+                title: const Text('Hometown & Script Picker'),
+                subtitle: const Text('Choose any district across 22 scheduled Indian languages'),
+                onTap: () => Navigator.of(ctx).pop(0),
+              ),
+              ListTile(
+                dense: true,
+                key: const Key('more_sheet_packs'),
+                leading: const Icon(Icons.download_for_offline_outlined),
+                title: const Text('Offline Language Packs'),
+                subtitle: const Text('Manage airplane-mode on-device packs'),
+                onTap: () => Navigator.of(ctx).pop(3),
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -319,6 +337,11 @@ class _VaaniSetuAppState extends State<VaaniSetuApp> {
         settingsStore: _settingsStore,
         onNavigateTab: (idx) => setState(() => _tabIndex = idx),
       ),
+      SmartFrameScreen(
+        targetMatch: _selectedTarget,
+        settingsStore: _settingsStore,
+        onOpenHometownPicker: () => setState(() => _tabIndex = 0),
+      ),
     ];
 
     return MaterialApp(
@@ -336,7 +359,7 @@ class _VaaniSetuAppState extends State<VaaniSetuApp> {
                 children: <Widget>[
                   NavigationRail(
                     key: const Key('desktop_navigation_rail'),
-                    selectedIndex: _desktopRailOrder.indexOf(_tabIndex).clamp(0, 6),
+                    selectedIndex: _desktopRailOrder.indexOf(_tabIndex).clamp(0, 7),
                     labelType: NavigationRailLabelType.all,
                     leading: const Padding(
                       padding: EdgeInsets.symmetric(vertical: 8),
@@ -371,6 +394,11 @@ class _VaaniSetuAppState extends State<VaaniSetuApp> {
                         icon: Icon(Icons.document_scanner_outlined),
                         selectedIcon: Icon(Icons.document_scanner_rounded),
                         label: Text('Docs'),
+                      ),
+                      NavigationRailDestination(
+                        icon: Icon(Icons.view_in_ar_outlined),
+                        selectedIcon: Icon(Icons.view_in_ar_rounded),
+                        label: Text('AR Frame'),
                       ),
                       NavigationRailDestination(
                         icon: Icon(Icons.support_agent_outlined),

@@ -102,7 +102,7 @@ export const EdgePacksPage: React.FC = () => {
             className="inline-flex items-center gap-2 rounded-full px-5 py-2.5 text-xs font-bold text-white no-underline"
             style={{ background: 'var(--brand-saffron)' }}
           >
-            <Download className="h-4 w-4" /> Download APK (49.4 MB) &amp; IPA (20.4 MB) · v2.0.0
+            <Download className="h-4 w-4" /> Download Android APK &amp; iOS IPA · v2.1.0
           </a>
         </div>
       </div>

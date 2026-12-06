@@ -41,6 +41,13 @@ const List<_ProductCardSpec> _kProductSuite = <_ProductCardSpec>[
     tabIndex: 2,
   ),
   _ProductCardSpec(
+    title: 'Smart AI Frame™ (AR)',
+    tag: '3 Pillars · 0 AGPL',
+    subtitle: 'Q-Translate AI™ live speech, Q-Vision AI™ camera OCR & Q-AR Nexus™ wearable assistant.',
+    icon: Icons.view_in_ar_rounded,
+    tabIndex: 7,
+  ),
+  _ProductCardSpec(
     title: 'Voice Agent Studio',
     tag: 'Graph + TRAI DND',
     subtitle: 'Visual node-edge builder, Turnkey SIP/CSV campaigns & 1-click A/B Prompt Verify.',
@@ -56,17 +63,51 @@ const List<_ProductCardSpec> _kProductSuite = <_ProductCardSpec>[
   ),
   _ProductCardSpec(
     title: 'Offline Edge Packs',
-    tag: '₹0 Cloud COGS',
-    subtitle: 'Run INT8 ONNX/CT2 locally on Android & iOS in strict airplane-mode clinical zones.',
+    tag: '₹0 Cloud COGS · 11-Tool MCP',
+    subtitle: 'Run INT8 ONNX/CT2 offline in clinical zones & connect 11-tool vaanisetu-mcp agents.',
     icon: Icons.download_for_offline_rounded,
     tabIndex: 3,
   ),
-  _ProductCardSpec(
-    title: 'vaanisetu-mcp Server',
-    tag: '10 Agent Tools',
-    subtitle: 'Zero-dependency Node 18+ MCP server exposing all VaaniSetu workflows to AI IDEs.',
-    icon: Icons.hub_rounded,
-    tabIndex: 5,
+];
+
+class _QuickTaskSpec {
+  const _QuickTaskSpec({
+    required this.title,
+    required this.subtitle,
+    required this.icon,
+    required this.tabIndex,
+  });
+
+  final String title;
+  final String subtitle;
+  final IconData icon;
+  final int tabIndex;
+}
+
+const List<_QuickTaskSpec> _kQuickTasks = <_QuickTaskSpec>[
+  _QuickTaskSpec(
+    title: 'Translate Live Speech',
+    subtitle: 'Auto-LID across 22 Indian langs + EN',
+    icon: Icons.mic_rounded,
+    tabIndex: 1,
+  ),
+  _QuickTaskSpec(
+    title: 'Scan & Read a Document',
+    subtitle: 'Camera / PDF OCR + 24 kHz audio',
+    icon: Icons.document_scanner_rounded,
+    tabIndex: 2,
+  ),
+  _QuickTaskSpec(
+    title: 'Smart AI Frame™ (AR)',
+    subtitle: 'Q-Translate · Q-Vision · Q-AR Nexus',
+    icon: Icons.view_in_ar_rounded,
+    tabIndex: 7,
+  ),
+  _QuickTaskSpec(
+    title: 'Build a Voice Agent',
+    subtitle: 'TRAI-safe calling & live test',
+    icon: Icons.support_agent_rounded,
+    tabIndex: 4,
   ),
 ];
 
@@ -299,6 +340,73 @@ class _HomeShowcaseScreenState extends State<HomeShowcaseScreen> {
                     _TrustPill(icon: Icons.gavel_rounded, text: 'MIT / Apache-2.0'),
                     _TrustPill(icon: Icons.phone_locked_rounded, text: 'TRAI DND Guard'),
                   ],
+                ),
+
+                const SizedBox(height: 24),
+                Text(
+                  'What Would You Like To Do?',
+                  style: VaaniTypography.displayStyle(
+                    fontSize: isCompact ? 24 : 28,
+                    color: scheme.onSurface,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                LayoutBuilder(
+                  key: const Key('home_quick_launcher'),
+                  builder: (context, constraints) {
+                    final cols = constraints.maxWidth >= 900
+                        ? 4
+                        : (constraints.maxWidth >= 560 ? 2 : 1);
+                    const spacing = 10.0;
+                    final cardW = (constraints.maxWidth - (spacing * (cols - 1))) / cols;
+                    return Wrap(
+                      spacing: spacing,
+                      runSpacing: spacing,
+                      children: _kQuickTasks.map((task) {
+                        return SizedBox(
+                          width: cardW,
+                          child: Card(
+                            child: InkWell(
+                              key: Key('home_quick_task_${task.tabIndex}'),
+                              borderRadius: BorderRadius.circular(14),
+                              onTap: () => widget.onNavigateTab(task.tabIndex),
+                              child: Padding(
+                                padding: const EdgeInsets.all(14),
+                                child: Row(
+                                  children: <Widget>[
+                                    CircleAvatar(
+                                      radius: 17,
+                                      backgroundColor: scheme.secondary.withValues(alpha: 0.14),
+                                      child: Icon(task.icon, size: 18, color: scheme.secondary),
+                                    ),
+                                    const SizedBox(width: 10),
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment: CrossAxisAlignment.start,
+                                        children: <Widget>[
+                                          Text(
+                                            task.title,
+                                            style: const TextStyle(
+                                              fontSize: 13.5,
+                                              fontWeight: FontWeight.w700,
+                                            ),
+                                          ),
+                                          Text(
+                                            task.subtitle,
+                                            style: Theme.of(context).textTheme.bodySmall,
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                        );
+                      }).toList(growable: false),
+                    );
+                  },
                 ),
 
                 const SizedBox(height: 28),
@@ -614,7 +722,7 @@ class _HomeShowcaseScreenState extends State<HomeShowcaseScreen> {
       children: <Widget>[
         Chip(
           avatar: Icon(Icons.bolt_rounded, size: 16, color: scheme.secondary),
-          label: const Text('v1.9 · 100% Own Models · DPDP Safe'),
+          label: const Text('v2.1.0 · 100% Own Models · DPDP Safe'),
         ),
         const SizedBox(height: 14),
         Text(

@@ -58,7 +58,7 @@ const PRODUCT_MENU = [
   {
     to: '/developers',
     title: 'Own-Model Hub & MCP',
-    desc: 'Live Model Registry · 11-Tool npx vaanisetu-mcp · 23-Gate Harness',
+    desc: 'Live Model Registry · 11-Tool npx vaanisetu-mcp · 24-Gate Harness',
     Icon: Sparkles,
   },
 ];

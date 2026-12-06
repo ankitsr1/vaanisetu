@@ -1,4 +1,4 @@
-"""VaaniSetu 23-Gate Autonomous Evaluation, Security & Release Readiness Harness.
+"""VaaniSetu 24-Gate Autonomous Evaluation, Security & Release Readiness Harness.
 
 Gates:
   1. Static analysis (`ruff`), zero-warning `pytest`, and repo footprint (< 20 MB tracked source).
@@ -641,6 +641,7 @@ class VaaniSetuEvalHarness:
             self.gate_21_edge_seo_and_bridge_rooms(),
             self.gate_22_smart_ai_frame_multimodal_and_ar_hud(),
             self.gate_23_guided_ux_and_3_pillar_smart_frame(),
+            self.gate_24_mobile_smart_frame_and_bridge_parity(),
         ]
         final_report = HarnessReport(
             mode=self.mode,
@@ -1776,7 +1777,7 @@ class VaaniSetuEvalHarness:
         ).read_text(encoding="utf-8")
         version_parity_ok = (
             'version = "2.2.0"' in pyproject_txt
-            and "version: 2.0.0+2" in pubspec_txt
+            and "version: 2.1.0+3" in pubspec_txt
             and '"2.2.0"' in mcp_pkg_txt
             and '"2.2.0"' in web_pkg_txt
         )
@@ -2467,7 +2468,7 @@ class VaaniSetuEvalHarness:
         )
         mobile_parity_ok = (
             "wss://vaanisetu-api.hukum-ki-tikki.workers.dev" in s2s_models
-            and "version: 2.0.0+2" in pubspec_txt
+            and "version: 2.1.0+3" in pubspec_txt
             and "isBlockedPrivateOrInternalHost" in settings_dart
             and "b <= 127" in settings_dart
             and "normalizeStudioPersonas" in studio_client
@@ -2505,7 +2506,7 @@ class VaaniSetuEvalHarness:
         )
         return GateResult(
             gate_id="gate_20",
-            name="Thermal Contrast Guard, Restart Backoff & Mobile v2.0.0 Parity",
+            name="Thermal Contrast Guard, Restart Backoff & Mobile v2.1.0 Parity",
             passed=passed,
             duration_ms=round((time.perf_counter() - t0) * 1000.0, 2),
             summary=(
@@ -2635,7 +2636,12 @@ class VaaniSetuEvalHarness:
             "DEFAULT_PUBLIC_API_HTTP" in origin_ts
             and "DEFAULT_PUBLIC_API_ORIGIN" in mcp_js
             and "112+ Widget/Unit Tests" in ci_yml
-            and ("21-Gate" in ci_yml or "22-Gate" in ci_yml or "23-Gate" in ci_yml)
+            and (
+                "21-Gate" in ci_yml
+                or "22-Gate" in ci_yml
+                or "23-Gate" in ci_yml
+                or "24-Gate" in ci_yml
+            )
             and qr_ts.is_file()
             and bridge_tsx.is_file()
             and len(bridge_tsx.read_text(encoding="utf-8").splitlines()) < 300
@@ -3144,10 +3150,119 @@ class VaaniSetuEvalHarness:
             },
         )
 
+    def gate_24_mobile_smart_frame_and_bridge_parity(self) -> GateResult:
+        """Gate 24: Mobile v2.1.0 Smart Frame (3 Pillars), QR Bridge Rooms & Launcher Parity."""
+        t0 = time.perf_counter()
+        mob_lib = self.repo_root / "app_mobile_web" / "lib"
+        sf_models = mob_lib / "models" / "smart_frame_models.dart"
+        sf_screen = mob_lib / "ui" / "smart_frame_screen.dart"
+        br_sheet = mob_lib / "ui" / "bridge_room_sheet.dart"
+        studio_client = mob_lib / "network" / "platform_studio_client.dart"
+        translator = mob_lib / "ui" / "translator_screen.dart"
+        home_mob = mob_lib / "ui" / "home_showcase_screen.dart"
+        main_dart = mob_lib / "main.dart"
+        pubspec = self.repo_root / "app_mobile_web" / "pubspec.yaml"
+        mobile_ci = self.repo_root / ".github" / "workflows" / "build_mobile.yml"
+        web_sidebar = (
+            self.repo_root
+            / "web_platform"
+            / "src"
+            / "components"
+            / "smartframe"
+            / "SmartFrameMeshSidebar.tsx"
+        )
+
+        sf_txt = sf_screen.read_text(encoding="utf-8") if sf_screen.is_file() else ""
+        sf_mod_txt = sf_models.read_text(encoding="utf-8") if sf_models.is_file() else ""
+        br_txt = br_sheet.read_text(encoding="utf-8") if br_sheet.is_file() else ""
+        cli_txt = studio_client.read_text(encoding="utf-8") if studio_client.is_file() else ""
+        tr_txt = translator.read_text(encoding="utf-8") if translator.is_file() else ""
+        hm_txt = home_mob.read_text(encoding="utf-8") if home_mob.is_file() else ""
+        mn_txt = main_dart.read_text(encoding="utf-8") if main_dart.is_file() else ""
+        pub_txt = pubspec.read_text(encoding="utf-8") if pubspec.is_file() else ""
+        ci_txt = mobile_ci.read_text(encoding="utf-8") if mobile_ci.is_file() else ""
+        sb_txt = web_sidebar.read_text(encoding="utf-8") if web_sidebar.is_file() else ""
+
+        mobile_smart_frame_ok = (
+            sf_models.is_file()
+            and sf_screen.is_file()
+            and all(
+                p in sf_txt
+                for p in (
+                    "Q-Translate AI™",
+                    "Q-Vision AI™",
+                    "Q-AR Nexus™",
+                    "CONTEXTUAL GROUNDING",
+                    "AR_COG_SYNC_LOG",
+                    "smart_frame_dev_toggle",
+                )
+            )
+            and "cleanLanguageDisplayName" in sf_mod_txt
+            and "/api/v1/smart-frame/capabilities" in cli_txt
+            and "/api/v1/smart-frame/analyze-frame" in cli_txt
+            and "/api/v1/smart-frame/agent-mesh" in cli_txt
+        )
+
+        mobile_bridge_room_ok = (
+            br_sheet.is_file()
+            and "/api/v1/rooms" in cli_txt
+            and "createBridgeRoom" in cli_txt
+            and "getBridgeRoom" in cli_txt
+            and "/api/v1/rooms/" in br_txt
+            and "translator_bridge_room_button" in tr_txt
+        )
+
+        mobile_launcher_nav_ok = (
+            "home_quick_launcher" in hm_txt
+            and "What Would You Like To Do?" in hm_txt
+            and "SmartFrameScreen" in mn_txt
+            and "more_sheet_smart_frame" in mn_txt
+        )
+
+        mobile_version_tag_only_ok = (
+            "version: 2.1.0+3" in pub_txt
+            and "branches:" not in ci_txt
+            and "tags:" in ci_txt
+        )
+
+        web_cosmetic_wrap_ok = (
+            "action_badge: 'GROUNDED'" in sb_txt
+            and "whitespace-nowrap shrink-0" in sb_txt
+            and "whitespace-nowrap" in sb_txt
+        )
+
+        passed = all(
+            (
+                mobile_smart_frame_ok,
+                mobile_bridge_room_ok,
+                mobile_launcher_nav_ok,
+                mobile_version_tag_only_ok,
+                web_cosmetic_wrap_ok,
+            )
+        )
+        return GateResult(
+            gate_id="gate_24",
+            name="Mobile v2.1.0 Smart Frame (3 Pillars), QR Bridge Rooms & Parity",
+            passed=passed,
+            duration_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+            summary=(
+                f"mob_sf={mobile_smart_frame_ok}, mob_bridge={mobile_bridge_room_ok}, "
+                f"launcher={mobile_launcher_nav_ok}, v21_tag={mobile_version_tag_only_ok}, "
+                f"web_wrap={web_cosmetic_wrap_ok}"
+            ),
+            details={
+                "mobile_smart_frame_ok": mobile_smart_frame_ok,
+                "mobile_bridge_room_ok": mobile_bridge_room_ok,
+                "mobile_launcher_nav_ok": mobile_launcher_nav_ok,
+                "mobile_version_tag_only_ok": mobile_version_tag_only_ok,
+                "web_cosmetic_wrap_ok": web_cosmetic_wrap_ok,
+            },
+        )
+
 
 def build_cli_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Run VaaniSetu Google-grade 23-gate evaluation & security harness."
+        description="Run VaaniSetu Google-grade 24-gate evaluation & security harness."
     )
     parser.add_argument("--mode", choices=["local", "live"], default="local")
     parser.add_argument("--backend-url", default="")

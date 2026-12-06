@@ -560,4 +560,220 @@ class PlatformStudioClient {
       if (client == null) httpClient.close();
     }
   }
+
+  static Future<http.Response> _withStreamedKvSelfHeal(
+    String backendUrl,
+    http.MultipartRequest Function(Uri baseUri) buildRequest, {
+    required Duration timeout,
+    http.Client? client,
+  }) async {
+    final httpClient = client ?? http.Client();
+    final baseUri = S2SWebSocketClient.normalizeHttpBaseUri(backendUrl);
+    if (baseUri == null) {
+      if (client == null) httpClient.close();
+      throw FormatException('Invalid backend URL: $backendUrl');
+    }
+    try {
+      final first = await httpClient.send(buildRequest(baseUri)).timeout(timeout);
+      final resp = await http.Response.fromStream(first).timeout(timeout);
+      if (client == null &&
+          (resp.statusCode == 502 || resp.statusCode == 503 || resp.statusCode == 530) &&
+          AppSettingsStore.isEphemeralQuickTunnelUrl(backendUrl)) {
+        final refreshed = await AppSettingsStore.refreshActiveBackendFromKv();
+        final freshUri =
+            refreshed != null ? S2SWebSocketClient.normalizeHttpBaseUri(refreshed) : null;
+        if (freshUri != null && freshUri.toString() != baseUri.toString()) {
+          final retry = await httpClient.send(buildRequest(freshUri)).timeout(timeout);
+          return await http.Response.fromStream(retry).timeout(timeout);
+        }
+      }
+      return resp;
+    } catch (_) {
+      if (client == null && AppSettingsStore.isEphemeralQuickTunnelUrl(backendUrl)) {
+        final refreshed = await AppSettingsStore.refreshActiveBackendFromKv();
+        final freshUri =
+            refreshed != null ? S2SWebSocketClient.normalizeHttpBaseUri(refreshed) : null;
+        if (freshUri != null && freshUri.toString() != baseUri.toString()) {
+          final retry = await httpClient.send(buildRequest(freshUri)).timeout(timeout);
+          return await http.Response.fromStream(retry).timeout(timeout);
+        }
+      }
+      rethrow;
+    } finally {
+      if (client == null) httpClient.close();
+    }
+  }
+
+  static Future<Map<String, dynamic>> fetchSmartFrameCapabilities(
+    String backendUrl, {
+    String apiKey = '',
+    http.Client? client,
+  }) async {
+    final httpClient = client ?? http.Client();
+    try {
+      final resp = await _withKvSelfHeal(
+        backendUrl,
+        (url) => httpClient
+            .get(buildEndpoint(url, '/api/v1/smart-frame/capabilities'), headers: _headers(apiKey))
+            .timeout(const Duration(seconds: 6)),
+        client: client,
+      );
+      if (resp.statusCode != 200) {
+        throw FormatException('HTTP ${resp.statusCode}');
+      }
+      return jsonDecode(resp.body) as Map<String, dynamic>;
+    } finally {
+      if (client == null) httpClient.close();
+    }
+  }
+
+  static Future<Map<String, dynamic>> analyzeSmartFrame(
+    String backendUrl, {
+    required Uint8List imageBytes,
+    String filename = 'hud_frame.jpg',
+    required String targetLang,
+    String hometown = '',
+    String scenario = 'auto',
+    bool redactPii = true,
+    bool speakCue = false,
+    String apiKey = '',
+    http.Client? client,
+  }) async {
+    final resp = await _withStreamedKvSelfHeal(
+      backendUrl,
+      (base) {
+        final req = http.MultipartRequest(
+          'POST',
+          base.replace(path: '/api/v1/smart-frame/analyze-frame'),
+        );
+        if (apiKey.trim().isNotEmpty) {
+          req.headers['X-API-Key'] = apiKey.trim();
+        }
+        req.fields['target_lang'] = targetLang;
+        if (hometown.trim().isNotEmpty) req.fields['hometown'] = hometown.trim();
+        req.fields['scenario'] = scenario;
+        req.fields['redact_pii'] = redactPii ? 'true' : 'false';
+        req.fields['speak_cue'] = speakCue ? 'true' : 'false';
+        req.files.add(
+          http.MultipartFile.fromBytes(
+            'file',
+            imageBytes,
+            filename: filename.trim().isEmpty ? 'hud_frame.jpg' : filename.trim(),
+          ),
+        );
+        return req;
+      },
+      timeout: const Duration(seconds: 40),
+      client: client,
+    );
+    if (resp.statusCode != 200) {
+      throw FormatException('HTTP ${resp.statusCode}');
+    }
+    return jsonDecode(resp.body) as Map<String, dynamic>;
+  }
+
+  static Future<Map<String, dynamic>> askSmartFrameMesh(
+    String backendUrl, {
+    required String question,
+    required String targetLang,
+    String hometown = '',
+    String scenario = 'industrial',
+    required String sceneSummary,
+    required List<String> detectedTexts,
+    required List<String> objects,
+    bool speakAnswer = true,
+    String apiKey = '',
+    http.Client? client,
+  }) async {
+    final httpClient = client ?? http.Client();
+    try {
+      final resp = await _withKvSelfHeal(
+        backendUrl,
+        (url) => httpClient
+            .post(
+              buildEndpoint(url, '/api/v1/smart-frame/agent-mesh'),
+              headers: _headers(apiKey, jsonBody: true),
+              body: jsonEncode(<String, dynamic>{
+                'question': question,
+                'target_lang': targetLang,
+                if (hometown.trim().isNotEmpty) 'hometown': hometown.trim(),
+                'scenario': scenario,
+                'scene_summary': sceneSummary,
+                'detected_texts': detectedTexts,
+                'objects': objects,
+                'speak_answer': speakAnswer,
+              }),
+            )
+            .timeout(const Duration(seconds: 25)),
+        client: client,
+      );
+      if (resp.statusCode != 200) {
+        throw FormatException('HTTP ${resp.statusCode}');
+      }
+      return jsonDecode(resp.body) as Map<String, dynamic>;
+    } finally {
+      if (client == null) httpClient.close();
+    }
+  }
+
+  static Future<Map<String, dynamic>> createBridgeRoom(
+    String backendUrl, {
+    String hostName = 'Host',
+    required String hostLang,
+    String hometown = '',
+    String title = 'Live Bridge Room',
+    String apiKey = '',
+    http.Client? client,
+  }) async {
+    final httpClient = client ?? http.Client();
+    try {
+      final resp = await _withKvSelfHeal(
+        backendUrl,
+        (url) => httpClient
+            .post(
+              buildEndpoint(url, '/api/v1/rooms'),
+              headers: _headers(apiKey, jsonBody: true),
+              body: jsonEncode(<String, dynamic>{
+                'host_name': hostName.trim().isEmpty ? 'Host' : hostName.trim(),
+                'host_lang': hostLang.trim().isEmpty ? 'hi' : hostLang.trim(),
+                'hometown': hometown.trim(),
+                'title': title.trim().isEmpty ? 'Live Bridge Room' : title.trim(),
+              }),
+            )
+            .timeout(const Duration(seconds: 8)),
+        client: client,
+      );
+      if (resp.statusCode != 200) {
+        throw FormatException('HTTP ${resp.statusCode}');
+      }
+      return jsonDecode(resp.body) as Map<String, dynamic>;
+    } finally {
+      if (client == null) httpClient.close();
+    }
+  }
+
+  static Future<Map<String, dynamic>> getBridgeRoom(
+    String backendUrl,
+    String roomCode, {
+    String apiKey = '',
+    http.Client? client,
+  }) async {
+    final code = roomCode.trim().toUpperCase();
+    final httpClient = client ?? http.Client();
+    try {
+      final resp = await _withKvSelfHeal(
+        backendUrl,
+        (url) => httpClient
+            .get(buildEndpoint(url, '/api/v1/rooms/$code'), headers: _headers(apiKey))
+            .timeout(const Duration(seconds: 6)),
+        client: client,
+      );
+      if (resp.statusCode != 200) {
+        throw FormatException('HTTP ${resp.statusCode}');
+      }
+      return jsonDecode(resp.body) as Map<String, dynamic>;
+    } finally {
+      if (client == null) httpClient.close();
+    }
+  }
 }

@@ -17,6 +17,7 @@ import 'package:vaanisetu/edge/edge_engine.dart';
 import 'package:vaanisetu/edge/hardware_router.dart';
 import 'package:vaanisetu/main.dart';
 import 'package:vaanisetu/models/s2s_models.dart';
+import 'package:vaanisetu/models/smart_frame_models.dart';
 import 'package:vaanisetu/network/doc_file_bridge.dart';
 import 'package:vaanisetu/network/doc_file_bridge_native.dart';
 import 'package:vaanisetu/network/document_ai_client.dart';
@@ -28,11 +29,13 @@ import 'package:vaanisetu/storage/app_settings.dart';
 import 'package:vaanisetu/storage/pack_manager.dart';
 import 'package:vaanisetu/storage/pack_storage_io_native.dart';
 import 'package:vaanisetu/theme/app_theme.dart';
+import 'package:vaanisetu/ui/bridge_room_sheet.dart';
 import 'package:vaanisetu/ui/content_studio_screen.dart';
 import 'package:vaanisetu/ui/document_ai_screen.dart';
 import 'package:vaanisetu/ui/home_showcase_screen.dart';
 import 'package:vaanisetu/ui/hometown_picker_screen.dart';
 import 'package:vaanisetu/ui/pack_manager_screen.dart';
+import 'package:vaanisetu/ui/smart_frame_screen.dart';
 import 'package:vaanisetu/ui/translator_screen.dart';
 import 'package:vaanisetu/ui/voice_agent_studio_screen.dart';
 import 'package:vaanisetu/ui/widgets/acoustic_orb_3d.dart';
@@ -3659,13 +3662,13 @@ void main() {
     expect(find.byKey(const Key('home_savings_slider')), findsOneWidget);
 
     // Switch industry & SDK tabs cleanly (scroll down into Bento viewport first)
-    await tester.drag(find.byType(SingleChildScrollView).first, const Offset(0, -900));
+    await tester.ensureVisible(find.text('BFSI & Collections'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('BFSI & Collections'));
     await tester.pumpAndSettle();
     expect(find.textContaining('TRAI-Guarded EMI Reminders'), findsOneWidget);
 
-    await tester.drag(find.byType(SingleChildScrollView).first, const Offset(0, -500));
+    await tester.ensureVisible(find.text('JavaScript'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('JavaScript'));
     await tester.pumpAndSettle();
@@ -4261,6 +4264,301 @@ void main() {
     await tester.tap(find.byKey(const Key('doc_pii_toggle')));
     await tester.pumpAndSettle();
     expect(find.textContaining('ABCDE1234F'), findsWidgets);
+  });
+
+  testWidgets(
+      '113. SmartFrameScreen renders all 3 Pillars with zero double parens & English Indic signs',
+      (tester) async {
+    tester.view.physicalSize = const Size(1280, 960);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final spyAudio = _SpyWebAudioBridge();
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.lightTheme(),
+        home: SmartFrameScreen(
+          targetMatch: resolver.resolve('English'),
+          settingsStore: AppSettingsStore(useSharedPreferences: false),
+          onOpenHometownPicker: () {},
+          audioBridge: spyAudio,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('sf_pillar_q_translate')), findsOneWidget);
+    expect(find.byKey(const Key('sf_pillar_q_vision')), findsOneWidget);
+    expect(find.byKey(const Key('sf_pillar_q_ar_nexus')), findsOneWidget);
+    expect(find.byKey(const Key('sf_qtranslate_play_voice')), findsOneWidget);
+    expect(find.textContaining('))'), findsNothing);
+
+    await tester.tap(find.byKey(const Key('sf_qtranslate_play_voice')));
+    await tester.pumpAndSettle();
+    expect(spyAudio.playCalls, greaterThanOrEqualTo(1));
+
+    await tester.tap(find.byKey(const Key('sf_pillar_q_vision')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('sf_qvision_insight_card')), findsOneWidget);
+    expect(find.textContaining('सावधानी: 415V'), findsWidgets);
+  });
+
+  testWidgets(
+      '114. SmartFrameScreen hides Pro AR_COG_SYNC_LOG by default & updates scenario dynamic chips',
+      (tester) async {
+    tester.view.physicalSize = const Size(1280, 960);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.lightTheme(),
+        home: SmartFrameScreen(
+          targetMatch: resolver.resolve('English'),
+          settingsStore: AppSettingsStore(useSharedPreferences: false),
+          onOpenHometownPicker: () {},
+          initialPillar: 2,
+          audioBridge: _SpyWebAudioBridge(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('sf_sync_log_card')), findsNothing);
+    expect(find.byKey(const Key('sf_mesh_answer_card')), findsOneWidget);
+    expect(find.text('GROUNDED · 0 B DISK'), findsOneWidget);
+    expect(find.text('Is 4.8 BAR normal?'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('sf_scenario_medical_opd')));
+    await tester.pumpAndSettle();
+    expect(find.text('Any allergy risk?'), findsOneWidget);
+    expect(find.text('Is 4.8 BAR normal?'), findsNothing);
+
+    await tester.tap(find.byKey(const Key('smart_frame_dev_toggle')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('sf_sync_log_card')), findsOneWidget);
+  });
+
+  testWidgets('115. SmartFrameScreen renders across 360x780 & 1440x900 with zero RenderFlex overflow',
+      (tester) async {
+    for (final sz in const <Size>[Size(360, 780), Size(1440, 900)]) {
+      for (final pillar in const <int>[0, 1, 2]) {
+        tester.view.physicalSize = sz;
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final capturedDetails = <String>[];
+        final prevOnError = FlutterError.onError;
+        FlutterError.onError = (details) {
+          capturedDetails.add(details.toString());
+          prevOnError?.call(details);
+        };
+        try {
+          await tester.pumpWidget(
+            MaterialApp(
+              theme: AppTheme.darkTheme(),
+              home: SmartFrameScreen(
+                targetMatch: resolver.resolve('Kanpur'),
+                settingsStore: AppSettingsStore(useSharedPreferences: false),
+                onOpenHometownPicker: () {},
+                initialPillar: pillar,
+                audioBridge: _SpyWebAudioBridge(),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+        } finally {
+          FlutterError.onError = prevOnError;
+        }
+        final layoutErr = tester.takeException();
+        expect(
+          layoutErr,
+          isNull,
+          reason:
+              'SmartFrameScreen overflow at $sz pillar=$pillar: ${capturedDetails.isNotEmpty ? capturedDetails.first : layoutErr}',
+        );
+      }
+    }
+    expect(cleanLanguageDisplayName('English', 'English'), 'English');
+    expect(cleanLanguageDisplayName('हिन्दी', 'Hindi'), 'Hindi · हिन्दी');
+  });
+
+  test('116. PlatformStudioClient calls Smart Frame & Bridge Room REST endpoints via MockClient',
+      () async {
+    var sawAnalyze = false;
+    var sawMesh = false;
+    var sawCreateRoom = false;
+    final mockHttp = MockClient((req) async {
+      if (req.url.path == '/api/v1/smart-frame/capabilities') {
+        return http.Response(jsonEncode(<String, dynamic>{'agpl_engines': 0}), 200);
+      }
+      if (req.url.path == '/api/v1/smart-frame/analyze-frame') {
+        sawAnalyze = true;
+        return http.Response(
+          jsonEncode(<String, dynamic>{
+            'ocr_anchors': <Map<String, dynamic>>[
+              <String, dynamic>{'translated_text': 'Translated OK'},
+            ],
+            'bytes_stored_on_disk': 0,
+          }),
+          200,
+        );
+      }
+      if (req.url.path == '/api/v1/smart-frame/agent-mesh') {
+        sawMesh = true;
+        return http.Response(
+          jsonEncode(<String, dynamic>{'action_badge': 'SAFETY_SOP', 'answer': 'Safe after 30s'}),
+          200,
+        );
+      }
+      if (req.url.path == '/api/v1/rooms' && req.method == 'POST') {
+        sawCreateRoom = true;
+        return http.Response(
+          jsonEncode(<String, dynamic>{'room_code': 'VS-A1B2', 'title': 'OPD Room'}),
+          200,
+        );
+      }
+      if (req.url.path == '/api/v1/rooms/VS-A1B2') {
+        return http.Response(
+          jsonEncode(<String, dynamic>{'room_code': 'VS-A1B2', 'seat_count': 1, 'participants': []}),
+          200,
+        );
+      }
+      return http.Response('{}', 200);
+    });
+
+    const base = 'https://vaanisetu-api.hukum-ki-tikki.workers.dev';
+    final cap = await PlatformStudioClient.fetchSmartFrameCapabilities(base, client: mockHttp);
+    expect(cap['agpl_engines'], 0);
+    final scan = await PlatformStudioClient.analyzeSmartFrame(
+      base,
+      imageBytes: Uint8List.fromList(<int>[1, 2, 3]),
+      targetLang: 'hi',
+      client: mockHttp,
+    );
+    expect(scan['bytes_stored_on_disk'], 0);
+    final mesh = await PlatformStudioClient.askSmartFrameMesh(
+      base,
+      question: 'Safe?',
+      targetLang: 'hi',
+      sceneSummary: 'Breaker',
+      detectedTexts: const <String>['415V'],
+      objects: const <String>['panel'],
+      client: mockHttp,
+    );
+    expect(mesh['answer'], 'Safe after 30s');
+    final room = await PlatformStudioClient.createBridgeRoom(base, hostLang: 'hi', client: mockHttp);
+    expect(room['room_code'], 'VS-A1B2');
+    final gotRoom = await PlatformStudioClient.getBridgeRoom(base, 'VS-A1B2', client: mockHttp);
+    expect(gotRoom['seat_count'], 1);
+    expect(sawAnalyze && sawMesh && sawCreateRoom, isTrue);
+  });
+
+  testWidgets(
+      '117. BridgeRoomSheet creates VS-XXXX room, joins over MockS2STransport & renders room_turn',
+      (tester) async {
+    tester.view.physicalSize = const Size(520, 860);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final store = AppSettingsStore(useSharedPreferences: false);
+    await store.update(store.value.copyWith(backendWsUrl: 'https://api.vaanisetu.example'));
+    final transport = MockS2STransport();
+    final mockHttp = MockClient((req) async {
+      if (req.url.path == '/api/v1/rooms' && req.method == 'POST') {
+        return http.Response(
+          jsonEncode(<String, dynamic>{'room_code': 'VS-9XYZ', 'title': 'OPD Bridge'}),
+          200,
+        );
+      }
+      return http.Response(
+        jsonEncode(<String, dynamic>{'room_code': 'VS-9XYZ', 'title': 'OPD Bridge', 'seat_count': 2}),
+        200,
+      );
+    });
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: BridgeRoomSheet(
+            targetMatch: resolver.resolve('Kanpur'),
+            settingsStore: store,
+            httpClient: mockHttp,
+            wsTransportFactory: (_) => transport,
+            audioBridge: _SpyWebAudioBridge(),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('bridge_create_room_btn')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Room: VS-9XYZ'), findsOneWidget);
+
+    transport.emitServerJson(<String, dynamic>{
+      'type': 'room_turn',
+      'speaker_name': 'Dr. Priya',
+      'src_text': 'Take two tablets',
+      'translated_text': 'दो गोलियाँ लें',
+    });
+    await tester.pumpAndSettle();
+    expect(find.textContaining('दो गोलियाँ लें'), findsOneWidget);
+  });
+
+  testWidgets('118. TranslatorScreen Group Room pill opens BridgeRoomSheet cleanly at 360x800',
+      (tester) async {
+    tester.view.physicalSize = const Size(360, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: TranslatorScreen(
+          targetMatch: resolver.resolve('Kanpur'),
+          routingDecision: const HardwareRouter().selectTier(
+            const DeviceTelemetry(totalRamGb: 6.0, freeRamGb: 2.6, freeStorageGb: 8.0),
+          ),
+          offlinePrivacyOnly: false,
+          onOfflinePrivacyChanged: (_) {},
+          onOpenHometownPicker: () {},
+          settingsStore: AppSettingsStore(useSharedPreferences: false),
+          audioBridge: _SpyWebAudioBridge(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.ensureVisible(find.byKey(const Key('translator_bridge_room_button')));
+    await tester.tap(find.byKey(const Key('translator_bridge_room_button')));
+    await tester.pumpAndSettle();
+    expect(find.text('Group Bridge Room (QR)'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('119. HomeShowcaseScreen 4-Task Quick Launcher & More sheet open SmartFrameScreen',
+      (tester) async {
+    tester.view.physicalSize = const Size(1280, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(
+      VaaniSetuApp(
+        initialTabIndex: 6,
+        resolver: resolver,
+        initialPacks: bundledPacks,
+        settingsStore: AppSettingsStore(useSharedPreferences: false),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('home_quick_launcher')), findsOneWidget);
+    expect(find.text('What Would You Like To Do?'), findsOneWidget);
+    await tester.ensureVisible(find.byKey(const Key('home_quick_task_7')));
+    await tester.tap(find.byKey(const Key('home_quick_task_7')));
+    await tester.pumpAndSettle();
+    expect(find.byType(SmartFrameScreen), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 }
 

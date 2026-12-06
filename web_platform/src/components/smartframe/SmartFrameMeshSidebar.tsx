@@ -109,7 +109,7 @@ export const SmartFrameMeshSidebar: React.FC<SmartFrameMeshSidebarProps> = ({
           answer_source: scenario.anchors.map((a) => a.source_text).join(' | '),
           quotes: scenario.anchors.map((a) => a.source_text),
           scenario: scenario.id,
-          action_badge: 'CONTEXTUAL_GROUNDING',
+          action_badge: 'GROUNDED',
           bytes_stored_on_disk: 0,
           processing_ms: 18.0,
         };
@@ -212,16 +212,16 @@ export const SmartFrameMeshSidebar: React.FC<SmartFrameMeshSidebarProps> = ({
 
         <div data-testid="smart-frame-mesh-answer" className="mt-3 rounded-xl border p-3 text-xs" style={{ backgroundColor: 'var(--bg-subtle)', borderColor: 'var(--border-hairline)' }}>
           <div className="mb-1.5 flex items-center justify-between gap-2 text-[10px] font-bold">
-            <span className="font-mono-tabular" style={{ color: 'var(--brand-emerald)' }}>
+            <span className="font-mono-tabular whitespace-nowrap shrink-0" style={{ color: 'var(--brand-emerald)' }}>
               {displayMeshResult.action_badge} · 0 B DISK
             </span>
             <button
               type="button"
               onClick={() => void replayAnswerVoice(displayMeshResult.answer)}
-              className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold"
+              className="inline-flex shrink-0 whitespace-nowrap items-center gap-1 rounded-full px-2.5 py-0.5 text-[10px] font-bold"
               style={{ backgroundColor: 'var(--brand-emerald-soft)', color: 'var(--brand-emerald)' }}
             >
-              <Volume2 className="h-3 w-3" /> Replay Voice
+              <Volume2 className="h-3 w-3 shrink-0" /> Replay Voice
             </button>
           </div>
           <p className="indic-safe font-semibold leading-relaxed" style={{ color: 'var(--ink-primary)' }}>

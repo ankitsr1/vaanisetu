@@ -18,6 +18,7 @@ import '../network/pwa_install.dart';
 import '../network/s2s_ws_client.dart';
 import '../network/ws_channel_transport.dart';
 import '../storage/app_settings.dart';
+import 'bridge_room_sheet.dart';
 import 'settings_sheet.dart';
 import 'widgets/acoustic_orb_3d.dart';
 import 'widgets/quick_phraseboard_sheet.dart';
@@ -973,6 +974,19 @@ class _TranslatorScreenState extends State<TranslatorScreen>
           ),
         ),
       );
+  }
+
+  void _openBridgeRoom() {
+    final store = widget.settingsStore ?? AppSettingsStore(useSharedPreferences: false);
+    unawaited(
+      showBridgeRoomSheet(
+        context,
+        targetMatch: widget.targetMatch,
+        settingsStore: store,
+        audioBridge: _audioBridge,
+        wsTransportFactory: widget.wsTransportFactory,
+      ),
+    );
   }
 
   void _openPhraseboard() {
@@ -1969,9 +1983,37 @@ class _TranslatorScreenState extends State<TranslatorScreen>
                               ],
                             );
 
+                            final bridgeRoomChip = InkWell(
+                              key: const Key('translator_bridge_room_button'),
+                              borderRadius: BorderRadius.circular(20),
+                              onTap: _openBridgeRoom,
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                decoration: BoxDecoration(
+                                  color: scheme.tertiary.withValues(alpha: 0.12),
+                                  borderRadius: BorderRadius.circular(20),
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: <Widget>[
+                                    Icon(Icons.qr_code_2_rounded, size: 13, color: scheme.tertiary),
+                                    const SizedBox(width: 3),
+                                    Text(
+                                      'Group Room',
+                                      style: TextStyle(
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w700,
+                                        color: scheme.tertiary,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            );
                             final secondaryChips = <Widget>[
                               domainChip,
                               phrasesChip,
+                              bridgeRoomChip,
                               dpdpTrustPill,
                               if (metricsChip != null) metricsChip,
                             ];
