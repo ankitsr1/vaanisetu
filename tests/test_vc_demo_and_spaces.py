@@ -187,7 +187,7 @@ def test_start_vc_demo_ps1_mobile_ci_yaml_and_vc_data_room_docs() -> None:
         ("VC_DATA_ROOM.md", "330.67 MB"),
         ("COMPETITIVE_BENCHMARK.md", "Gemini 4 Live"),
         ("ENTERPRISE_SDK_SPEC.md", "/v1/s2s/stream"),
-        ("MOBILE_OFFLINE_GUIDE.md", "VaaniSetu-v1.4.0-arm64-v8a.apk"),
+        ("MOBILE_OFFLINE_GUIDE.md", "VaaniSetu-v2.0.0-arm64-v8a.apk"),
     ):
         doc_path = ROOT_DIR / "docs" / doc_name
         assert doc_path.is_file(), f"Missing doc: {doc_path}"

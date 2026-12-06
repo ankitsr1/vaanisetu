@@ -197,14 +197,13 @@ class S2SWebSocketClient {
   }
 
   static Uri? normalizeHttpBaseUri(String rawUrl) {
-    final trimmed = rawUrl.trim();
-    if (trimmed.isEmpty) return null;
-    final parsed = Uri.tryParse(trimmed);
+    final sanitized = AppSettingsStore.sanitizeBackendUrl(rawUrl);
+    if (sanitized.isEmpty) return null;
+    final parsed = Uri.tryParse(sanitized);
     if (parsed == null || parsed.host.isEmpty) return null;
     final httpScheme = (parsed.scheme == 'wss' || parsed.scheme == 'https') ? 'https' : 'http';
     return Uri(
       scheme: httpScheme,
-      userInfo: parsed.userInfo,
       host: parsed.host,
       port: parsed.hasPort ? parsed.port : null,
     );

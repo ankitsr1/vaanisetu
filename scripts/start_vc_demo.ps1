@@ -147,33 +147,39 @@ try {
     }
 
     function Wait-TunnelHealthy {
-        param([string]$HttpsBase, [int]$MaxAttempts = 30)
+        param([string]$HttpsBase, [int]$MaxWaitSeconds = 45)
         $cleanBase = $HttpsBase.TrimEnd("/")
         $targetHost = ([Uri]$cleanBase).Host
-        # Poll Cloudflare DoH first so Windows OS resolver never caches an early NXDOMAIN
-        $dnsReady = $false
-        for ($d = 0; $d -lt 20; $d++) {
+        $overallWatch = [System.Diagnostics.Stopwatch]::StartNew()
+        # Poll Cloudflare DoH with bounded exponential backoff (<= 12s) so Windows DNS avoids NXDOMAIN caching
+        $dnsDelayMs = 500
+        while ($overallWatch.Elapsed.TotalSeconds -lt [Math]::Min(12, $MaxWaitSeconds)) {
             try {
                 $doh = Invoke-RestMethod -Uri "https://cloudflare-dns.com/dns-query?name=$targetHost&type=A" -Headers @{ "Accept" = "application/dns-json" } -TimeoutSec 3
                 if ($doh.Answer -and $doh.Answer.Count -gt 0) {
-                    $dnsReady = $true
                     break
                 }
             } catch {
                 # Retry cleanly until edge DNS record replicates
             }
-            Start-Sleep -Seconds 1
+            Start-Sleep -Milliseconds $dnsDelayMs
+            $dnsDelayMs = [Math]::Min(4000, $dnsDelayMs * 2)
         }
-        if (-not $dnsReady) { Start-Sleep -Seconds 3 }
-        for ($j = 0; $j -lt $MaxAttempts; $j++) {
+        # Poll tunnel /health with bounded exponential backoff (<= MaxWaitSeconds) tolerating transient 502/503/530 propagation
+        $probeDelayMs = 500
+        while ($overallWatch.Elapsed.TotalSeconds -lt $MaxWaitSeconds) {
             try {
                 $th = Invoke-RestMethod -Uri "$cleanBase/health" -TimeoutSec 4
                 if ($th.status -eq "ok") {
                     return $true
                 }
             } catch {
-                Start-Sleep -Seconds 1
+                # Transient Cloudflare edge HTTP 530 / DNS propagation — back off and retry
             }
+            $remainingMs = [int](($MaxWaitSeconds - $overallWatch.Elapsed.TotalSeconds) * 1000)
+            if ($remainingMs -le 0) { break }
+            Start-Sleep -Milliseconds ([Math]::Min($probeDelayMs, $remainingMs))
+            $probeDelayMs = [Math]::Min(5000, $probeDelayMs * 2)
         }
         return $false
     }
@@ -194,7 +200,7 @@ try {
             -ArgumentList @("tunnel", "--no-autoupdate", "run", "--token", $TunnelToken) `
             -RedirectStandardOutput $cfOutLog -RedirectStandardError $cfErrLog `
             -PassThru -NoNewWindow
-        $null = Wait-TunnelHealthy -HttpsBase $PublicHttpsUrl -MaxAttempts 30
+        $null = Wait-TunnelHealthy -HttpsBase $PublicHttpsUrl -MaxWaitSeconds 35
     } elseif ($HasLocalNamedConfig) {
         if ([string]::IsNullOrWhiteSpace($TunnelPublicUrl)) {
             $TunnelPublicUrl = "https://api.quantummindnetwork.com"
@@ -211,7 +217,7 @@ try {
             -ArgumentList $cfArgs `
             -RedirectStandardOutput $cfOutLog -RedirectStandardError $cfErrLog `
             -PassThru -NoNewWindow
-        $null = Wait-TunnelHealthy -HttpsBase $PublicHttpsUrl -MaxAttempts 30
+        $null = Wait-TunnelHealthy -HttpsBase $PublicHttpsUrl -MaxWaitSeconds 35
     } else {
         if (-not [string]::IsNullOrWhiteSpace($TunnelName)) {
             Write-Warning "CLOUDFLARED_TUNNEL_NAME='$TunnelName' set, but ~/.cloudflared credentials/config missing; falling back to Quick Tunnel."
@@ -239,7 +245,7 @@ try {
             throw "Timed out extracting trycloudflare.com URL from cloudflared logs."
         }
         # Confirm edge tunnel responds HTTP 200 BEFORE publishing KV so browsers never hit 530 warm-up races
-        if (-not (Wait-TunnelHealthy -HttpsBase $PublicHttpsUrl -MaxAttempts 45)) {
+        if (-not (Wait-TunnelHealthy -HttpsBase $PublicHttpsUrl -MaxWaitSeconds 45)) {
             Write-Warning "Tunnel health probe timed out before KV publish; proceeding with best-effort sync."
         }
     }

@@ -139,13 +139,17 @@ def enhance_document_image(
     sharpness_before = _compute_laplacian_sharpness(gray_initial)
     brightness = round(float(np.mean(gray_initial)), 1)
     contrast_std = float(np.std(gray_initial))
+    min_luma = float(np.min(gray_initial))
+    ink_span = float(np.percentile(gray_initial, 99)) - min_luma
     glare_ratio = float(np.mean(gray_initial > 245))
-    # Distinguish localized specular camera washout from uniform crisp white paper backgrounds.
+    # Distinguish localized specular camera washout from uniform crisp white paper backgrounds,
+    # while separately boosting faint low-contrast thermal receipts (pale ink on bright paper).
     glare_detected = (
         glare_ratio >= 0.12
         and brightness >= 175.0
         and (sharpness_before < 75.0 or (glare_ratio < 0.72 and contrast_std < 38.0))
     )
+    low_contrast_faint = contrast_std < 28.0 and 8.0 <= ink_span < 110.0
     blur_detected = sharpness_before < 28.0
     low_dpi_detected = min(oriented.size) < target_min_short_side
 
@@ -174,7 +178,7 @@ def enhance_document_image(
                 )
                 enhancements.append("upscale_300dpi")
 
-        if glare_detected or blur_detected or brightness < 95.0:
+        if glare_detected or blur_detected or low_contrast_faint or brightness < 95.0:
             lab = cv2.cvtColor(bgr, cv2.COLOR_BGR2LAB)
             l_chan, a_chan, b_chan = cv2.split(lab)
             clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
@@ -200,7 +204,7 @@ def enhance_document_image(
                 Image.Resampling.LANCZOS,
             )
             enhancements.append("upscale_300dpi")
-        if glare_detected or blur_detected or brightness < 95.0:
+        if glare_detected or blur_detected or low_contrast_faint or brightness < 95.0:
             enhanced_img = ImageEnhance.Contrast(enhanced_img).enhance(1.22)
             enhancements.append("contrast_equalize")
         if blur_detected:

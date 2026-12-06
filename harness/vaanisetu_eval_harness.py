@@ -637,6 +637,7 @@ class VaaniSetuEvalHarness:
             self.gate_17_flagship_multipage_web_platform(),
             self.gate_18_perf_o1_and_deep_security(),
             self.gate_19_flagship_luxury_edge_security_and_geo(),
+            self.gate_20_mobile_parity_and_daemon_resilience(),
         ]
         final_report = HarnessReport(
             mode=self.mode,
@@ -1772,7 +1773,7 @@ class VaaniSetuEvalHarness:
         ).read_text(encoding="utf-8")
         version_parity_ok = (
             'version = "2.2.0"' in pyproject_txt
-            and "version: 1.9.0+1" in pubspec_txt
+            and "version: 2.0.0+2" in pubspec_txt
             and '"2.2.0"' in mcp_pkg_txt
             and '"2.2.0"' in web_pkg_txt
         )
@@ -2395,10 +2396,122 @@ class VaaniSetuEvalHarness:
             },
         )
 
+    def gate_20_mobile_parity_and_daemon_resilience(self) -> GateResult:
+        """Gate 20: Thermal receipt enhancement, HTTP 530 retry & v2.0.0 mobile gateway parity."""
+        t0 = time.perf_counter()
+        from PIL import Image, ImageDraw  # noqa: PLC0415
+
+        from backend.pipeline.image_enhancer import enhance_document_image  # noqa: PLC0415
+
+        # 1. Faint thermal receipt vs crisp white scan contrast check
+        crisp = Image.new("RGB", (640, 220), (250, 251, 253))
+        c_draw = ImageDraw.Draw(crisp)
+        c_draw.text((20, 30), "VAANISETU OPD RECEIPT", fill=(12, 18, 32))
+        _, crisp_rep = enhance_document_image(crisp)
+
+        faint = Image.new("RGB", (720, 260), (226, 228, 232))
+        f_draw = ImageDraw.Draw(faint)
+        f_draw.text((20, 40), "THERMAL POS RS 124 GSTIN", fill=(168, 172, 178))
+        _, faint_rep = enhance_document_image(faint)
+        enhancer_thermal_ok = (
+            not crisp_rep.glare_detected
+            and "clahe_glare_fix" not in crisp_rep.enhancements_applied
+            and faint_rep.auto_enhanced
+            and any(
+                t in faint_rep.enhancements_applied
+                for t in ("clahe_glare_fix", "contrast_equalize")
+            )
+        )
+
+        # 2. Daemon restart propagation retry markers
+        vc_ps_txt = (self.repo_root / "scripts" / "start_vc_demo.ps1").read_text(encoding="utf-8")
+        vgs_txt = (self.repo_root / "scripts" / "verify_gpu_services.py").read_text(
+            encoding="utf-8"
+        )
+        daemon_retry_ok = (
+            "MaxWaitSeconds = 45" in vc_ps_txt
+            and "530" in vc_ps_txt
+            and "retry_delay" in vgs_txt
+            and "530" in vgs_txt
+        )
+
+        # 3. Mobile gateway, CGNAT/ULA SSRF & live schema parity
+        s2s_models = (
+            self.repo_root / "app_mobile_web" / "lib" / "models" / "s2s_models.dart"
+        ).read_text(encoding="utf-8")
+        settings_dart = (
+            self.repo_root / "app_mobile_web" / "lib" / "storage" / "app_settings.dart"
+        ).read_text(encoding="utf-8")
+        studio_client = (
+            self.repo_root / "app_mobile_web" / "lib" / "network" / "platform_studio_client.dart"
+        ).read_text(encoding="utf-8")
+        studio_screen = (
+            self.repo_root / "app_mobile_web" / "lib" / "ui" / "content_studio_screen.dart"
+        ).read_text(encoding="utf-8")
+        pubspec_txt = (self.repo_root / "app_mobile_web" / "pubspec.yaml").read_text(
+            encoding="utf-8"
+        )
+        mobile_parity_ok = (
+            "wss://vaanisetu-api.hukum-ki-tikki.workers.dev" in s2s_models
+            and "version: 2.0.0+2" in pubspec_txt
+            and "isBlockedPrivateOrInternalHost" in settings_dart
+            and "b <= 127" in settings_dart
+            and "normalizeStudioPersonas" in studio_client
+            and "double pitch = 0.0" in studio_client
+            and "pitch: (_pitch - 1.0)" in studio_screen
+        )
+
+        # 4. Tag-gated mobile workflow + <= 15 MB git tracked repo size
+        mobile_ci_txt = (
+            self.repo_root / ".github" / "workflows" / "build_mobile.yml"
+        ).read_text(encoding="utf-8")
+        mobile_frozen_gate_ok = "branches:" not in mobile_ci_txt and "tags:" in mobile_ci_txt
+        tracked = subprocess.run(
+            ["git", "ls-files"],
+            cwd=self.repo_root,
+            capture_output=True,
+            text=True,
+            stdin=subprocess.DEVNULL,
+            timeout=15,
+            check=True,
+        ).stdout.splitlines()
+        tracked_bytes = sum(
+            (self.repo_root / f).stat().st_size for f in tracked if (self.repo_root / f).is_file()
+        )
+        repo_size_ok = tracked_bytes <= 15 * 1024 * 1024
+
+        passed = all(
+            (
+                enhancer_thermal_ok,
+                daemon_retry_ok,
+                mobile_parity_ok,
+                mobile_frozen_gate_ok,
+                repo_size_ok,
+            )
+        )
+        return GateResult(
+            gate_id="gate_20",
+            name="Thermal Contrast Guard, Restart Backoff & Mobile v2.0.0 Parity",
+            passed=passed,
+            duration_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+            summary=(
+                f"thermal={enhancer_thermal_ok}, restart_530={daemon_retry_ok}, "
+                f"mobile_v2={mobile_parity_ok}, tag_ci={mobile_frozen_gate_ok}, "
+                f"repo_mb={round(tracked_bytes / (1024 * 1024), 2)}"
+            ),
+            details={
+                "enhancer_thermal_ok": enhancer_thermal_ok,
+                "daemon_retry_ok": daemon_retry_ok,
+                "mobile_parity_ok": mobile_parity_ok,
+                "mobile_frozen_gate_ok": mobile_frozen_gate_ok,
+                "tracked_mb": round(tracked_bytes / (1024 * 1024), 3),
+            },
+        )
+
 
 def build_cli_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Run VaaniSetu Google-grade 19-gate evaluation & security harness."
+        description="Run VaaniSetu Google-grade 20-gate evaluation & security harness."
     )
     parser.add_argument("--mode", choices=["local", "live"], default="local")
     parser.add_argument("--backend-url", default="")

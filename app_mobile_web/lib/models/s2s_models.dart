@@ -30,7 +30,7 @@ const bool kEnablePublicHfSandbox = bool.fromEnvironment(
 const String kAndroidApkReleaseUrl =
     'https://github.com/ankitsr1/vaanisetu/releases/latest';
 
-const String kBuiltInProductionBackendUrl = '';
+const String kBuiltInProductionBackendUrl = 'wss://vaanisetu-api.hukum-ki-tikki.workers.dev';
 const String _kPrimaryBackendWsUrl = String.fromEnvironment(
   'VAANISETU_BACKEND_URL',
   defaultValue: '',

@@ -200,7 +200,15 @@ class _VoiceAgentStudioScreenState extends State<VoiceAgentStudioScreen>
       setState(() {
         _backendLive = true;
         if (list.isNotEmpty) _agents = list;
-        if (providers.isNotEmpty) _providers = providers;
+        if (providers.isNotEmpty) {
+          _providers = providers;
+          final hasSelected = providers.any(
+            (p) => (p['provider_id'] ?? p['id']).toString() == _selectedProvider,
+          );
+          if (!hasSelected) {
+            _selectedProvider = (providers.first['provider_id'] ?? providers.first['id']).toString();
+          }
+        }
       });
       await _selectAgent(_selectedAgentId);
     } catch (_) {
@@ -1154,14 +1162,20 @@ class _VoiceAgentStudioScreenState extends State<VoiceAgentStudioScreen>
                               ),
                               items: _providers
                                   .map(
-                                    (p) => DropdownMenuItem<String>(
-                                      value: p['provider_id'].toString(),
-                                      child: Text(
-                                        '${p['display_name']} (${p['mode']})',
-                                        maxLines: 1,
-                                        overflow: TextOverflow.ellipsis,
-                                      ),
-                                    ),
+                                    (p) {
+                                      final id = (p['provider_id'] ?? p['id'] ?? '').toString();
+                                      final label =
+                                          (p['display_name'] ?? p['label'] ?? id).toString();
+                                      final mode = (p['mode'] ?? 'live').toString();
+                                      return DropdownMenuItem<String>(
+                                        value: id,
+                                        child: Text(
+                                          '$label ($mode)',
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                        ),
+                                      );
+                                    },
                                   )
                                   .toList(),
                               onChanged: (val) {

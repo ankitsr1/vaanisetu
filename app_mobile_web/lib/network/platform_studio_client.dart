@@ -79,6 +79,30 @@ class PlatformStudioClient {
     }
   }
 
+  static List<Map<String, dynamic>> normalizeStudioPersonas(dynamic rawPersonas) {
+    if (rawPersonas is! List) return <Map<String, dynamic>>[];
+    final out = <Map<String, dynamic>>[];
+    for (final item in rawPersonas) {
+      if (item is! Map) continue;
+      final id = (item['id'] ?? '').toString().trim();
+      if (id.isEmpty) continue;
+      final name = (item['name'] ?? '').toString().trim();
+      final style = (item['style'] ?? '').toString().trim();
+      final explicitLabel = (item['label'] ?? '').toString().trim();
+      final label = explicitLabel.isNotEmpty
+          ? explicitLabel
+          : (name.isNotEmpty ? (style.isNotEmpty ? '$name · $style' : name) : id);
+      out.add(<String, dynamic>{
+        ...Map<String, dynamic>.from(item),
+        'id': id,
+        'name': name.isNotEmpty ? name : id,
+        'style': style,
+        'label': label,
+      });
+    }
+    return out;
+  }
+
   static Future<Map<String, dynamic>> fetchStudioVoices(
     String backendUrl, {
     String apiKey = '',
@@ -96,7 +120,11 @@ class PlatformStudioClient {
       if (resp.statusCode != 200) {
         throw FormatException('HTTP ${resp.statusCode}');
       }
-      return jsonDecode(resp.body) as Map<String, dynamic>;
+      final body = jsonDecode(resp.body) as Map<String, dynamic>;
+      if (body['personas'] is List) {
+        body['personas'] = normalizeStudioPersonas(body['personas']);
+      }
+      return body;
     } finally {
       if (client == null) httpClient.close();
     }
@@ -108,6 +136,7 @@ class PlatformStudioClient {
     required String targetLang,
     String voicePersona = 'charvi',
     double pace = 1.0,
+    double pitch = 0.0,
     String apiKey = '',
     http.Client? client,
   }) async {
@@ -124,6 +153,7 @@ class PlatformStudioClient {
                 'target_lang': targetLang,
                 'voice_persona': voicePersona,
                 'pace': pace,
+                'pitch': pitch.clamp(-0.5, 0.5),
                 'response_format': 'wav',
               }),
             )
@@ -401,8 +431,22 @@ class PlatformStudioClient {
         throw FormatException('HTTP ${resp.statusCode}');
       }
       final body = jsonDecode(resp.body) as Map<String, dynamic>;
-      return ((body['providers'] as List<dynamic>?) ?? const <dynamic>[])
-          .cast<Map<String, dynamic>>();
+      final rawList = (body['providers'] as List<dynamic>?) ?? const <dynamic>[];
+      final normalized = <Map<String, dynamic>>[];
+      for (final entry in rawList) {
+        if (entry is! Map) continue;
+        final id = (entry['provider_id'] ?? entry['id'] ?? '').toString().trim();
+        if (id.isEmpty) continue;
+        final label = (entry['display_name'] ?? entry['label'] ?? id).toString().trim();
+        normalized.add(<String, dynamic>{
+          ...Map<String, dynamic>.from(entry),
+          'provider_id': id,
+          'id': id,
+          'display_name': label,
+          'label': label,
+        });
+      }
+      return normalized;
     } finally {
       if (client == null) httpClient.close();
     }

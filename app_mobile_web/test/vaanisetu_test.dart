@@ -4134,6 +4134,134 @@ void main() {
       }
     }
   });
+
+  test('109. Mobile default Worker gateway & CGNAT/ULA SSRF parity guards', () {
+    expect(kBuiltInProductionBackendUrl, 'wss://vaanisetu-api.hukum-ki-tikki.workers.dev');
+    expect(AppSettingsStore.sanitizeBackendUrl(kBuiltInProductionBackendUrl), kBuiltInProductionBackendUrl);
+    for (final blocked in const <String>[
+      'https://100.64.0.1:8000',
+      'wss://100.127.255.254',
+      'https://[fd00::1]:8000',
+      'https://[fc00::1]',
+      'https://169.254.169.254/latest/meta-data',
+      'https://192.168.1.25:8000',
+      'https://10.0.0.5',
+      'https://user:pass@vaanisetu.pages.dev',
+      'http://public.example.com',
+      'javascript:alert(1)',
+    ]) {
+      expect(AppSettingsStore.sanitizeBackendUrl(blocked), isEmpty, reason: blocked);
+      expect(S2SWebSocketClient.normalizeHttpBaseUri(blocked), isNull, reason: blocked);
+    }
+  });
+
+  test('110. PlatformStudioClient normalizes live studio voices & forwards pitch in tts-preview',
+      () async {
+    Map<String, dynamic>? previewPayload;
+    final mockHttp = MockClient((req) async {
+      if (req.url.path == '/api/v1/studio/voices') {
+        return http.Response(
+          jsonEncode(<String, dynamic>{
+            'personas': <Map<String, dynamic>>[
+              <String, dynamic>{
+                'id': 'charvi',
+                'name': 'Charvi',
+                'gender': 'female',
+                'style': 'Warm Neural Conversational',
+              },
+            ],
+          }),
+          200,
+        );
+      }
+      if (req.url.path == '/api/v1/studio/tts-preview') {
+        previewPayload = jsonDecode(req.body) as Map<String, dynamic>;
+        return http.Response.bytes(Uint8List.fromList(<int>[82, 73, 70, 70, 0, 0]), 200);
+      }
+      return http.Response('{}', 200);
+    });
+    final voices = await PlatformStudioClient.fetchStudioVoices(
+      'https://vaanisetu-api.hukum-ki-tikki.workers.dev',
+      client: mockHttp,
+    );
+    final personas = (voices['personas'] as List<dynamic>).cast<Map<String, dynamic>>();
+    expect(personas.first['label'], 'Charvi · Warm Neural Conversational');
+
+    await PlatformStudioClient.previewTtsAudio(
+      'https://vaanisetu-api.hukum-ki-tikki.workers.dev',
+      text: 'Namaste',
+      targetLang: 'hi',
+      pitch: 0.25,
+      client: mockHttp,
+    );
+    expect(previewPayload?['pitch'], 0.25);
+  });
+
+  test('111. PlatformStudioClient normalizes telephony provider_id/display_name & id/label shapes',
+      () async {
+    final mockHttp = MockClient((req) async {
+      if (req.url.path == '/api/v1/telephony/providers') {
+        return http.Response(
+          jsonEncode(<String, dynamic>{
+            'providers': <Map<String, dynamic>>[
+              <String, dynamic>{
+                'provider_id': 'browser_webrtc',
+                'display_name': 'Browser Web Call (Zero-Cost WebSocket/WebRTC)',
+                'mode': 'live',
+              },
+              <String, dynamic>{
+                'id': 'exotel',
+                'label': 'Exotel India PSTN Bridge',
+                'mode': 'sandbox_dry_run',
+              },
+            ],
+          }),
+          200,
+        );
+      }
+      return http.Response('{}', 200);
+    });
+    final providers = await PlatformStudioClient.fetchTelephonyProviders(
+      'https://vaanisetu-api.hukum-ki-tikki.workers.dev',
+      client: mockHttp,
+    );
+    expect(providers, hasLength(2));
+    expect(providers[0]['id'], 'browser_webrtc');
+    expect(providers[0]['display_name'], 'Browser Web Call (Zero-Cost WebSocket/WebRTC)');
+    expect(providers[1]['provider_id'], 'exotel');
+    expect(providers[1]['display_name'], 'Exotel India PSTN Bridge');
+  });
+
+  testWidgets('112. DocumentAiScreen re-runs loaded sample when Mask PII toggle flips',
+      (tester) async {
+    tester.view.physicalSize = const Size(1280, 960);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final store = AppSettingsStore(useSharedPreferences: false);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.lightTheme(),
+        home: DocumentAiScreen(
+          targetMatch: resolver.resolve('Kanpur'),
+          settingsStore: store,
+          offlinePrivacyOnly: false,
+          onOpenHometownPicker: () {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.ensureVisible(find.byKey(const Key('doc_sample_card_gst_invoice')));
+    await tester.tap(find.byKey(const Key('doc_sample_card_gst_invoice')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('ABCDE1234F'), findsNothing);
+
+    await tester.ensureVisible(find.byKey(const Key('doc_pii_toggle')));
+    await tester.tap(find.byKey(const Key('doc_pii_toggle')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('ABCDE1234F'), findsWidgets);
+  });
 }
 
 class _SpyOsShareBridge implements OsShareBridge {

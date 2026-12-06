@@ -161,16 +161,61 @@ class AppSettingsStore extends ChangeNotifier {
     return fallback;
   }
 
+  static bool isBlockedPrivateOrInternalHost(String host) {
+    var h = host.trim().toLowerCase();
+    if (h.startsWith('[') && h.endsWith(']') && h.length >= 2) {
+      h = h.substring(1, h.length - 1);
+    }
+    if (h.isEmpty ||
+        h == 'localhost' ||
+        h == '0.0.0.0' ||
+        h == '::1' ||
+        h == '::' ||
+        h.startsWith('fe80:') ||
+        h.startsWith('fc') ||
+        h.startsWith('fd')) {
+      return true;
+    }
+    final parts = h.split('.');
+    if (parts.length == 4) {
+      final nums = parts.map(int.tryParse).toList(growable: false);
+      if (nums.every((n) => n != null && n >= 0 && n <= 255)) {
+        final a = nums[0]!;
+        final b = nums[1]!;
+        if (a == 10 || a == 127 || a == 0) return true;
+        if (a == 100 && b >= 64 && b <= 127) return true; // CGNAT RFC 6598
+        if (a == 169 && b == 254) return true; // Cloud metadata SSRF block
+        if (a == 192 && b == 168) return true;
+        if (a == 172 && b >= 16 && b <= 31) return true;
+      }
+    }
+    return false;
+  }
+
   static String sanitizeBackendUrl(String raw) {
     final trimmed = raw.trim();
     if (trimmed.isEmpty) return '';
     final parsed = Uri.tryParse(trimmed);
-    if (parsed == null) return '';
+    if (parsed == null || parsed.userInfo.isNotEmpty) return '';
     final scheme = parsed.scheme.toLowerCase();
     if (scheme != 'ws' && scheme != 'wss' && scheme != 'http' && scheme != 'https') {
       return '';
     }
-    if (parsed.host.isEmpty) return '';
+    final host = parsed.host.toLowerCase();
+    if (host.isEmpty) return '';
+    final isLocalHost = host == 'localhost' || host == '127.0.0.1';
+    final runningLocal = kIsWeb &&
+        (Uri.base.host.toLowerCase() == 'localhost' || Uri.base.host.toLowerCase() == '127.0.0.1');
+    if (isLocalHost && runningLocal) {
+      return trimmed.replaceAll(RegExp(r'/+$'), '');
+    }
+    if ((scheme == 'http' || scheme == 'ws') && !isLocalHost) {
+      // Allow explicit HTTPS/WSS everywhere; allow cleartext only on local dev loopback.
+      return '';
+    }
+    if (isBlockedPrivateOrInternalHost(host)) {
+      return '';
+    }
     return trimmed.replaceAll(RegExp(r'/+$'), '');
   }
 
@@ -256,6 +301,7 @@ class AppSettingsStore extends ChangeNotifier {
         : sanitizeBackendUrl(kDefaultBackendWsUrl);
     _backendManagedByRuntimeConfig = queryOverride == null &&
         (storedBackendSource == 'runtime_config' ||
+            isBuiltInDefaultBackendUrl(defaultOrSavedBackend) ||
             isEphemeralQuickTunnelUrl(defaultOrSavedBackend));
 
     _settings = AppSettings(
@@ -290,6 +336,12 @@ class AppSettingsStore extends ChangeNotifier {
           domain: SpeechDomain.general,
         ),
       );
+
+  static bool isBuiltInDefaultBackendUrl(String raw) {
+    final cleaned = sanitizeBackendUrl(raw);
+    if (cleaned.isEmpty || kBuiltInProductionBackendUrl.isEmpty) return false;
+    return cleaned == kBuiltInProductionBackendUrl;
+  }
 
   static bool isEphemeralQuickTunnelUrl(String raw) {
     final cleaned = sanitizeBackendUrl(raw);
@@ -347,6 +399,7 @@ class AppSettingsStore extends ChangeNotifier {
     final current = sanitizeBackendUrl(_settings.backendWsUrl);
     final canOverrideCurrent = current.isEmpty ||
         _backendManagedByRuntimeConfig ||
+        isBuiltInDefaultBackendUrl(current) ||
         isEphemeralQuickTunnelUrl(current);
     if (!forceRefresh && !canOverrideCurrent) {
       return false;
@@ -403,6 +456,7 @@ class AppSettingsStore extends ChangeNotifier {
       final latestCurrent = sanitizeBackendUrl(_settings.backendWsUrl);
       final canOverrideLatest = latestCurrent.isEmpty ||
           _backendManagedByRuntimeConfig ||
+          isBuiltInDefaultBackendUrl(latestCurrent) ||
           isEphemeralQuickTunnelUrl(latestCurrent);
       if (!forceRefresh && !canOverrideLatest) {
         return false;

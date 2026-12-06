@@ -15,7 +15,7 @@ export const DevelopersPage: React.FC = () => {
   const { backendStatus, api } = usePlatform();
   const [models, setModels] = useState<Array<Record<string, unknown>>>(STATIC_MODEL_FALLBACK);
   const [playgroundRes, setPlaygroundRes] = useState<string>(
-    '{\n  "status": "ready",\n  "sovereign_own_models": true,\n  "third_party_ai_proxies": 0,\n  "eval_harness_gates": "19/19 PASS"\n}',
+    '{\n  "status": "ready",\n  "sovereign_own_models": true,\n  "third_party_ai_proxies": 0,\n  "eval_harness_gates": "20/20 PASS"\n}',
   );
 
   useEffect(() => {
@@ -48,7 +48,7 @@ export const DevelopersPage: React.FC = () => {
             sovereign_own_models: true,
             third_party_ai_proxies: 0,
             mcp_tools: 10,
-            eval_gates: 19,
+            eval_gates: 20,
           },
           null,
           2,
@@ -69,7 +69,7 @@ export const DevelopersPage: React.FC = () => {
       <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
         <div>
           <span className="text-xs font-extrabold uppercase tracking-[0.12em]" style={{ color: 'var(--brand-saffron)' }}>
-            Developer Hub · Model Registry · 10-Tool MCP · 19-Gate Eval Harness
+            Developer Hub · Model Registry · 10-Tool MCP · 20-Gate Eval Harness
           </span>
           <h1 className="font-display mt-1 text-3xl sm:text-5xl" style={{ color: 'var(--ink-primary)' }}>
             Sovereign Own-Model Gateway &amp; APIs
@@ -152,7 +152,7 @@ export const DevelopersPage: React.FC = () => {
             Quantum Mind Network · ISO 27001 &amp; NIST AI RMF Governance
           </div>
           <div className="mt-1 text-lg font-extrabold" style={{ color: 'var(--ink-primary)' }}>
-            19-Gate Eval Harness · O(1) Hot Paths · Memory-DoS &amp; Edge SSRF Hardening · Zero-Warning CI
+            20-Gate Eval Harness · O(1) Hot Paths · Memory-DoS &amp; Edge SSRF Hardening · Zero-Warning CI
           </div>
           <p className="mt-1 text-xs" style={{ color: 'var(--ink-muted)' }}>
             Engineered by Quantum Mind Network (Enterprise AI, Smart AI Frame / Q-Translate AI &amp; Quantum Computing ·{' '}

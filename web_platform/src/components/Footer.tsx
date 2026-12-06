@@ -75,7 +75,7 @@ export const Footer: React.FC = () => {
                 className="no-underline hover:underline"
                 style={{ color: 'var(--ink-muted)' }}
               >
-                Android APK &amp; iOS IPA (v1.4.0)
+                Android APK &amp; iOS IPA (v2.0.0)
               </a>
               <a
                 href="https://huggingface.co/ankitsrhbtu/vaanisetu-edge-packs"

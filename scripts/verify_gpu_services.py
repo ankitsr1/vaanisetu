@@ -85,7 +85,9 @@ def wait_for_services_ready(
     kv_body: dict[str, Any] = {}
     if check_kv:
         wait_started_utc = datetime.now(tz=UTC) - timedelta(seconds=15)
-        kv_deadline = min(deadline, time.monotonic() + 95.0)
+        kv_deadline = max(time.monotonic() + 30.0, deadline)
+        kv_delay = 1.0
+        kv_converged = False
         while time.monotonic() < kv_deadline:
             try:
                 code, kv_body = _fetch_json(
@@ -111,8 +113,9 @@ def wait_for_services_ready(
                     )
                     if ts_fresh or is_named_tunnel:
                         tunnel_http = "https://" + ws_url[len("wss://") :]
-                        t_code, t_health = _fetch_json(f"{tunnel_http}/health", timeout=8.0)
+                        t_code, t_health = _fetch_json(f"{tunnel_http}/health", timeout=6.0)
                         if t_code == 200 and t_health.get("status") == "ok":
+                            kv_converged = True
                             break
                         last_err = f"Tunnel health HTTP {t_code}: {t_health!r}"
                     else:
@@ -121,8 +124,12 @@ def wait_for_services_ready(
                     last_err = f"Invalid runtime-config.json ({code}): {kv_body!r}"
             except Exception as exc:  # noqa: BLE001
                 last_err = str(exc)
-            time.sleep(2.0)
-        else:
+            remaining = kv_deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            time.sleep(min(kv_delay, remaining))
+            kv_delay = min(4.0, kv_delay * 1.5)
+        if not kv_converged:
             raise TimeoutError(
                 f"Cloudflare KV/Tunnel did not converge cleanly ({kv_body!r}): {last_err}"
             )
@@ -214,22 +221,28 @@ def verify_all_gpu_services(
         t_code = 0
         t_health: dict[str, Any] = {}
         last_t_err: Exception | None = None
-        for attempt in range(4):
+        tunnel_deadline = time.monotonic() + 45.0
+        retry_delay = 0.5
+        while True:
             try:
-                t_code, t_health = _fetch_json(f"{tunnel_http}/health", timeout=15.0)
+                t_code, t_health = _fetch_json(f"{tunnel_http}/health", timeout=8.0)
                 if t_code == 200 and t_health.get("status") == "ok":
                     last_t_err = None
                     break
+                last_t_err = RuntimeError(f"Unexpected tunnel health HTTP {t_code}: {t_health!r}")
             except urllib.error.HTTPError as exc:
                 last_t_err = exc
-                if exc.code not in {502, 503, 530} or attempt == 3:
+                if exc.code not in {502, 503, 530}:
                     raise
-                time.sleep(2.0)
-            except Exception as exc:  # noqa: BLE001
+            except (urllib.error.URLError, TimeoutError, OSError) as exc:
                 last_t_err = exc
-                if attempt == 3:
-                    raise
-                time.sleep(2.0)
+            remaining = tunnel_deadline - time.monotonic()
+            if remaining <= 0:
+                if last_t_err is not None:
+                    raise last_t_err
+                raise TimeoutError(f"Timed out waiting for tunnel health at {tunnel_http}/health")
+            time.sleep(min(retry_delay, remaining))
+            retry_delay = min(5.0, retry_delay * 2.0)
         if last_t_err is not None:
             raise last_t_err
         if t_code != 200 or t_health.get("status") != "ok":

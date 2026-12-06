@@ -113,6 +113,7 @@ class _ContentStudioScreenState extends State<ContentStudioScreen>
   bool _busy = false;
   String? _statusMsg;
   Map<String, dynamic>? _registrySnap;
+  List<Map<String, dynamic>> _personas = List<Map<String, dynamic>>.from(_kPersonas);
   Uint8List? _lastPreviewWavBytes;
   Uint8List? _lastPreviewPcmBytes;
   double? _lastPreviewTtfaMs;
@@ -192,6 +193,16 @@ class _ContentStudioScreenState extends State<ContentStudioScreen>
       if (!mounted) return;
       setState(() => _registrySnap = reg);
     } catch (_) {}
+    try {
+      final voicesDoc = await PlatformStudioClient.fetchStudioVoices(
+        _settings.backendWsUrl,
+        apiKey: _settings.apiKey,
+      );
+      final normalized = PlatformStudioClient.normalizeStudioPersonas(voicesDoc['personas']);
+      if (mounted && normalized.isNotEmpty) {
+        setState(() => _personas = normalized);
+      }
+    } catch (_) {}
   }
 
   Future<void> _previewVoice() async {
@@ -214,6 +225,7 @@ class _ContentStudioScreenState extends State<ContentStudioScreen>
         targetLang: _selectedVoiceLang,
         voicePersona: _settings.voicePersona,
         pace: _pace,
+        pitch: (_pitch - 1.0).clamp(-0.5, 0.5),
         apiKey: _settings.apiKey,
       );
       final elapsedMs = DateTime.now().difference(t0).inMilliseconds.toDouble();
@@ -814,12 +826,13 @@ class _ContentStudioScreenState extends State<ContentStudioScreen>
         Wrap(
           spacing: 8,
           runSpacing: 8,
-          children: _kPersonas.map((p) {
+          children: _personas.map((p) {
             final id = p['id'].toString();
             final selected = _settings.voicePersona == id;
+            final label = (p['label'] ?? '${p['name']} · ${p['style']}').toString();
             return ChoiceChip(
               key: Key('studio_persona_$id'),
-              label: Text('${p['name']} · ${p['style']}'),
+              label: Text(label),
               selected: selected,
               onSelected: (_) async {
                 await widget.settingsStore.update(

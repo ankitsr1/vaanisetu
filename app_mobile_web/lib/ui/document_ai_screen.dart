@@ -82,6 +82,9 @@ class _DocumentAiScreenState extends State<DocumentAiScreen> {
 
   bool _redactPii = true;
   bool _translate = true;
+  Uint8List? _lastBytes;
+  String _lastFilename = '';
+  String? _lastSampleId;
   bool _showPasteComposer = false;
   bool _isProcessing = false;
   bool _isSynthesizingSpeech = false;
@@ -323,6 +326,9 @@ class _DocumentAiScreenState extends State<DocumentAiScreen> {
     required String filename,
     String? sampleId,
   }) async {
+    _lastBytes = bytes;
+    _lastFilename = filename;
+    _lastSampleId = sampleId;
     _player.stopAndFlush();
     setState(() {
       _isProcessing = true;
@@ -1012,7 +1018,18 @@ class _DocumentAiScreenState extends State<DocumentAiScreen> {
                                   selected: _redactPii,
                                   isDark: isDark,
                                   scheme: scheme,
-                                  onTap: () => setState(() => _redactPii = !_redactPii),
+                                  onTap: () {
+                                    setState(() => _redactPii = !_redactPii);
+                                    if (!_isProcessing && _lastBytes != null && _lastFilename.isNotEmpty) {
+                                      unawaited(
+                                        _processBytes(
+                                          bytes: _lastBytes!,
+                                          filename: _lastFilename,
+                                          sampleId: _lastSampleId,
+                                        ),
+                                      );
+                                    }
+                                  },
                                 ),
                                 if (_activeTask == DocStudioTask.parse)
                                   _DocTogglePill(
@@ -1021,7 +1038,20 @@ class _DocumentAiScreenState extends State<DocumentAiScreen> {
                                     selected: _translate,
                                     isDark: isDark,
                                     scheme: scheme,
-                                    onTap: () => setState(() => _translate = !_translate),
+                                    onTap: () {
+                                      setState(() => _translate = !_translate);
+                                      if (!_isProcessing &&
+                                          _lastBytes != null &&
+                                          _lastFilename.isNotEmpty) {
+                                        unawaited(
+                                          _processBytes(
+                                            bytes: _lastBytes!,
+                                            filename: _lastFilename,
+                                            sampleId: _lastSampleId,
+                                          ),
+                                        );
+                                      }
+                                    },
                                   ),
                               ],
                             ),

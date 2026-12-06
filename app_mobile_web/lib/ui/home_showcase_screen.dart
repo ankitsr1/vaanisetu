@@ -133,11 +133,11 @@ const List<_IndustrySpec> _kIndustries = <_IndustrySpec>[
 
 const Map<String, String> _kSdkSnippets = <String, String>{
   'Python':
-      'import requests\nresp = requests.post(\n  "https://api.vaanisetu.pages.dev/api/v1/studio/translate-text",\n  json={"text": "OPD slot confirmed", "src_lang": "en", "target_lang": "hi"}\n)\nprint(resp.json()["output_text"])',
+      'import requests\nresp = requests.post(\n  "https://vaanisetu-api.hukum-ki-tikki.workers.dev/api/v1/studio/translate-text",\n  json={"text": "OPD slot confirmed", "src_lang": "en", "target_lang": "hi"}\n)\nprint(resp.json()["output_text"])',
   'JavaScript':
-      'const ws = new WebSocket("wss://api.vaanisetu.pages.dev/v1/s2s/stream?target_lang=ta&asr_mode=transcribe");\nws.onmessage = (e) => console.log(typeof e.data === "string" ? JSON.parse(e.data) : `PCM \${e.data.byteLength}B`);',
+      'const ws = new WebSocket("wss://vaanisetu-api.hukum-ki-tikki.workers.dev/v1/s2s/stream?target_lang=ta&asr_mode=transcribe");\nws.onmessage = (e) => console.log(typeof e.data === "string" ? JSON.parse(e.data) : `PCM \${e.data.byteLength}B`);',
   'cURL':
-      'curl -X POST https://api.vaanisetu.pages.dev/api/v1/agents/auto-build \\\n  -H "Content-Type: application/json" \\\n  -d \'{"description":"Lucknow Hospital OPD desk","language":"hi"}\'',
+      'curl -X POST https://vaanisetu-api.hukum-ki-tikki.workers.dev/api/v1/agents/auto-build \\\n  -H "Content-Type: application/json" \\\n  -d \'{"description":"Lucknow Hospital OPD desk","language":"hi"}\'',
   'MCP':
       'npx vaanisetu-mcp --list-tools\n# Exposes 10 tools: translate_audio, process_document, list_agents, auto_build_agent, speech_preferences...',
   'Flutter':
