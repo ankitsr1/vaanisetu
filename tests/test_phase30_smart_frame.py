@@ -341,9 +341,29 @@ def test_smart_frame_rest_agent_mesh_and_ws_hud() -> None:
         mj = mesh_ok.json()
         assert mj["bytes_stored_on_disk"] == 0
         assert "9810012345" not in mj["answer"]
+        assert mj["answer"].startswith("[hin_Deva]")
+        assert mj["voice_cue"].startswith("[hin_Deva]")
         assert len(mj["voice_cue"]) <= 120
         assert len(mj["answer"]) <= 140
         assert bool(mj.get("audio_wav_b64"))
+
+        # Mixed-script input still translates remaining English prose when target_lang != 'en'
+        mesh_mixed = client.post(
+            "/api/v1/smart-frame/agent-mesh",
+            json={
+                "question": "Safe to reset?",
+                "target_lang": "ta",
+                "scenario": "industrial",
+                "scene_summary": "सावधानी 415V · Wait thirty seconds before reset",
+                "detected_texts": ["सावधानी 415V · Wait thirty seconds before reset"],
+                "objects": ["control_panel"],
+                "speak_answer": False,
+            },
+        )
+        assert mesh_mixed.status_code == 200
+        mmj = mesh_mixed.json()
+        assert mmj["answer"].startswith("[tam_Taml]")
+        assert mmj["voice_cue"].startswith("[tam_Taml]")
 
         # WS /api/v1/smart-frame/hud bidirectional telemetry & 256 KiB cap
         with client.websocket_connect(

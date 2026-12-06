@@ -3,7 +3,8 @@ import { Mic, ShieldCheck, Sliders, Square, Volume2, Zap } from 'lucide-react';
 import { formatLanguageDisplayName, getLanguageMeta } from '../../data/languages';
 import { DEMO_TURNS_FOR_ENGLISH, DEMO_TURNS_FOR_INDIC } from '../../data/smartFrameTranslatePresets';
 import { usePlatform } from '../../context/usePlatform';
-import { playSmartFrameTts } from './smartFrameHudHelpers';
+import { playSmartFrameTts, resolveInitialQTranslateTurn } from './smartFrameHudHelpers';
+import { SmartGlasses3DFrame } from './SmartGlasses3DFrame';
 
 interface QTranslatePillarPanelProps {
   targetLang: string;
@@ -14,7 +15,7 @@ export const QTranslatePillarPanel: React.FC<QTranslatePillarPanelProps> = ({
   targetLang,
   showDevControls,
 }) => {
-  const { api, audio, backendStatus, backendWs, toast } = usePlatform();
+  const { api, audio, backendStatus, backendWs, toast, use3D } = usePlatform();
   const [noiseShield, setNoiseShield] = useState(true);
   const [alignmentMode, setAlignmentMode] = useState<'neutral' | 'polite' | 'casual'>('neutral');
   const [listening, setListening] = useState(false);
@@ -35,24 +36,7 @@ export const QTranslatePillarPanel: React.FC<QTranslatePillarPanelProps> = ({
     };
   }, [audio]);
 
-  const activeTurn = turn ?? (() => {
-    if (targetLang === 'en') {
-      const sample = DEMO_TURNS_FOR_ENGLISH[0];
-      return {
-        srcTag: 'Hindi · Auto-LID',
-        src: sample.text,
-        tx: sample.enFallback,
-        metrics: 'Noise Shield ON · CT2 INT8 · 0 B Disk',
-      };
-    }
-    const sample = DEMO_TURNS_FOR_INDIC[0];
-    return {
-      srcTag: 'English · Auto-LID',
-      src: sample.text,
-      tx: sample.previewByLang[targetLang] ?? `${langName}: ${sample.text}`,
-      metrics: 'Noise Shield ON · CT2 INT8 · 0 B Disk',
-    };
-  })();
+  const activeTurn = turn ?? resolveInitialQTranslateTurn(targetLang, langName);
 
   const runDemoTurn = async (srcText: string, srcLang: string, enFallback: string, srcLabel: string) => {
     audio.ensureContext();
@@ -205,7 +189,7 @@ export const QTranslatePillarPanel: React.FC<QTranslatePillarPanelProps> = ({
         </div>
       </div>
 
-      <div className="grid gap-5 lg:grid-cols-[0.9fr_1.1fr]">
+      <div className="grid gap-5 lg:grid-cols-[0.78fr_1.22fr]">
         <div className="rounded-2xl border p-5" style={{ backgroundColor: 'var(--bg-subtle)', borderColor: 'var(--border-hairline)' }}>
           <div className="mb-3 text-xs font-extrabold uppercase tracking-wider" style={{ color: 'var(--brand-saffron)' }}>
             Step 2 · Speak or Tap Instant Demo
@@ -251,42 +235,48 @@ export const QTranslatePillarPanel: React.FC<QTranslatePillarPanelProps> = ({
           </div>
         </div>
 
-        <div className="grid gap-3">
-          <div className="rounded-2xl border p-4" style={{ backgroundColor: 'var(--bg-subtle)', borderColor: 'var(--border-hairline)' }}>
-            <div className="mb-1 text-[11px] font-extrabold uppercase tracking-wider" style={{ color: 'var(--ink-muted)' }}>
-              Step 3A · Heard ({activeTurn.srcTag})
-            </div>
-            <p className="indic-safe text-sm font-semibold" style={{ color: 'var(--ink-secondary)' }}>
-              {activeTurn.src}
-            </p>
-          </div>
-
-          <div className="rounded-2xl border p-4" style={{ backgroundColor: 'var(--bg-subtle)', borderColor: 'var(--brand-saffron)' }}>
-            <div className="mb-1.5 flex items-center justify-between gap-2">
-              <span className="text-[11px] font-extrabold uppercase tracking-wider" style={{ color: 'var(--brand-emerald)' }}>
-                Step 3B · Live Translated Output · {langName}
-              </span>
-              <button
-                type="button"
-                data-testid="qtranslate-play-voice-btn"
-                disabled={speakingVoice}
-                onClick={() => void playActiveOutputVoice()}
-                className="inline-flex items-center gap-1 rounded-full px-3 py-1 text-[11px] font-bold transition-[opacity]"
-                style={{ backgroundColor: 'var(--brand-emerald-soft)', color: 'var(--brand-emerald)' }}
-              >
-                <Volume2 className="h-3.5 w-3.5" /> {speakingVoice ? 'Speaking...' : 'Play 24 kHz Voice'}
-              </button>
-            </div>
-            <p className="indic-safe text-base font-extrabold sm:text-lg" style={{ color: 'var(--ink-primary)' }}>
-              {activeTurn.tx}
-            </p>
-            {showDevControls && (
-              <div className="font-mono-tabular mt-2 text-[11px]" style={{ color: 'var(--ink-muted)' }}>
-                {activeTurn.metrics}
+        <SmartGlasses3DFrame
+          pillar="q-translate"
+          targetLangLabel={langName}
+          enable3D={use3D}
+          isActiveStream={listening || busy}
+          statusBadge={showDevControls ? activeTurn.metrics : '0 B Disk · Own Models'}
+          rightLensSlot={
+            <div className="flex h-full flex-col justify-between gap-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-mono text-[11px] font-extrabold uppercase tracking-wider text-emerald-300">
+                  Right Lens · {langName}
+                </span>
+                <button
+                  type="button"
+                  data-testid="qtranslate-play-voice-btn"
+                  disabled={speakingVoice}
+                  onClick={() => void playActiveOutputVoice()}
+                  className="inline-flex items-center gap-1 whitespace-nowrap rounded-full bg-emerald-500/20 px-3 py-1 text-[11px] font-bold text-emerald-200 transition hover:bg-emerald-500/30"
+                >
+                  <Volume2 className="h-3.5 w-3.5 shrink-0" /> {speakingVoice ? 'Speaking...' : 'Play 24 kHz Voice'}
+                </button>
               </div>
-            )}
+              <p className="indic-safe text-base font-extrabold leading-relaxed text-white sm:text-lg">{activeTurn.tx}</p>
+              <div className="font-mono text-[10px] text-amber-200/80">Step 3B · Live Translated Holographic Subtitle</div>
+            </div>
+          }
+        >
+          <div className="flex h-full flex-col justify-between gap-3">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-mono text-[11px] font-extrabold uppercase tracking-wider text-sky-300">
+                Left Lens · Heard ({activeTurn.srcTag})
+              </span>
+              <span className="flex items-end gap-0.5" aria-hidden="true">
+                {[10, 16, 12, 18, 9].map((h, i) => (
+                  <span key={i} className={`w-1 rounded-full bg-sky-400/80 ${listening || busy ? 'animate-pulse' : ''}`} style={{ height: `${h}px` }} />
+                ))}
+              </span>
+            </div>
+            <p className="indic-safe text-sm font-semibold leading-relaxed text-slate-100">{activeTurn.src}</p>
+            <div className="font-mono text-[10px] text-slate-400">Step 3A · Silero VAD + Auto-LID Waveguide</div>
           </div>
-        </div>
+        </SmartGlasses3DFrame>
       </div>
     </div>
   );

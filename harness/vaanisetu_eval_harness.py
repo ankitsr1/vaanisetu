@@ -1,4 +1,4 @@
-"""VaaniSetu 24-Gate Autonomous Evaluation, Security & Release Readiness Harness.
+"""VaaniSetu 25-Gate Autonomous Evaluation, Security & Release Readiness Harness.
 
 Gates:
   1. Static analysis (`ruff`), zero-warning `pytest`, and repo footprint (< 20 MB tracked source).
@@ -642,6 +642,7 @@ class VaaniSetuEvalHarness:
             self.gate_22_smart_ai_frame_multimodal_and_ar_hud(),
             self.gate_23_guided_ux_and_3_pillar_smart_frame(),
             self.gate_24_mobile_smart_frame_and_bridge_parity(),
+            self.gate_25_3d_smart_glasses_and_full_localization(),
         ]
         final_report = HarnessReport(
             mode=self.mode,
@@ -2636,12 +2637,7 @@ class VaaniSetuEvalHarness:
             "DEFAULT_PUBLIC_API_HTTP" in origin_ts
             and "DEFAULT_PUBLIC_API_ORIGIN" in mcp_js
             and "112+ Widget/Unit Tests" in ci_yml
-            and (
-                "21-Gate" in ci_yml
-                or "22-Gate" in ci_yml
-                or "23-Gate" in ci_yml
-                or "24-Gate" in ci_yml
-            )
+            and bool(re.search(r"(?:2[1-9]|3\d)-Gate", ci_yml))
             and qr_ts.is_file()
             and bridge_tsx.is_file()
             and len(bridge_tsx.read_text(encoding="utf-8").splitlines()) < 300
@@ -3259,10 +3255,128 @@ class VaaniSetuEvalHarness:
             },
         )
 
+    def gate_25_3d_smart_glasses_and_full_localization(self) -> GateResult:
+        """Gate 25: 3D Smart Eyeglasses HUD across 3 Pillars & Full Indic Output Localization."""
+        t0 = time.perf_counter()
+        web_src = self.repo_root / "web_platform" / "src"
+        sf_dir = web_src / "components" / "smartframe"
+        glasses_file = sf_dir / "SmartGlasses3DFrame.tsx"
+        loc_file = web_src / "data" / "smartFrameLocalizedCopy.ts"
+        q_tx = sf_dir / "QTranslatePillarPanel.tsx"
+        q_vis = sf_dir / "QVisionPillarPanel.tsx"
+        hud_vp = sf_dir / "ArHudViewport.tsx"
+        mesh_sb = sf_dir / "SmartFrameMeshSidebar.tsx"
+        helpers = sf_dir / "smartFrameHudHelpers.ts"
+        sf_page = web_src / "pages" / "SmartFramePage.tsx"
+        footer = web_src / "components" / "Footer.tsx"
+        mobile_ci = (self.repo_root / ".github" / "workflows" / "build_mobile.yml").read_text(
+            encoding="utf-8"
+        )
+
+        glasses_txt = glasses_file.read_text(encoding="utf-8") if glasses_file.is_file() else ""
+        loc_txt = loc_file.read_text(encoding="utf-8") if loc_file.is_file() else ""
+        q_tx_txt = q_tx.read_text(encoding="utf-8") if q_tx.is_file() else ""
+        q_vis_txt = q_vis.read_text(encoding="utf-8") if q_vis.is_file() else ""
+        hud_txt = hud_vp.read_text(encoding="utf-8") if hud_vp.is_file() else ""
+        mesh_txt = mesh_sb.read_text(encoding="utf-8") if mesh_sb.is_file() else ""
+        helpers_txt = helpers.read_text(encoding="utf-8") if helpers.is_file() else ""
+        footer_txt = footer.read_text(encoding="utf-8") if footer.is_file() else ""
+
+        smart_glasses_3d_ok = (
+            glasses_file.is_file()
+            and len(glasses_txt.splitlines()) < 260
+            and 'data-testid="smart-glasses-3d-frame"' in glasses_txt
+            and 'data-testid="toggle-glasses-frame-btn"' in glasses_txt
+            and "prefers-reduced-motion" in glasses_txt
+            and "dark:" in glasses_txt
+            and "https://" not in glasses_txt
+            and "<SmartGlasses3DFrame" in q_tx_txt
+            and "<SmartGlasses3DFrame" in q_vis_txt
+            and "<SmartGlasses3DFrame" in hud_txt
+        )
+
+        all_sf_modular_ok = all(
+            len(p.read_text(encoding="utf-8").splitlines()) < 300
+            for p in (sf_page, *sorted(sf_dir.glob("*.ts*")))
+        )
+
+        # Verify Hindi/Tamil/Telugu insights exist in localized catalog (zero English-only fallback)
+        hi_match = re.search(r"hi:\s*'([^']+)'", loc_txt)
+        ta_match = re.search(r"ta:\s*'([^']+)'", loc_txt)
+        te_match = re.search(r"te:\s*'([^']+)'", loc_txt)
+        full_localization_ok = (
+            loc_file.is_file()
+            and "resolveLocalizedScenarioInsight" in loc_txt
+            and "resolveLocalizedChipReply" in loc_txt
+            and "useLocalizedScenarioCopy" in helpers_txt
+            and "useLocalizedScenarioCopy" in q_vis_txt
+            and "useLocalizedScenarioCopy" in mesh_txt
+            and "localizedInsight" in q_vis_txt
+            and "localizedInsight" in mesh_txt
+            and bool(hi_match and any("\u0900" <= c <= "\u097f" for c in hi_match.group(1)))
+            and bool(ta_match and any("\u0b80" <= c <= "\u0bff" for c in ta_match.group(1)))
+            and bool(te_match and any("\u0c00" <= c <= "\u0c7f" for c in te_match.group(1)))
+        )
+
+        be_sf_txt = (
+            self.repo_root / "backend" / "pipeline" / "smart_frame.py"
+        ).read_text(encoding="utf-8")
+        backend_cue_localization_ok = "_translate_wearable_cue" in be_sf_txt
+
+        ui_sources = [
+            p for p in web_src.rglob("*.ts*") if p.is_file() and "__tests__" not in p.parts
+        ]
+        jsx_bt_re = re.compile(rf">[^<>\n{{}}]*{chr(96)}[^<>\n{{}}]*<")
+        prop_bt_re = re.compile(
+            rf'(placeholder|label|title|shortLabel|subtitle|summary|desc|cta)\s*[:=]\s*("[^"\n]*{chr(96)}[^"\n]*"|\'[^\'\n]*{chr(96)}[^\'\n]*\')'
+        )
+        zero_backtick_ok = all(
+            not jsx_bt_re.search(line) and not prop_bt_re.search(line)
+            for p in ui_sources
+            for line in p.read_text(encoding="utf-8").splitlines()
+        ) and all(
+            f"\\{chr(96)}" not in txt
+            for txt in (glasses_txt, loc_txt, q_tx_txt, q_vis_txt, hud_txt, mesh_txt)
+        )
+        web_v26_and_freeze_ok = (
+            "v2.6.0-web" in footer_txt
+            and "branches:" not in mobile_ci
+            and "tags:" in mobile_ci
+            and zero_backtick_ok
+        )
+
+        passed = all(
+            (
+                smart_glasses_3d_ok,
+                all_sf_modular_ok,
+                full_localization_ok,
+                backend_cue_localization_ok,
+                web_v26_and_freeze_ok,
+            )
+        )
+        return GateResult(
+            gate_id="gate_25",
+            name="3D Animated Smart Eyeglasses HUD & Full Indic Output Localization",
+            passed=passed,
+            duration_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+            summary=(
+                f"glasses_3d={smart_glasses_3d_ok}, mod={all_sf_modular_ok}, "
+                f"loc={full_localization_ok}, be_cue={backend_cue_localization_ok}, "
+                f"v26_freeze={web_v26_and_freeze_ok}"
+            ),
+            details={
+                "smart_glasses_3d_ok": smart_glasses_3d_ok,
+                "all_sf_modular_ok": all_sf_modular_ok,
+                "full_localization_ok": full_localization_ok,
+                "backend_cue_localization_ok": backend_cue_localization_ok,
+                "web_v26_and_freeze_ok": web_v26_and_freeze_ok,
+            },
+        )
+
 
 def build_cli_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Run VaaniSetu Google-grade 24-gate evaluation & security harness."
+        description="Run VaaniSetu Google-grade 25-gate evaluation & security harness."
     )
     parser.add_argument("--mode", choices=["local", "live"], default="local")
     parser.add_argument("--backend-url", default="")

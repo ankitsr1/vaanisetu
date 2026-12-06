@@ -685,6 +685,37 @@ def analyze_ar_frame(
 MAX_WEARABLE_CUE_SOURCE_CHARS = 90
 MAX_WEARABLE_VOICE_CHARS = 95
 _TTS_PLACEHOLDER_RE = re.compile(r"\[REDACTED[^\]]*\]", re.IGNORECASE)
+_ASCII_LOWER_WORD_RE = re.compile(r"\b[a-z]{3,}\b")
+
+
+def _translate_wearable_cue(
+    text: str,
+    *,
+    tgt_lang_code: str,
+    tgt_flores: str,
+    mt_stage: BaseMT | None,
+    tone_adapter: RegisterToneAdapter,
+) -> str:
+    """Translate wearable answer cues reliably across pure-English and mixed-script inputs."""
+    if mt_stage is None or not text.strip():
+        return text
+    scrubbed = _TTS_PLACEHOLDER_RE.sub("", text)
+    src_flores = detect_script_flores(scrubbed)
+    has_mixed_english = tgt_lang_code != "en" and bool(_ASCII_LOWER_WORD_RE.search(scrubbed))
+    if src_flores == tgt_flores and not has_mixed_english:
+        return text
+    effective_src = "eng_Latn" if (src_flores == tgt_flores and has_mixed_english) else src_flores
+    return DocumentAIProcessor._translate_single_segment_with_adapter(
+        tone_adapter=tone_adapter,
+        text=text,
+        mt_stage=mt_stage,
+        src_flores=effective_src,
+        tgt_flores=tgt_flores,
+        domain="general",
+        cache={},
+        budget=[4],
+        deadline=time.perf_counter() + 4.0,
+    )
 
 
 def _clamp_clean_cue(text: str, *, max_chars: int) -> str:
@@ -760,22 +791,18 @@ def invoke_wearable_agent_mesh(
     concise_source = _clamp_clean_cue(lead_span, max_chars=MAX_WEARABLE_CUE_SOURCE_CHARS)
     concise_source = normalize_redacted_placeholders(redact_document_pii(concise_source)[0])
 
-    src_flores = detect_script_flores(concise_source)
-    if mt_stage is not None and src_flores != tgt_lang.flores_code:
-        answer_tx = DocumentAIProcessor._translate_single_segment_with_adapter(
-            tone_adapter=shared_tone,
-            text=concise_source,
-            mt_stage=mt_stage,
-            src_flores=src_flores,
-            tgt_flores=tgt_lang.flores_code,
-            domain="general",
-            cache={},
-            budget=[4],
-            deadline=time.perf_counter() + 4.0,
-        )
-        answer_tx = normalize_redacted_placeholders(redact_document_pii(answer_tx)[0])
-    else:
-        answer_tx = concise_source
+    translated_cue = _translate_wearable_cue(
+        concise_source,
+        tgt_lang_code=tgt_lang.code,
+        tgt_flores=tgt_lang.flores_code,
+        mt_stage=mt_stage,
+        tone_adapter=shared_tone,
+    )
+    answer_tx = (
+        normalize_redacted_placeholders(redact_document_pii(translated_cue)[0])
+        if mt_stage is not None
+        else concise_source
+    )
 
     voice_cue = _clamp_clean_cue(answer_tx, max_chars=MAX_WEARABLE_VOICE_CHARS)
     tts_spoken = _TTS_PLACEHOLDER_RE.sub("masked", voice_cue)

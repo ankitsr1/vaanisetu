@@ -1,8 +1,11 @@
 import React, { useState } from 'react';
 import { Camera, CameraOff, Eye, Layers, Mic, Radio, ScanLine, ShieldCheck, Sparkles } from 'lucide-react';
 import { formatLanguageBadge, formatLanguageDisplayName } from '../../data/languages';
-import { SMART_FRAME_SCENARIOS, SmartFrameScenarioSpec } from '../../data/smartFrameScenarios';
+import { SmartFrameScenarioSpec } from '../../data/smartFrameScenarios';
 import { SmartFrameAnalysisResponse, SmartFrameAnchor } from '../../lib/apiClient';
+import { usePlatform } from '../../context/usePlatform';
+import { SmartFrameScenarioStrip } from './SmartFramePillarTabs';
+import { SmartGlasses3DFrame } from './SmartGlasses3DFrame';
 import { useSmartFrameHudController } from './useSmartFrameHudController';
 
 interface ArHudViewportProps {
@@ -28,6 +31,7 @@ export const ArHudViewport: React.FC<ArHudViewportProps> = ({
   onPushSyncLog,
   showDevControls = false,
 }) => {
+  const { use3D } = usePlatform();
   const [layers, setLayers] = useState({
     subtitles: true,
     signage: true,
@@ -143,44 +147,55 @@ export const ArHudViewport: React.FC<ArHudViewportProps> = ({
         </div>
       </div>
 
-      {/* Balanced 6-Scenario Switcher Grid — non-truncated <=14-char labels */}
-      <div className="mb-3 grid grid-cols-2 gap-1.5 sm:grid-cols-3 lg:grid-cols-6">
-        {SMART_FRAME_SCENARIOS.map((sc) => {
-          const active = sc.id === scenario.id;
-          return (
-            <button
-              key={sc.id}
-              type="button"
-              onClick={() => onSelectScenario(sc.id)}
-              className="whitespace-nowrap rounded-xl border px-2 py-1.5 text-center text-[11px] font-bold transition-[transform,border-color,box-shadow,opacity]"
-              style={{
-                backgroundColor: active ? 'var(--brand-saffron)' : 'var(--bg-subtle)',
-                borderColor: active ? 'var(--brand-saffron)' : 'var(--border-hairline)',
-                color: active ? '#FFFFFF' : 'var(--ink-secondary)',
-              }}
-            >
-              {sc.shortLabel}
-            </button>
-          );
-        })}
-      </div>
+      <SmartFrameScenarioStrip activeId={scenario.id} compact onSelect={onSelectScenario} />
 
-      {/* Cohesive Optical Glass AR Viewfinder */}
-      <div
-        data-testid="ar-optical-viewfinder"
-        className="relative aspect-[16/9] max-h-[440px] w-full overflow-hidden rounded-2xl border bg-[#091122]"
-        style={{ borderColor: 'rgba(56, 189, 248, 0.35)' }}
+      {/* 3D Smart AI Eyeglasses Projection for Q-AR Nexus™ */}
+      <SmartGlasses3DFrame
+        pillar="q-ar-nexus"
+        targetLangLabel={langShortLabel}
+        enable3D={use3D}
+        isLiveCamera={cameraActive}
+        isActiveStream={wsConnected || localScanning}
+        statusBadge={showDevControls ? 'SECURE_VOX_V2 · 60 FPS' : '6-DoF Retinal HUD · 0 B Disk'}
+        footerSlot={
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+            {showDevControls ? (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="inline-flex items-center gap-1 font-bold text-slate-300">
+                  <Layers className="h-3.5 w-3.5" /> HUD Layers:
+                </span>
+                {([['subtitles', 'Subtitles'], ['signage', 'Signage Translation'], ['objects', 'Object Anchors'], ['cues', 'Spatial Cues'], ['piiMask', 'DPDP PII Mask']] as const).map(([key, label]) => (
+                  <button
+                    key={key}
+                    type="button"
+                    onClick={() => setLayers((prev) => ({ ...prev, [key]: !prev[key] }))}
+                    className={`rounded-lg border px-2.5 py-1 text-[11px] font-bold ${
+                      layers[key]
+                        ? 'border-sky-400/50 bg-sky-500/20 text-sky-200'
+                        : 'border-white/15 bg-white/5 text-slate-400'
+                    }`}
+                  >
+                    {layers[key] ? '✓ ' : ''}{label}
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <span className="text-[11px] font-semibold text-slate-300">
+                All overlays active (subtitles, signage, spatial alerts, PII privacy shield)
+              </span>
+            )}
+            <span className="font-mono-tabular inline-flex items-center gap-1 text-[11px] font-bold text-emerald-400">
+              <ShieldCheck className="h-3.5 w-3.5" /> <Eye className="h-3.5 w-3.5" /> RAM-Only 0 B Disk
+            </span>
+          </div>
+        }
       >
-        <video ref={videoRef} muted playsInline className={`h-full w-full object-cover ${cameraActive ? 'block' : 'hidden'}`} />
-        <canvas ref={canvasRef} width={960} height={540} className={`h-full w-full object-cover ${cameraActive ? 'hidden' : 'block'}`} />
-
-        {/* Subtle Corner Reticles */}
-        <div className="pointer-events-none absolute inset-2.5">
-          <div className="absolute left-0 top-0 h-4 w-4 border-l-2 border-t-2 border-cyan-400/75" />
-          <div className="absolute right-0 top-0 h-4 w-4 border-r-2 border-t-2 border-cyan-400/75" />
-          <div className="absolute bottom-0 left-0 h-4 w-4 border-b-2 border-l-2 border-cyan-400/75" />
-          <div className="absolute bottom-0 right-0 h-4 w-4 border-b-2 border-r-2 border-cyan-400/75" />
-        </div>
+        <div
+          data-testid="ar-optical-viewfinder"
+          className="relative aspect-[16/9] max-h-[440px] w-full overflow-hidden rounded-xl bg-[#091122]"
+        >
+          <video ref={videoRef} muted playsInline className={`h-full w-full object-cover ${cameraActive ? 'block' : 'hidden'}`} />
+          <canvas ref={canvasRef} width={960} height={540} className={`h-full w-full object-cover ${cameraActive ? 'hidden' : 'block'}`} />
 
         {/* Dedicated Top HUD Header Strip — Prevents Collision With Borders or anc_01 */}
         <div className="pointer-events-none absolute inset-x-4 top-3 flex items-center justify-between gap-2">
@@ -258,40 +273,8 @@ export const ArHudViewport: React.FC<ArHudViewportProps> = ({
             <p className="indic-safe text-xs font-extrabold text-white sm:text-sm">{liveSubtitle.tx}</p>
           </div>
         )}
-      </div>
-
-      {/* Layer Controls (Progressive Disclosure) + Always-On Privacy Badge */}
-      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs">
-        {showDevControls ? (
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="inline-flex items-center gap-1 font-bold" style={{ color: 'var(--ink-muted)' }}>
-              <Layers className="h-3.5 w-3.5" /> HUD Layers:
-            </span>
-            {([['subtitles', 'Subtitles'], ['signage', 'Signage Translation'], ['objects', 'Object Anchors'], ['cues', 'Spatial Cues'], ['piiMask', 'DPDP PII Mask']] as const).map(([key, label]) => (
-              <button
-                key={key}
-                type="button"
-                onClick={() => setLayers((prev) => ({ ...prev, [key]: !prev[key] }))}
-                className="rounded-lg border px-2.5 py-1 text-[11px] font-bold"
-                style={{
-                  backgroundColor: layers[key] ? 'var(--brand-blue-soft)' : 'var(--bg-subtle)',
-                  borderColor: layers[key] ? 'rgba(37, 99, 235, 0.35)' : 'var(--border-hairline)',
-                  color: layers[key] ? 'var(--brand-blue)' : 'var(--ink-muted)',
-                }}
-              >
-                {layers[key] ? '✓ ' : ''}{label}
-              </button>
-            ))}
-          </div>
-        ) : (
-          <span className="text-[11px] font-semibold" style={{ color: 'var(--ink-muted)' }}>
-            All overlays active (subtitles, signage, spatial alerts, PII privacy shield)
-          </span>
-        )}
-        <span className="font-mono-tabular inline-flex items-center gap-1 text-[11px] font-bold" style={{ color: 'var(--brand-emerald)' }}>
-          <ShieldCheck className="h-3.5 w-3.5" /> <Eye className="h-3.5 w-3.5" /> RAM-Only 0 B Disk
-        </span>
-      </div>
+        </div>
+      </SmartGlasses3DFrame>
     </div>
   );
 };

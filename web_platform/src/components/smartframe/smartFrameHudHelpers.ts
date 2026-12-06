@@ -1,9 +1,158 @@
+import { useEffect, useState } from 'react';
 import { formatLanguageDisplayName, LanguageMeta } from '../../data/languages';
 import {
+  LOCALIZED_SCENARIO_COPY,
+  resolveLocalizedChipReply,
+  resolveLocalizedScenarioInsight,
+} from '../../data/smartFrameLocalizedCopy';
+import {
+  SmartFrameScenarioId,
   SmartFrameScenarioSpec,
   drawScenarioCanvas,
+  resolveScenarioAnchorTranslation,
 } from '../../data/smartFrameScenarios';
+import {
+  DEMO_TURNS_FOR_ENGLISH,
+  DEMO_TURNS_FOR_INDIC,
+  SCENARIO_ENRICHMENTS,
+} from '../../data/smartFrameTranslatePresets';
+import { usePlatform } from '../../context/usePlatform';
 import type { SmartFrameAnalysisResponse, SmartFrameAnchor } from '../../lib/apiClient';
+
+export function resolveInitialQTranslateTurn(targetLang: string, langName: string): {
+  srcTag: string;
+  src: string;
+  tx: string;
+  metrics: string;
+} {
+  if (targetLang.trim().toLowerCase() === 'en') {
+    const sample = DEMO_TURNS_FOR_ENGLISH[0];
+    return {
+      srcTag: 'Hindi · Auto-LID',
+      src: sample.text,
+      tx: sample.enFallback,
+      metrics: 'Noise Shield ON · CT2 INT8 · 0 B Disk',
+    };
+  }
+  const sample = DEMO_TURNS_FOR_INDIC[0];
+  return {
+    srcTag: 'English · Auto-LID',
+    src: sample.text,
+    tx: sample.previewByLang[targetLang] ?? `${langName}: ${sample.text}`,
+    metrics: 'Noise Shield ON · CT2 INT8 · 0 B Disk',
+  };
+}
+
+export function useLocalizedScenarioCopy(
+  scenarioId: SmartFrameScenarioId,
+  targetLang: string,
+): {
+  localizedInsight: string;
+  resolveChipAnswer: (question: string, englishFallback: string) => string;
+} {
+  const { api, backendStatus } = usePlatform();
+  const [liveState, setLiveState] = useState<{
+    key: string;
+    insight: string;
+    replies: Record<string, string>;
+  } | null>(null);
+
+  const code = targetLang.trim().toLowerCase();
+  const key = `${scenarioId}:${code}`;
+  const entry = LOCALIZED_SCENARIO_COPY[scenarioId];
+  const hasStatic = Boolean(entry?.insights[code as keyof typeof entry.insights]);
+
+  useEffect(() => {
+    if (backendStatus !== 'live' || hasStatic || code === 'en') return;
+    const englishInsight = SCENARIO_ENRICHMENTS[scenarioId]?.insight || '';
+    if (!englishInsight) return;
+
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      const translateAll = async () => {
+        try {
+          const insRes = await api.translateStudioText(
+            {
+              text: englishInsight,
+              src_lang: 'en',
+              target_lang: code,
+              mode: 'translate',
+              domain: 'general',
+              tone: 'neutral',
+            },
+            controller.signal,
+          );
+          const chips = SCENARIO_ENRICHMENTS[scenarioId]?.chips ?? [];
+          const replyPairs = await Promise.all(
+            chips.map(async (chip) => {
+              const r = await api.translateStudioText(
+                {
+                  text: chip.previewReply,
+                  src_lang: 'en',
+                  target_lang: code,
+                  mode: 'translate',
+                  domain: 'general',
+                  tone: 'neutral',
+                },
+                controller.signal,
+              );
+              return [chip.question, r.output_text || chip.previewReply] as const;
+            }),
+          );
+          if (!controller.signal.aborted) {
+            setLiveState({
+              key,
+              insight: insRes.output_text || englishInsight,
+              replies: Object.fromEntries(replyPairs),
+            });
+          }
+        } catch {
+          // Keep synchronous catalog fallback cleanly
+        }
+      };
+      void translateAll();
+    }, 100);
+
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [api, backendStatus, code, hasStatic, key, scenarioId]);
+
+  const activeOverride = liveState?.key === key ? liveState : null;
+  const localizedInsight = resolveLocalizedScenarioInsight(
+    scenarioId,
+    code,
+    activeOverride?.insight,
+  );
+  const resolveChipAnswer = (question: string, englishFallback: string): string =>
+    resolveLocalizedChipReply(
+      scenarioId,
+      question,
+      code,
+      englishFallback,
+      activeOverride?.replies[question],
+    );
+
+  return { localizedInsight, resolveChipAnswer };
+}
+
+export function buildQVisionPreviewAnchors(
+  scenario: SmartFrameScenarioSpec,
+  targetLang: string,
+  langMeta: LanguageMeta,
+): SmartFrameAnchor[] {
+  const enrich = SCENARIO_ENRICHMENTS[scenario.id];
+  const isEnglishTarget = targetLang.trim().toLowerCase() === 'en';
+  return scenario.anchors.map((a, idx) => ({
+    anchor_id: a.anchor_id,
+    bbox: a.bbox,
+    source_text: isEnglishTarget ? enrich.indicSources[idx] ?? a.source_text : a.source_text,
+    translated_text: resolveScenarioAnchorTranslation(a, targetLang, langMeta),
+    confidence: 0.96,
+    z_depth_m: a.z_depth_m,
+  }));
+}
 
 export async function playSmartFrameTts(opts: {
   text: string;

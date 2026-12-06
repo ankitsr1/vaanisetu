@@ -212,10 +212,10 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.2.0-web)', () => {
     unmount();
   });
 
-  it('verifies v2.5 release badge in footer, navbar banner & 4-Task Home Quick Launcher', async () => {
+  it('verifies v2.6 release badge in footer, navbar banner & 4-Task Home Quick Launcher', async () => {
     const { unmount } = renderAt('/');
-    expect(screen.getByText(/VaaniSetu Sovereign Stack v2\.5/i)).toBeInTheDocument();
-    expect(screen.getByText(/v2\.5\.0-web/i)).toBeInTheDocument();
+    expect(screen.getByText(/VaaniSetu Sovereign Stack v2\.6/i)).toBeInTheDocument();
+    expect(screen.getByText(/v2\.6\.0-web/i)).toBeInTheDocument();
     const launcher = screen.getByTestId('home-quick-launcher');
     expect(launcher.textContent).toContain('What Would You Like To Do?');
     expect(launcher.textContent).toContain('Translate Live Speech');
@@ -971,47 +971,65 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.2.0-web)', () => {
     unmount();
   });
 
-  it('renders 3 interactive Smart AI Frame Pillar tabs, progressive disclosure & zero English echo', async () => {
+  it('renders 3D Smart Eyeglasses Frame across 3 pillars, toggles Flat/3D View & localizes Hindi outputs', async () => {
     const { unmount: uRedirect } = renderAt('/smart-glass.html');
     expect(await screen.findByText(/Q-Translate AI™ · Q-Vision AI™ · Q-AR Nexus™/i)).toBeInTheDocument();
     uRedirect();
 
     const { unmount: uDeepLink } = renderAt('/products/smart-frame?pillar=q-vision');
     expect(await screen.findByTestId('qvision-pillar-panel')).toBeInTheDocument();
+    expect(screen.getByTestId('smart-glasses-3d-frame')).toBeInTheDocument();
     uDeepLink();
 
     const { unmount } = renderAt('/products/smart-frame');
     expect(await screen.findByTestId('qtranslate-pillar-panel')).toBeInTheDocument();
+    expect(screen.getByTestId('smart-glasses-3d-frame')).toBeInTheDocument();
     expect(screen.getByTestId('qtranslate-play-voice-btn')).toBeInTheDocument();
     expect(document.body.textContent).not.toContain('))');
     expect(screen.getByTestId('pillar-tab-q-translate')).toBeInTheDocument();
     expect(screen.getByTestId('pillar-tab-q-vision')).toBeInTheDocument();
     expect(screen.getByTestId('pillar-tab-q-ar-nexus')).toBeInTheDocument();
 
+    // Verify 1-tap toggle between Flat View & 3D Glasses View
+    const toggleGlassesBtn = screen.getByTestId('toggle-glasses-frame-btn');
+    expect(toggleGlassesBtn.textContent).toContain('Flat View');
+    fireEvent.click(toggleGlassesBtn);
+    expect(screen.getByTestId('toggle-glasses-frame-btn').textContent).toContain('3D Glasses View');
+    fireEvent.click(screen.getByTestId('toggle-glasses-frame-btn'));
+    expect(screen.getByTestId('toggle-glasses-frame-btn').textContent).toContain('Flat View');
+
     // Progressive disclosure hides Pro telemetry by default
     expect(screen.queryByTestId('ar-cog-sync-log')).not.toBeInTheDocument();
 
-    // Pillar 2 (Q-Vision AI™): non-truncated <=16 char pills + Contextual Grounding + live/preview scan
+    // Switch to Hindi (हिन्दी) and prove ZERO English-only grounding leak across Q-Vision & Q-AR Nexus
+    const langSelect = screen.getByLabelText('Smart Frame target language') as HTMLSelectElement;
+    fireEvent.change(langSelect, { target: { value: 'hi' } });
+    expect(screen.getByTestId('smart-glasses-3d-frame').textContent).toContain('तीन दिनों तक भोजन के बाद');
+
+    // Pillar 2 (Q-Vision AI™): 3D visor + non-truncated pills + Hindi Contextual Grounding
     fireEvent.click(screen.getByTestId('pillar-tab-q-vision'));
     expect(await screen.findByTestId('qvision-pillar-panel')).toBeInTheDocument();
+    expect(screen.getByTestId('smart-glasses-3d-frame')).toBeInTheDocument();
     expect(screen.getByTestId('qvision-contextual-insight').textContent).toContain('Contextual Grounding');
+    expect(screen.getByTestId('qvision-contextual-insight').textContent).toContain('सुरक्षा सारांश');
     expect(screen.getByRole('button', { name: 'Hospital OPD' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'GST Logistics' })).toBeInTheDocument();
     fireEvent.click(screen.getByTestId('qvision-scan-btn'));
 
-    // Pillar 3 (Q-AR Nexus™): scenario-dynamic quick chips + cross-language English subtitles + seeded insight
+    // Pillar 3 (Q-AR Nexus™): 3D visor + Hindi seeded & chip GROUNDED answers + scenario-dynamic quick chips
     fireEvent.click(screen.getByTestId('pillar-tab-q-ar-nexus'));
     expect(await screen.findByTestId('ar-optical-viewfinder')).toBeInTheDocument();
+    expect(screen.getByTestId('smart-glasses-3d-frame')).toBeInTheDocument();
     expect(screen.queryByTestId('ar-cog-sync-log')).not.toBeInTheDocument();
     expect(screen.getByTestId('smart-frame-quick-chips').textContent).toContain('Is 4.8 BAR normal?');
-    expect(screen.getByTestId('smart-frame-mesh-answer').textContent).toContain('415V lockout');
+    expect(screen.getByTestId('smart-frame-mesh-answer').textContent).toContain('सुरक्षा सारांश');
     expect(screen.getByTestId('smart-frame-city-presets').textContent).toContain('Kanpur');
     expect(document.body.textContent).not.toContain('`VS-XXXX`');
     expect(document.body.textContent).not.toContain('English (India) (English)');
 
-    const langSelect = screen.getByLabelText('Smart Frame target language') as HTMLSelectElement;
     fireEvent.change(langSelect, { target: { value: 'en' } });
     expect(screen.getByText(/Step 1B · Output Language · English \(India\)/i)).toBeInTheDocument();
+    expect(screen.getByTestId('smart-frame-mesh-answer').textContent).toContain('415V lockout');
     const hudText = screen.getByTestId('ar-optical-viewfinder').textContent ?? '';
     expect(hudText).toContain('Hindi · Auto-LID');
     expect(hudText).toContain('मेन ब्रेकर बंद कर दिया गया है');

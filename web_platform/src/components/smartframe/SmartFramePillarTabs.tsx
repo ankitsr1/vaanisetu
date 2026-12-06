@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { AudioLines, Camera, Eye, Layers, MessageSquare, Mic, SlidersHorizontal, Sparkles } from 'lucide-react';
+import { SMART_FRAME_SCENARIOS, SmartFrameScenarioId } from '../../data/smartFrameScenarios';
 
 export type SmartFramePillar = 'q-translate' | 'q-vision' | 'q-ar-nexus';
 
@@ -189,3 +190,33 @@ export const SmartFramePillarTabs: React.FC<SmartFramePillarTabsProps> = ({
     </div>
   );
 };
+
+export const SmartFrameScenarioStrip: React.FC<{
+  activeId: SmartFrameScenarioId;
+  inactive?: boolean;
+  compact?: boolean;
+  onSelect: (id: SmartFrameScenarioId) => void;
+}> = ({ activeId, inactive = false, compact = false, onSelect }) => (
+  <div className={compact ? 'mb-3 grid grid-cols-2 gap-1.5 sm:grid-cols-3 lg:grid-cols-6' : 'mb-4 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6'}>
+    {SMART_FRAME_SCENARIOS.map((sc) => {
+      const active = sc.id === activeId && !inactive;
+      return (
+        <button
+          key={sc.id}
+          type="button"
+          onClick={() => onSelect(sc.id)}
+          className={`whitespace-nowrap rounded-xl border text-center font-bold transition-[transform,border-color,box-shadow,opacity] ${
+            compact ? 'px-2 py-1.5 text-[11px]' : 'px-3 py-1.5 text-xs'
+          }`}
+          style={{
+            backgroundColor: active ? 'var(--brand-saffron)' : 'var(--bg-subtle)',
+            borderColor: active ? 'var(--brand-saffron)' : 'var(--border-hairline)',
+            color: active ? '#FFFFFF' : 'var(--ink-secondary)',
+          }}
+        >
+          {sc.shortLabel}
+        </button>
+      );
+    })}
+  </div>
+);

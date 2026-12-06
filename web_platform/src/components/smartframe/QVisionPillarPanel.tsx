@@ -2,20 +2,22 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Camera, CameraOff, Eye, ScanLine, ShieldCheck, Sparkles, Upload, Volume2 } from 'lucide-react';
 import { formatLanguageDisplayName, getLanguageMeta } from '../../data/languages';
 import {
-  SMART_FRAME_SCENARIOS,
   SmartFrameScenarioId,
   SmartFrameScenarioSpec,
   drawScenarioCanvas,
-  resolveScenarioAnchorTranslation,
 } from '../../data/smartFrameScenarios';
 import { SCENARIO_ENRICHMENTS } from '../../data/smartFrameTranslatePresets';
-import { SmartFrameAnalysisResponse, SmartFrameAnchor } from '../../lib/apiClient';
+import { SmartFrameAnalysisResponse } from '../../lib/apiClient';
 import { usePlatform } from '../../context/usePlatform';
 import {
+  buildQVisionPreviewAnchors,
   buildSmartFramePreviewResult,
   captureVideoOrCanvasBlob,
   playSmartFrameTts,
+  useLocalizedScenarioCopy,
 } from './smartFrameHudHelpers';
+import { SmartFrameScenarioStrip } from './SmartFramePillarTabs';
+import { SmartGlasses3DFrame } from './SmartGlasses3DFrame';
 
 interface QVisionPillarPanelProps {
   scenario: SmartFrameScenarioSpec;
@@ -36,7 +38,7 @@ export const QVisionPillarPanel: React.FC<QVisionPillarPanelProps> = ({
   onPushSyncLog,
   showDevControls,
 }) => {
-  const { api, audio, backendStatus, toast } = usePlatform();
+  const { api, audio, backendStatus, toast, use3D } = usePlatform();
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
@@ -44,12 +46,14 @@ export const QVisionPillarPanel: React.FC<QVisionPillarPanelProps> = ({
   const [cameraActive, setCameraActive] = useState(false);
   const [redactPii, setRedactPii] = useState(true);
   const [scanning, setScanning] = useState(false);
+  const [selectedObjId, setSelectedObjId] = useState<string>('');
   const [uploadedPreviewUrl, setUploadedPreviewUrl] = useState<string>('');
   const [uploadedFile, setUploadedFile] = useState<File | null>(null);
 
   const langMeta = getLanguageMeta(targetLang);
   const langName = formatLanguageDisplayName(langMeta);
   const enrich = SCENARIO_ENRICHMENTS[scenario.id];
+  const { localizedInsight } = useLocalizedScenarioCopy(scenario.id, targetLang);
   const isEnglishTarget = targetLang.trim().toLowerCase() === 'en';
 
   useEffect(() => {
@@ -90,30 +94,15 @@ export const QVisionPillarPanel: React.FC<QVisionPillarPanelProps> = ({
     }
   };
 
-  const previewAnchors: SmartFrameAnchor[] = scenario.anchors.map((a, idx) => ({
-    anchor_id: a.anchor_id,
-    bbox: a.bbox,
-    source_text: isEnglishTarget ? enrich.indicSources[idx] ?? a.source_text : a.source_text,
-    translated_text: resolveScenarioAnchorTranslation(a, targetLang, langMeta),
-    confidence: 0.96,
-    z_depth_m: a.z_depth_m,
-  }));
+  const previewAnchors = buildQVisionPreviewAnchors(scenario, targetLang, langMeta);
 
   const runScan = async (overrideFile?: File) => {
     setScanning(true);
     audio.ensureContext();
     try {
-      const payloadBlob =
-        overrideFile ??
-        uploadedFile ??
-        (await captureVideoOrCanvasBlob(cameraActive, videoRef.current, canvasRef.current, scenario));
+      const payloadBlob = overrideFile ?? uploadedFile ?? (await captureVideoOrCanvasBlob(cameraActive, videoRef.current, canvasRef.current, scenario));
       if (backendStatus === 'live' && payloadBlob) {
-        const res = await api.analyzeSmartFrame(payloadBlob, {
-          targetLang,
-          scenario: scenario.id,
-          redactPii,
-          speakCue: false,
-        });
+        const res = await api.analyzeSmartFrame(payloadBlob, { targetLang, scenario: scenario.id, redactPii, speakCue: false });
         onAnalysisResult(res);
         res.ar_cog_sync_log?.forEach((l) => onPushSyncLog(l.tag, l.msg));
         toast(`Scanned ${res.ocr_anchors.length} signs in ${res.stage_ms.total_ms} ms`);
@@ -131,6 +120,17 @@ export const QVisionPillarPanel: React.FC<QVisionPillarPanelProps> = ({
 
   const hearSignAloud = async (textToSpeak: string) => {
     await playSmartFrameTts({ text: textToSpeak, targetLang, langName, backendStatus, api, audio, toast });
+  };
+
+  const handleUploadChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.currentTarget.value = '';
+    if (!file) return;
+    if (uploadedPreviewUrl) URL.revokeObjectURL(uploadedPreviewUrl);
+    setUploadedPreviewUrl(URL.createObjectURL(file));
+    setUploadedFile(file);
+    setCameraActive(false);
+    void runScan(file);
   };
 
   const activeAnchors = analysis?.ocr_anchors ?? previewAnchors;
@@ -154,16 +154,7 @@ export const QVisionPillarPanel: React.FC<QVisionPillarPanelProps> = ({
           </button>
           <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-bold" style={{ backgroundColor: 'var(--bg-subtle)', borderColor: 'var(--border-strong)', color: 'var(--ink-primary)' }}>
             <Upload className="h-3.5 w-3.5" /> Upload Photo
-            <input type="file" accept="image/*" className="hidden" onChange={(e) => {
-              const file = e.target.files?.[0];
-              e.currentTarget.value = '';
-              if (!file) return;
-              if (uploadedPreviewUrl) URL.revokeObjectURL(uploadedPreviewUrl);
-              setUploadedPreviewUrl(URL.createObjectURL(file));
-              setUploadedFile(file);
-              setCameraActive(false);
-              void runScan(file);
-            }} />
+            <input type="file" accept="image/*" className="hidden" onChange={handleUploadChange} />
           </label>
           <button type="button" onClick={() => setRedactPii((v) => !v)} className="inline-flex items-center gap-1 rounded-full border px-3 py-1.5 text-xs font-bold" style={{ backgroundColor: redactPii ? 'var(--brand-emerald-soft)' : 'var(--bg-subtle)', borderColor: redactPii ? 'var(--brand-emerald)' : 'var(--border-hairline)', color: redactPii ? 'var(--brand-emerald)' : 'var(--ink-muted)' }}>
             <ShieldCheck className="h-3.5 w-3.5" /> Privacy: Mask PII
@@ -174,39 +165,56 @@ export const QVisionPillarPanel: React.FC<QVisionPillarPanelProps> = ({
         </div>
       </div>
 
-      <div className="mb-4 grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
-        {SMART_FRAME_SCENARIOS.map((sc) => {
-          const active = sc.id === scenario.id && !uploadedPreviewUrl;
-          return (
-            <button key={sc.id} type="button" onClick={() => { setUploadedPreviewUrl(''); setUploadedFile(null); onSelectScenario(sc.id); }} className="whitespace-nowrap rounded-xl border px-3 py-1.5 text-center text-xs font-bold" style={{ backgroundColor: active ? 'var(--brand-saffron)' : 'var(--bg-subtle)', borderColor: active ? 'var(--brand-saffron)' : 'var(--border-hairline)', color: active ? '#FFFFFF' : 'var(--ink-secondary)' }}>
-              {sc.shortLabel}
-            </button>
-          );
-        })}
-      </div>
+      <SmartFrameScenarioStrip
+        activeId={scenario.id}
+        inactive={Boolean(uploadedPreviewUrl)}
+        onSelect={(id) => {
+          setUploadedPreviewUrl('');
+          setUploadedFile(null);
+          onSelectScenario(id);
+        }}
+      />
 
-      <div className="grid gap-5 lg:grid-cols-[1.15fr_0.85fr]">
-        <div className="relative aspect-[16/9] overflow-hidden rounded-2xl border bg-[#091122]" style={{ borderColor: 'rgba(56,189,248,0.3)' }}>
-          {uploadedPreviewUrl ? (
-            <img src={uploadedPreviewUrl} alt="Uploaded scene preview" className="h-full w-full object-contain" />
-          ) : (
-            <>
-              <video ref={videoRef} muted playsInline className={`h-full w-full object-cover ${cameraActive ? 'block' : 'hidden'}`} />
-              <canvas ref={canvasRef} width={960} height={540} className={`h-full w-full object-cover ${cameraActive ? 'hidden' : 'block'}`} />
-            </>
-          )}
-        </div>
+      <div className="grid gap-5 lg:grid-cols-[1.2fr_0.8fr]">
+        <SmartGlasses3DFrame
+          pillar="q-vision"
+          targetLangLabel={langName}
+          enable3D={use3D}
+          isLiveCamera={cameraActive}
+          isActiveStream={scanning}
+          statusBadge={analysis ? `${analysis.ocr_engine} · ${Math.round(analysis.stage_ms.total_ms)} ms` : '0 AGPL · RAM-Only'}
+        >
+          <div className="relative aspect-[16/9] overflow-hidden rounded-xl bg-[#091122]">
+            {uploadedPreviewUrl ? (
+              <img src={uploadedPreviewUrl} alt="Uploaded scene preview" className="h-full w-full object-contain" />
+            ) : (
+              <>
+                <video ref={videoRef} muted playsInline className={`h-full w-full object-cover ${cameraActive ? 'block' : 'hidden'}`} />
+                <canvas ref={canvasRef} width={960} height={540} className={`h-full w-full object-cover ${cameraActive ? 'hidden' : 'block'}`} />
+              </>
+            )}
+            {scanning && (
+              <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 top-1/2 h-0.5 -translate-y-1/2 animate-pulse bg-gradient-to-r from-transparent via-sky-400 to-transparent shadow-[0_0_16px_rgba(56,189,248,0.9)]" />
+            )}
+            {selectedObjId && activeObjects.filter((o) => o.object_id === selectedObjId).map((obj) => (
+              <div key={obj.object_id} style={{ left: `${obj.bbox[0] * 100}%`, top: `${obj.bbox[1] * 100}%`, width: `${(obj.bbox[2] - obj.bbox[0]) * 100}%`, height: `${(obj.bbox[3] - obj.bbox[1]) * 100}%` }} className="pointer-events-none absolute rounded-lg border-2 border-[#F26419] bg-[#F26419]/15" />
+            ))}
+          </div>
+        </SmartGlasses3DFrame>
 
         <div className="flex flex-col gap-3">
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="inline-flex items-center gap-1 text-xs font-bold" style={{ color: 'var(--ink-muted)' }}>
               <Eye className="h-3.5 w-3.5" /> Detected Objects:
             </span>
-            {activeObjects.map((o) => (
-              <span key={o.object_id} className="rounded-full px-2.5 py-0.5 text-[11px] font-bold" style={{ backgroundColor: 'var(--brand-blue-soft)', color: 'var(--brand-blue)' }}>
-                {o.label.replace(/_/g, ' ')} ({Math.round(o.confidence * 100)}%)
-              </span>
-            ))}
+            {activeObjects.map((o) => {
+              const selected = selectedObjId === o.object_id;
+              return (
+                <button key={o.object_id} type="button" onClick={() => setSelectedObjId((prev) => (prev === o.object_id ? '' : o.object_id))} className="rounded-full border px-2.5 py-0.5 text-[11px] font-bold transition" style={{ backgroundColor: selected ? 'var(--brand-saffron-soft)' : 'var(--brand-blue-soft)', borderColor: selected ? 'var(--brand-saffron)' : 'transparent', color: selected ? 'var(--brand-saffron)' : 'var(--brand-blue)' }}>
+                  {o.label.replace(/_/g, ' ')} ({Math.round(o.confidence * 100)}%)
+                </button>
+              );
+            })}
           </div>
 
           <div className="space-y-2.5">
@@ -216,12 +224,7 @@ export const QVisionPillarPanel: React.FC<QVisionPillarPanelProps> = ({
                 <div key={anc.anchor_id} className="rounded-xl border p-3" style={{ backgroundColor: 'var(--bg-subtle)', borderColor: 'var(--border-hairline)' }}>
                   <div className="mb-1 flex items-center justify-between gap-2 text-[11px] font-bold">
                     <span className="indic-safe" style={{ color: 'var(--ink-muted)' }}>{displaySource}</span>
-                    <button
-                      type="button"
-                      onClick={() => void hearSignAloud(anc.translated_text)}
-                      className="inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-bold"
-                      style={{ backgroundColor: 'var(--brand-emerald-soft)', color: 'var(--brand-emerald)' }}
-                    >
+                    <button type="button" onClick={() => void hearSignAloud(anc.translated_text)} className="inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-bold" style={{ backgroundColor: 'var(--brand-emerald-soft)', color: 'var(--brand-emerald)' }}>
                       <Volume2 className="h-3 w-3" /> Hear Aloud
                     </button>
                   </div>
@@ -231,27 +234,14 @@ export const QVisionPillarPanel: React.FC<QVisionPillarPanelProps> = ({
             })}
           </div>
 
-          <div
-            data-testid="qvision-contextual-insight"
-            className="rounded-xl border p-3.5 text-xs"
-            style={{ backgroundColor: 'var(--brand-saffron-soft)', borderColor: 'var(--brand-saffron)' }}
-          >
+          <div data-testid="qvision-contextual-insight" className="rounded-xl border p-3.5 text-xs" style={{ backgroundColor: 'var(--brand-saffron-soft)', borderColor: 'var(--brand-saffron)' }}>
             <div className="mb-1 flex items-center justify-between gap-2 text-[11px] font-extrabold uppercase tracking-wider" style={{ color: 'var(--brand-saffron)' }}>
-              <span className="inline-flex items-center gap-1.5">
-                <Sparkles className="h-3.5 w-3.5" /> Contextual Grounding
-              </span>
-              <button
-                type="button"
-                onClick={() => void hearSignAloud(enrich.insight)}
-                className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold"
-                style={{ backgroundColor: 'var(--bg-surface)', color: 'var(--brand-saffron)' }}
-              >
+              <span className="inline-flex items-center gap-1.5"><Sparkles className="h-3.5 w-3.5" /> Contextual Grounding</span>
+              <button type="button" onClick={() => void hearSignAloud(localizedInsight)} className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold" style={{ backgroundColor: 'var(--bg-surface)', color: 'var(--brand-saffron)' }}>
                 <Volume2 className="h-3 w-3" /> Read Insight
               </button>
             </div>
-            <p className="leading-relaxed font-semibold" style={{ color: 'var(--ink-primary)' }}>
-              {enrich.insight}
-            </p>
+            <p className="indic-safe leading-relaxed font-semibold" style={{ color: 'var(--ink-primary)' }}>{localizedInsight}</p>
           </div>
 
           {showDevControls && analysis && (

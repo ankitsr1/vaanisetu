@@ -77,7 +77,7 @@ export const SovereignHeroExperience: React.FC<SovereignHeroProps> = ({
           </svg>
           <span className="inline-flex items-center gap-2 rounded-full border border-slate-900/10 bg-white/80 px-4 py-1.5 text-xs font-semibold tracking-wide text-slate-700 shadow-sm backdrop-blur-md dark:border-slate-700/60 dark:bg-slate-900/75 dark:text-slate-200">
             <Sparkles className="h-3.5 w-3.5 text-[#F26419]" />
-            <span>वाणीसेतु · Quantum Mind Network · 100% Own Sovereign Models · v2.5</span>
+            <span>वाणीसेतु · Quantum Mind Network · 100% Own Sovereign Models · v2.6</span>
           </span>
         </motion.div>
 

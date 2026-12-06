@@ -5,7 +5,7 @@ import { SmartFrameScenarioSpec } from '../../data/smartFrameScenarios';
 import { SCENARIO_ENRICHMENTS } from '../../data/smartFrameTranslatePresets';
 import { formatLanguageDisplayName, getLanguageMeta } from '../../data/languages';
 import { usePlatform } from '../../context/usePlatform';
-import { playSmartFrameTts } from './smartFrameHudHelpers';
+import { playSmartFrameTts, useLocalizedScenarioCopy } from './smartFrameHudHelpers';
 
 interface SmartFrameMeshSidebarProps {
   scenario: SmartFrameScenarioSpec;
@@ -34,6 +34,7 @@ export const SmartFrameMeshSidebar: React.FC<SmartFrameMeshSidebarProps> = ({
   const [meshResult, setMeshResult] = useState<{ scenarioId: string; data: SmartFrameMeshResponse } | null>(null);
 
   const enrich = SCENARIO_ENRICHMENTS[scenario.id];
+  const { localizedInsight, resolveChipAnswer } = useLocalizedScenarioCopy(scenario.id, targetLang);
   const question = questionState.scenarioId === scenario.id ? questionState.text : scenario.quickQuestion;
   const langMeta = getLanguageMeta(targetLang);
   const langDisplay = formatLanguageDisplayName(langMeta);
@@ -77,6 +78,9 @@ export const SmartFrameMeshSidebar: React.FC<SmartFrameMeshSidebarProps> = ({
     }
 
     const chipMatch = enrich.chips.find((c) => c.question.toLowerCase() === queryText.toLowerCase());
+    const localizedAnswer = chipMatch
+      ? resolveChipAnswer(chipMatch.question, chipMatch.previewReply)
+      : localizedInsight;
     setMeshResult({
       scenarioId: scenario.id,
       data: {
@@ -84,7 +88,7 @@ export const SmartFrameMeshSidebar: React.FC<SmartFrameMeshSidebarProps> = ({
         target_lang: targetLang,
         target_language_name: langMeta.name,
         grounded: true,
-        answer: chipMatch?.previewReply ?? enrich.insight,
+        answer: localizedAnswer,
         answer_source: sceneSummary,
         quotes: detectedTexts.slice(0, 2),
         scenario: scenario.id,
@@ -98,14 +102,14 @@ export const SmartFrameMeshSidebar: React.FC<SmartFrameMeshSidebarProps> = ({
   };
 
   const displayMeshResult: SmartFrameMeshResponse =
-    meshResult?.scenarioId === scenario.id
+    meshResult?.scenarioId === scenario.id && meshResult.data.target_lang === targetLang
       ? meshResult.data
       : {
           question: scenario.quickQuestion,
           target_lang: targetLang,
           target_language_name: langMeta.name,
           grounded: true,
-          answer: enrich.insight,
+          answer: localizedInsight || enrich.insight,
           answer_source: scenario.anchors.map((a) => a.source_text).join(' | '),
           quotes: scenario.anchors.map((a) => a.source_text),
           scenario: scenario.id,

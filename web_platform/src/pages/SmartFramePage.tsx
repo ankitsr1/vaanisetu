@@ -72,7 +72,7 @@ export const SmartFramePage: React.FC = () => {
             className="inline-flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-[0.12em]"
             style={{ color: 'var(--brand-saffron)' }}
           >
-            <Glasses className="h-4 w-4" /> Quantum Mind Network · Smart AI Frame™ v2.5
+            <Glasses className="h-4 w-4" /> Quantum Mind Network · Smart AI Frame™ v2.6
           </span>
           <h1 className="font-display mt-1 text-3xl sm:text-5xl" style={{ color: 'var(--ink-primary)' }}>
             Q-Translate AI™ · Q-Vision AI™ · Q-AR Nexus™
