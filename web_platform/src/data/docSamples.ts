@@ -363,6 +363,33 @@ export function extractDocQualityBadges(res: Record<string, unknown>): string[] 
   return Array.from(new Set(badges)).slice(0, 5);
 }
 
+function toCssBoxRect(
+  rawCoords: unknown,
+  fallbackBox: { top: string; left: string; width: string; height: string },
+): { box: { top: string; left: string; width: string; height: string }; hasRealCoords: boolean } {
+  if (
+    Array.isArray(rawCoords) &&
+    rawCoords.length === 4 &&
+    rawCoords.every((v) => typeof v === 'number' && Number.isFinite(v))
+  ) {
+    const [x0, y0, x1, y1] = rawCoords as [number, number, number, number];
+    const leftPct = Math.max(0, Math.min(98, x0 * 100));
+    const topPct = Math.max(0, Math.min(98, y0 * 100));
+    const widthPct = Math.max(4, Math.min(100 - leftPct, (x1 - x0) * 100));
+    const heightPct = Math.max(3, Math.min(100 - topPct, (y1 - y0) * 100));
+    return {
+      box: {
+        top: `${topPct.toFixed(2)}%`,
+        left: `${leftPct.toFixed(2)}%`,
+        width: `${widthPct.toFixed(2)}%`,
+        height: `${heightPct.toFixed(2)}%`,
+      },
+      hasRealCoords: true,
+    };
+  }
+  return { box: fallbackBox, hasRealCoords: false };
+}
+
 export function mapBackendFieldsToBBox(
   res: Record<string, unknown>,
   fallbackFields: DocBBoxField[],
@@ -376,29 +403,62 @@ export function mapBackendFieldsToBBox(
     { top: '65%', left: '4%', width: '78%', height: '10%' },
   ];
 
-  const fieldDetails = Array.isArray(res.field_details) ? (res.field_details as Array<Record<string, unknown>>) : null;
-  if (fieldDetails && fieldDetails.length > 0) {
-    return fieldDetails.slice(0, 6).map((item, idx) => ({
-      id: fallbackFields[idx]?.id || `field_${idx}`,
-      label: String(item.name || `Field ${idx + 1}`).replace(/_/g, ' '),
-      value: item.value !== null && item.value !== undefined && String(item.value).trim() ? String(item.value) : 'null (absent)',
-      confidence: Number(item.confidence ?? (item.found ? 0.94 : 0.0)),
-      checksumBadge: item.found ? 'Schema Grounded ✓' : undefined,
-      box: boxes[idx % boxes.length],
-    }));
+  const fieldBoxes = Array.isArray(res.field_boxes) ? (res.field_boxes as Array<Record<string, unknown>>) : null;
+  if (fieldBoxes && fieldBoxes.length > 0) {
+    return fieldBoxes.slice(0, 8).map((fb, idx) => {
+      const rect = toCssBoxRect(fb.bbox, boxes[idx % boxes.length]);
+      return {
+        id: fallbackFields[idx]?.id || `fbox_${idx}`,
+        label: String(fb.label || fb.field_key || `Field ${idx + 1}`),
+        value: String(fb.value ?? ''),
+        confidence: Number(fb.confidence ?? 0.94),
+        page: Number(fb.page ?? 1),
+        hasRealCoords: rect.hasRealCoords,
+        box: rect.box,
+      };
+    });
   }
 
+  const fieldDetails = Array.isArray(res.field_details) ? (res.field_details as Array<Record<string, unknown>>) : null;
+  if (fieldDetails && fieldDetails.length > 0) {
+    return fieldDetails.slice(0, 8).map((item, idx) => {
+      const rect = toCssBoxRect(item.bbox, boxes[idx % boxes.length]);
+      return {
+        id: fallbackFields[idx]?.id || `field_${idx}`,
+        label: String(item.name || `Field ${idx + 1}`).replace(/_/g, ' '),
+        value: item.value !== null && item.value !== undefined && String(item.value).trim() ? String(item.value) : 'null (absent)',
+        confidence: Number(item.confidence ?? (item.found ? 0.94 : 0.0)),
+        checksumBadge: item.found ? 'Schema Grounded ✓' : undefined,
+        page: Number(item.page ?? 1),
+        hasRealCoords: rect.hasRealCoords,
+        box: rect.box,
+      };
+    });
+  }
+
+  const bboxes = Array.isArray(res.bounding_boxes) ? (res.bounding_boxes as Array<Record<string, unknown>>) : [];
   const rawFields = (res.fields && typeof res.fields === 'object' ? res.fields : null) as Record<string, unknown> | null;
   if (rawFields && Object.keys(rawFields).length > 0) {
     return Object.entries(rawFields)
-      .slice(0, 6)
-      .map(([k, v], idx) => ({
-        id: fallbackFields[idx]?.id || `field_${idx}`,
-        label: k.replace(/_/g, ' '),
-        value: String(v ?? 'null'),
-        confidence: 0.96,
-        box: boxes[idx % boxes.length],
-      }));
+      .slice(0, 8)
+      .map(([k, v], idx) => {
+        const valStr = String(v ?? 'null');
+        const matched = bboxes.find(
+          (b) =>
+            String(b.field_key || '').toLowerCase() === k.toLowerCase() ||
+            (valStr.length >= 3 && String(b.text || '').toLowerCase().includes(valStr.toLowerCase())),
+        );
+        const rect = toCssBoxRect(matched?.bbox, boxes[idx % boxes.length]);
+        return {
+          id: fallbackFields[idx]?.id || `field_${idx}`,
+          label: k.replace(/_/g, ' '),
+          value: valStr,
+          confidence: Number(matched?.confidence ?? 0.96),
+          page: Number(matched?.page ?? 1),
+          hasRealCoords: rect.hasRealCoords,
+          box: rect.box,
+        };
+      });
   }
 
   if (preferFallback) {
@@ -420,15 +480,19 @@ export function mapBackendFieldsToBBox(
     if (entries.length > 0) return entries;
   }
 
-  const bboxes = Array.isArray(res.bounding_boxes) ? (res.bounding_boxes as Array<Record<string, unknown>>) : [];
   if (bboxes.length > 0) {
-    return bboxes.slice(0, 5).map((b, idx) => ({
-      id: `bbox_${idx}`,
-      label: String(b.field_key || `Line ${idx + 1}`),
-      value: String(b.text || '').slice(0, 140),
-      confidence: Number(b.confidence ?? 0.9),
-      box: boxes[idx % boxes.length],
-    }));
+    return bboxes.slice(0, 6).map((b, idx) => {
+      const rect = toCssBoxRect(b.bbox, boxes[idx % boxes.length]);
+      return {
+        id: `bbox_${idx}`,
+        label: String(b.field_key || `Line ${idx + 1}`),
+        value: String(b.text || '').slice(0, 140),
+        confidence: Number(b.confidence ?? 0.9),
+        page: Number(b.page ?? 1),
+        hasRealCoords: rect.hasRealCoords,
+        box: rect.box,
+      };
+    });
   }
 
   if (Array.isArray(res.segments) && res.segments.length > 0) {

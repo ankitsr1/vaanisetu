@@ -22,7 +22,8 @@ import struct
 import threading
 import time
 import zipfile
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from pathlib import PurePosixPath
@@ -182,6 +183,7 @@ class DocumentAnalysisResult:
     scene_details: dict[str, Any] = field(default_factory=dict)
     page_index_summary: list[dict[str, Any]] = field(default_factory=list)
     bounding_boxes: list[dict[str, Any]] = field(default_factory=list)
+    field_boxes: list[dict[str, Any]] = field(default_factory=list)
     page_previews: list[dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self, *, output_format: str = "all") -> dict[str, Any]:
@@ -209,6 +211,7 @@ class DocumentAnalysisResult:
             "scene_details": self.scene_details,
             "page_index_summary": self.page_index_summary,
             "bounding_boxes": self.bounding_boxes,
+            "field_boxes": self.field_boxes,
             "page_previews": self.page_previews,
             "tables": self.tables,
             "fields": self.fields,
@@ -742,6 +745,7 @@ class RapidOcrBackend:
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
+        self._infer_lock = threading.Lock()
         self._engine: Any = None
         self._load_error: str | None = None
 
@@ -773,7 +777,8 @@ class RapidOcrBackend:
                 [],
             )
         arr = np.asarray(prepped)
-        res, _ = engine(arr)
+        with self._infer_lock:
+            res, _ = engine(arr)
         if not res:
             return "", "rapidocr_onnx", []
         # RapidOCR items are (polygon[[x,y]*4], text, score); sort top-to-bottom, left-to-right.
@@ -1042,6 +1047,30 @@ def _build_local_scene_details(
     }
 
 
+def _extract_json_object_from_vlm_text(raw_content: str) -> dict[str, Any] | None:
+    """Parse structured JSON returned by VLM decoders (raw JSON or fenced code block)."""
+    cleaned = raw_content.strip()
+    if not cleaned:
+        return None
+    candidates = [cleaned]
+    if cleaned.startswith("```"):
+        stripped = re.sub(r"^```(?:json)?\s*|\s*```$", "", cleaned, flags=re.IGNORECASE).strip()
+        if stripped:
+            candidates.insert(0, stripped)
+    first_brace = cleaned.find("{")
+    last_brace = cleaned.rfind("}")
+    if first_brace != -1 and last_brace > first_brace:
+        candidates.append(cleaned[first_brace : last_brace + 1])
+    for cand in candidates:
+        try:
+            obj = json.loads(cand)
+            if isinstance(obj, dict):
+                return obj
+        except ValueError:
+            continue
+    return None
+
+
 def _should_invoke_vlm(
     *,
     text: str,
@@ -1049,21 +1078,121 @@ def _should_invoke_vlm(
     quality: dict[str, Any],
     category: str,
 ) -> bool:
-    """Skip slow VLM roundtrips when RapidOCR already extracted crisp high-confidence text."""
+    """Gate VLM: fast RapidOCR on crisp digital scans, full VLM on camera/blur/hard scans."""
     mode = os.environ.get("VAANISETU_VLM_MODE", "auto").strip().lower()
     if mode == "always":
         return True
     if mode == "off":
         return False
-    if category == "GENERAL_PICTURE" or bool(quality.get("is_blurry", False)):
+
+    if category == "GENERAL_PICTURE":
         return True
+
+    # Phone camera captures exhibit blur, glare, low lighting, or perspective skew.
+    if (
+        bool(quality.get("blur_detected"))
+        or bool(quality.get("is_blurry"))
+        or bool(quality.get("glare_detected"))
+        or bool(quality.get("needs_retake_warning"))
+    ):
+        return True
+    enhancements = {str(x) for x in (quality.get("enhancements_applied") or [])}
+    low_light_clahe = "clahe_glare_fix" in enhancements and (
+        bool(quality.get("glare_detected")) or float(quality.get("brightness", 150.0)) < 95.0
+    )
+    if (enhancements & {"perspective_dewarp", "unsharp_mask"}) or low_light_clahe:
+        return True
+
     cleaned = text.strip()
-    if len(cleaned) < 40:
-        return True
-    if not boxes:
+    if len(cleaned) < 40 or not boxes:
         return True
     avg_conf = sum(float(b.get("confidence", 0.0)) for b in boxes) / len(boxes)
+    if category in {"ID_PAN", "ID_AADHAAR", "ID_PASSPORT_DL", "RECEIPT"} and avg_conf < 0.88:
+        return True
     return avg_conf < 0.78
+
+
+def _align_fields_to_bboxes(
+    fields: dict[str, str],
+    bounding_boxes: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Map extracted fields onto real normalized RapidOCR / PyMuPDF [x0,y0,x1,y1] boxes."""
+    if not fields:
+        return []
+    aligned: list[dict[str, Any]] = []
+    used_indices: set[int] = set()
+    total_fields = max(1, len(fields))
+    for f_idx, (label, raw_val) in enumerate(fields.items()):
+        val_clean = str(raw_val or "").strip()
+        label_norm = _norm_key(label)
+        val_tokens = [
+            tok
+            for tok in re.findall(r"[a-z0-9\u0900-\u0d7f]{3,}", val_clean.lower())
+            if tok not in {"redacted", "phone", "aadhaar", "email"}
+        ]
+        label_tokens = [
+            tok for tok in label_norm.split("_") if len(tok) >= 3
+        ]
+
+        best_idx: int | None = None
+        best_score = -1.0
+        for idx, box in enumerate(bounding_boxes):
+            btxt = str(box.get("text", "")).lower()
+            fk_norm = _norm_key(str(box.get("field_key", "")))
+            score = 0.0
+            if fk_norm and (
+                fk_norm == label_norm or label_norm in fk_norm or fk_norm in label_norm
+            ):
+                score += 4.0
+            if val_clean and val_clean.lower() in btxt:
+                score += 5.0
+            score += sum(1.2 for vt in val_tokens if vt in btxt)
+            score += sum(0.8 for lt in label_tokens if lt in btxt)
+            if idx in used_indices:
+                score -= 0.4
+            if score > best_score:
+                best_score = score
+                best_idx = idx
+
+        if best_idx is not None and best_score >= 1.0:
+            used_indices.add(best_idx)
+            matched_box = bounding_boxes[best_idx]
+            if not matched_box.get("field_key"):
+                matched_box["field_key"] = label
+            raw_coords = matched_box.get("bbox")
+            coords = (
+                [float(c) for c in raw_coords]
+                if isinstance(raw_coords, list) and len(raw_coords) == 4
+                else [0.05, round(0.12 + 0.72 * f_idx / total_fields, 4), 0.94, 0.24]
+            )
+            aligned.append(
+                {
+                    "field_key": label,
+                    "label": label,
+                    "value": val_clean,
+                    "page": int(matched_box.get("page", 1)),
+                    "bbox": coords,
+                    "confidence": float(matched_box.get("confidence", 0.94)),
+                    "matched_text": str(matched_box.get("text", "")),
+                    "grounding": "coordinate_matched",
+                }
+            )
+        else:
+            y0 = round(0.10 + (0.76 * f_idx) / total_fields, 4)
+            y1 = min(0.96, round(y0 + max(0.06, 0.65 / total_fields), 4))
+            aligned.append(
+                {
+                    "field_key": label,
+                    "label": label,
+                    "value": val_clean,
+                    "page": 1,
+                    "bbox": [0.05, y0, 0.94, y1],
+                    "confidence": 0.90,
+                    "matched_text": f"{label}: {val_clean}",
+                    "grounding": "layout_inferred",
+                }
+            )
+    return aligned
 
 
 def _route_openai_vlm_endpoint(
@@ -1072,11 +1201,7 @@ def _route_openai_vlm_endpoint(
     category: str,
     timeout_s: float = 20.0,
 ) -> dict[str, Any] | None:
-    """Stage 2 pluggable HTTP VLM caller for Ollama (GLM-OCR) or vLLM (PaddleOCR-VL-1.8).
-
-    Activated only when VAANISETU_GLM_OCR_URL, VAANISETU_PADDLE_VL_URL, or
-    VAANISETU_SCENE_VLM_URL environment variables are explicitly configured.
-    """
+    """Stage 2 pluggable structured-JSON HTTP VLM caller for Ollama GLM-OCR / vLLM PaddleOCR-VL."""
     glm_url = os.environ.get("VAANISETU_GLM_OCR_URL", "").strip()
     paddle_url = os.environ.get("VAANISETU_PADDLE_VL_URL", "").strip()
     scene_url = os.environ.get("VAANISETU_SCENE_VLM_URL", "").strip()
@@ -1087,27 +1212,36 @@ def _route_openai_vlm_endpoint(
         model_id = os.environ.get("VAANISETU_SCENE_VLM_MODEL", "glm-ocr:q8_0")
         engine_tag = "scene_vlm_http"
         prompt = (
-            "Analyze this photo and extract STRICT JSON with keys: scene_summary, "
-            "detected_objects (list), visible_text, labels_and_brands (list), actionable_details."
+            "Return STRICT JSON ONLY with keys: scene_summary, detected_objects (list of strings),"
+            " visible_text (string), labels_and_brands (list of strings), actionable_details."
         )
     elif category in id_or_bill and glm_url:
         endpoint = glm_url
         model_id = os.environ.get("VAANISETU_GLM_OCR_MODEL", "glm-ocr:q8_0")
         engine_tag = "glm_ocr_http"
         prompt = (
-            f"Extract structured text and Key: Value fields cleanly for Indian {category}. "
-            "Preserve any Markdown tables using pipe | separators."
+            f"Analyze this Indian {category} document and return STRICT JSON ONLY with keys: "
+            "markdown (full reading-order text and pipe | tables), "
+            "fields (object mapping Key names to string values), "
+            "field_boxes (optional list of {label, value, bbox: [x0, y0, x1, y1] normalized 0-1})."
         )
     elif paddle_url:
         endpoint = paddle_url
         model_id = os.environ.get("VAANISETU_PADDLE_VL_MODEL", "PaddleOCR-VL-1.8")
         engine_tag = "paddleocr_vl_http"
-        prompt = "Parse this document image cleanly into reading-order Markdown and pipe tables."
+        prompt = (
+            "Return STRICT JSON ONLY with keys: markdown (clean text & pipe | tables), "
+            "fields (key-value object), field_boxes (optional list of {label, value, bbox})."
+        )
     elif glm_url:
         endpoint = glm_url
         model_id = os.environ.get("VAANISETU_GLM_OCR_MODEL", "glm-ocr:q8_0")
         engine_tag = "glm_ocr_http"
-        prompt = "Extract all text, Key: Value pairs, and Markdown tables accurately."
+        prompt = (
+            "Extract all text cleanly and return STRICT JSON ONLY with keys: "
+            "markdown (full text + Markdown pipe tables), fields (object of Key -> Value pairs), "
+            "field_boxes (optional list of {label, value, bbox: [x0, y0, x1, y1] normalized 0-1})."
+        )
     else:
         return None
 
@@ -1118,7 +1252,7 @@ def _route_openai_vlm_endpoint(
     b64_img = base64.b64encode(buf.getvalue()).decode("ascii")
 
     api_url = endpoint.rstrip("/") + "/chat/completions"
-    payload = {
+    base_payload: dict[str, Any] = {
         "model": model_id,
         "temperature": 0.0,
         "max_tokens": 768,
@@ -1136,9 +1270,13 @@ def _route_openai_vlm_endpoint(
             }
         ],
     }
+    json_payload = {**base_payload, "response_format": {"type": "json_object"}}
     try:
         with httpx.Client(timeout=timeout_s) as client:
-            resp = client.post(api_url, json=payload)
+            resp = client.post(api_url, json=json_payload)
+            if resp.status_code in {400, 422}:
+                # Graceful fallback for endpoints that reject structured response_format
+                resp = client.post(api_url, json=base_payload)
             if resp.status_code != 200:
                 return None
             data = resp.json()
@@ -1148,20 +1286,93 @@ def _route_openai_vlm_endpoint(
         content = str(choices[0].get("message", {}).get("content", "")).strip()
         if not content:
             return None
+
         parsed_scene: dict[str, Any] = {}
+        vlm_fields: dict[str, str] = {}
+        vlm_boxes: list[dict[str, Any]] = []
         raw_out = content
-        if content.startswith("{"):
-            try:
-                obj = json.loads(content)
-                if isinstance(obj, dict):
-                    parsed_scene = obj
-                    raw_out = str(obj.get("visible_text") or obj.get("scene_summary") or content)
-            except ValueError:
-                pass
+
+        obj = _extract_json_object_from_vlm_text(content)
+        if isinstance(obj, dict):
+            if category == "GENERAL_PICTURE":
+                parsed_scene = obj
+            md_part = str(
+                obj.get("markdown")
+                or obj.get("text")
+                or obj.get("content")
+                or obj.get("extracted_text")
+                or obj.get("visible_text")
+                or obj.get("scene_summary")
+                or ""
+            ).strip()
+            raw_fields = obj.get("fields")
+            kv_lines: list[str] = []
+            if isinstance(raw_fields, dict):
+                for fk, fv in raw_fields.items():
+                    ks = str(fk).strip()
+                    vs = str(fv).strip() if fv is not None else ""
+                    if ks and vs:
+                        vlm_fields[ks] = vs
+                        if ks.lower() not in md_part.lower():
+                            kv_lines.append(f"{ks}: {vs}")
+            elif not md_part:
+                skip_meta = {
+                    "field_boxes",
+                    "boxes",
+                    "bounding_boxes",
+                    "scene_details",
+                    "detected_objects",
+                    "labels_and_brands",
+                }
+                for fk, fv in obj.items():
+                    ks = str(fk).strip()
+                    if ks in skip_meta or isinstance(fv, (dict, list)):
+                        continue
+                    vs = str(fv).strip() if fv is not None else ""
+                    if ks and vs:
+                        vlm_fields[ks] = vs
+                        kv_lines.append(f"{ks}: {vs}")
+            raw_fboxes = obj.get("field_boxes")
+            if isinstance(raw_fboxes, list):
+                for fb in raw_fboxes[:MAX_BBOX_ITEMS]:
+                    if not isinstance(fb, dict):
+                        continue
+                    coords = fb.get("bbox")
+                    if (
+                        isinstance(coords, list)
+                        and len(coords) == 4
+                        and all(isinstance(c, (int, float)) for c in coords)
+                    ):
+                        norm_coords = _clamp_norm_bbox(
+                            float(coords[0]),
+                            float(coords[1]),
+                            float(coords[2]),
+                            float(coords[3]),
+                            1.0,
+                            1.0,
+                        )
+                        lbl = str(fb.get("label", "")).strip()
+                        val = str(fb.get("value", "")).strip()
+                        vlm_boxes.append(
+                            _make_bbox_entry(
+                                bbox=norm_coords,
+                                page=1,
+                                text=f"{lbl}: {val}".strip(": "),
+                                confidence=float(fb.get("confidence", 0.92)),
+                                kind="field" if lbl else "line",
+                                field_key=lbl,
+                            )
+                        )
+            combined_parts = [p for p in (md_part, "\n".join(kv_lines)) if p]
+            if combined_parts:
+                raw_out = "\n".join(combined_parts)
+
         return {
             "text": raw_out,
             "engine_used": engine_tag,
             "scene_details": parsed_scene,
+            "vlm_fields": vlm_fields,
+            "vlm_boxes": vlm_boxes,
         }
     except Exception:  # noqa: BLE001
         return None
@@ -1217,13 +1428,94 @@ class DocumentAIProcessor:
             )
         return boxes
 
-    def _extract_pdf_page_records(
-        self, data: bytes, *, domain: str = "general", page_range: str | None = None
-    ) -> tuple[list[dict[str, Any]], int, str]:
-        """Extract ordered per-page text, OCR/VLM engine, quality, bboxes & previews."""
+    def _process_pdf_work_item(
+        self,
+        item: dict[str, Any],
+        *,
+        domain: str = "general",
+        include_preview: bool = True,
+    ) -> dict[str, Any]:
+        """Process a single native or scanned PDF page independently (thread-safe)."""
+        page_num = int(item["page"])
+        native_text = str(item.get("native_text", "")).strip()
+        page_boxes: list[dict[str, Any]] = list(item.get("native_boxes") or [])
+        page_quality: dict[str, Any] = {}
+        preview_img: Image.Image | None = item.get("preview_img")
+        raw_scan_img: Image.Image | None = item.get("scan_img")
+        engine_used = "pymupdf_native"
+        used_ocr = False
+        txt = native_text
+
+        if len(txt) < 20 and raw_scan_img is not None:
+            enhanced, q_report = enhance_document_image(raw_scan_img)
+            page_quality = q_report.to_dict()
+            preview_img = enhanced
+            ocr_txt, ocr_eng, page_boxes = self._run_ocr_with_boxes(
+                enhanced, page=page_num
+            )
+            stage1_cat = classify_document_category(
+                ocr_txt, fmt="pdf", domain=domain, ocr_engine=ocr_eng
+            )
+            vlm_out = (
+                self._vlm_caller(enhanced, stage1_cat)
+                if self._vlm_caller is not None
+                else (
+                    _route_openai_vlm_endpoint(image=enhanced, category=stage1_cat)
+                    if _should_invoke_vlm(
+                        text=ocr_txt,
+                        boxes=page_boxes,
+                        quality=page_quality,
+                        category=stage1_cat,
+                    )
+                    else None
+                )
+            )
+            if vlm_out and str(vlm_out.get("text", "")).strip():
+                txt = str(vlm_out["text"]).strip()
+                engine_used = str(vlm_out.get("engine_used", "vlm_ocr"))
+                vlm_boxes = vlm_out.get("vlm_boxes") or []
+                if isinstance(vlm_boxes, list) and vlm_boxes:
+                    for vb in vlm_boxes:
+                        vb["page"] = page_num
+                    if not page_boxes:
+                        page_boxes = list(vlm_boxes)
+                used_ocr = True
+            elif ocr_txt.strip():
+                txt = ocr_txt.strip()
+                engine_used = f"pdf_300dpi+{ocr_eng}"
+                used_ocr = True
+
+        if not page_boxes and txt:
+            page_boxes = self._synthesize_text_bboxes(txt, page=page_num)
+
+        preview_dict = (
+            _image_to_preview_dict(page_num, preview_img)
+            if include_preview and preview_img is not None
+            else None
+        )
+        return {
+            "page": page_num,
+            "text": txt,
+            "quality": page_quality,
+            "boxes": page_boxes,
+            "preview": preview_dict,
+            "index": _score_page_relevance(txt, page_num=page_num, fmt="pdf"),
+            "engine_used": engine_used,
+            "used_ocr": used_ocr,
+        }
+
+    def iter_pdf_page_records(
+        self,
+        data: bytes,
+        *,
+        domain: str = "general",
+        page_range: str | None = None,
+    ) -> Iterator[tuple[dict[str, Any], int]]:
+        """Yield per-page PDF records progressively, parallelizing multi-page OCR/VLM safely."""
         try:
             import fitz  # noqa: PLC0415
 
+            work_items: list[dict[str, Any]] = []
             doc = fitz.open(stream=data, filetype="pdf")
             try:
                 page_count = len(doc)
@@ -1234,101 +1526,113 @@ class DocumentAIProcessor:
                         f"PDF exceeds {MAX_DOC_PAGES} page safety cap (got {page_count})",
                         status_code=413,
                     )
-                selected_pages = set(parse_page_range(page_range, page_count))
-                used_ocr = False
-                engine_used = "pymupdf_native"
-                records: list[dict[str, Any]] = []
-                for page_num, page in enumerate(doc, start=1):
-                    if page_num not in selected_pages:
-                        continue
+                selected_pages = sorted(parse_page_range(page_range, page_count))
+                preview_slot = 0
+                for page_num in selected_pages:
+                    page = doc[page_num - 1]
                     txt = page.get_text("text").strip()
-                    page_boxes: list[dict[str, Any]] = []
-                    page_quality: dict[str, Any] = {}
+                    want_preview = preview_slot < MAX_PREVIEW_PAGES
+                    if want_preview:
+                        preview_slot += 1
+                    native_boxes: list[dict[str, Any]] = []
                     preview_img: Image.Image | None = None
+                    scan_img: Image.Image | None = None
                     if len(txt) < 20:
                         pix = page.get_pixmap(dpi=300)
                         mode = "RGB" if pix.n < 4 else "RGBA"
-                        raw_img = Image.frombytes(mode, (pix.width, pix.height), pix.samples)
-                        img = raw_img.convert("RGB")
-                        enhanced, q_report = enhance_document_image(img)
-                        page_quality = q_report.to_dict()
-                        preview_img = enhanced
-                        ocr_txt, ocr_eng, page_boxes = self._run_ocr_with_boxes(
-                            enhanced, page=page_num
-                        )
-                        stage1_cat = classify_document_category(
-                            ocr_txt, fmt="pdf", domain=domain, ocr_engine=ocr_eng
-                        )
-                        vlm_out = (
-                            self._vlm_caller(enhanced, stage1_cat)
-                            if self._vlm_caller is not None
-                            else (
-                                _route_openai_vlm_endpoint(image=enhanced, category=stage1_cat)
-                                if _should_invoke_vlm(
-                                    text=ocr_txt,
-                                    boxes=page_boxes,
-                                    quality=page_quality,
-                                    category=stage1_cat,
-                                )
-                                else None
-                            )
-                        )
-                        if vlm_out and str(vlm_out.get("text", "")).strip():
-                            txt = str(vlm_out["text"]).strip()
-                            engine_used = str(vlm_out.get("engine_used", "vlm_ocr"))
-                            used_ocr = True
-                        elif ocr_txt.strip():
-                            txt = ocr_txt.strip()
-                            engine_used = f"pdf_300dpi+{ocr_eng}"
-                            used_ocr = True
+                        scan_img = Image.frombytes(
+                            mode, (pix.width, pix.height), pix.samples
+                        ).convert("RGB")
                     else:
                         rect = page.rect
-                        for blk in page.get_text("blocks"):
-                            if len(blk) >= 7 and int(blk[6]) == 0:
-                                btxt = " ".join(str(blk[4]).split())
-                                if not btxt:
+                        page_dict = page.get_text("dict")
+                        for blk in page_dict.get("blocks", []):
+                            if int(blk.get("type", 1)) != 0:
+                                continue
+                            for ln in blk.get("lines", []):
+                                ltxt = " ".join(
+                                    "".join(str(sp.get("text", "")) for sp in ln.get("spans", []))
+                                    .split()
+                                ).strip()
+                                lbox = ln.get("bbox")
+                                if not ltxt or not lbox or len(lbox) != 4:
                                     continue
                                 norm = _clamp_norm_bbox(
-                                    blk[0], blk[1], blk[2], blk[3], rect.width, rect.height
+                                    lbox[0], lbox[1], lbox[2], lbox[3], rect.width, rect.height
                                 )
-                                kv = _KV_LINE_RE.match(btxt)
-                                page_boxes.append(
+                                kv = _KV_LINE_RE.match(ltxt)
+                                native_boxes.append(
                                     _make_bbox_entry(
                                         bbox=norm,
                                         page=page_num,
-                                        text=btxt,
+                                        text=ltxt,
                                         confidence=0.98,
-                                        kind=_infer_bbox_kind(btxt, kv),
+                                        kind=_infer_bbox_kind(ltxt, kv),
                                         field_key=kv.group(1).strip() if kv else "",
                                     )
                                 )
-                        if len(records) < MAX_PREVIEW_PAGES:
+                        if not native_boxes:
+                            for blk in page.get_text("blocks"):
+                                if len(blk) >= 7 and int(blk[6]) == 0:
+                                    btxt = " ".join(str(blk[4]).split())
+                                    if not btxt:
+                                        continue
+                                    norm = _clamp_norm_bbox(
+                                        blk[0], blk[1], blk[2], blk[3], rect.width, rect.height
+                                    )
+                                    kv = _KV_LINE_RE.match(btxt)
+                                    native_boxes.append(
+                                        _make_bbox_entry(
+                                            bbox=norm,
+                                            page=page_num,
+                                            text=btxt,
+                                            confidence=0.98,
+                                            kind=_infer_bbox_kind(btxt, kv),
+                                            field_key=kv.group(1).strip() if kv else "",
+                                        )
+                                    )
+                        if want_preview:
                             pix = page.get_pixmap(dpi=110)
                             mode = "RGB" if pix.n < 4 else "RGBA"
                             preview_img = Image.frombytes(
                                 mode, (pix.width, pix.height), pix.samples
                             ).convert("RGB")
-                    if not page_boxes and txt:
-                        page_boxes = self._synthesize_text_bboxes(txt, page=page_num)
-                    records.append(
+                    work_items.append(
                         {
                             "page": page_num,
-                            "text": txt,
-                            "quality": page_quality,
-                            "boxes": page_boxes,
-                            "preview": (
-                                _image_to_preview_dict(page_num, preview_img)
-                                if len(records) < MAX_PREVIEW_PAGES and preview_img is not None
-                                else None
-                            ),
-                            "index": _score_page_relevance(txt, page_num=page_num, fmt="pdf"),
+                            "native_text": txt,
+                            "native_boxes": native_boxes,
+                            "scan_img": scan_img,
+                            "preview_img": preview_img,
+                            "include_preview": want_preview,
                         }
                     )
-                if not used_ocr:
-                    engine_used = "pdf_native"
-                return records, page_count, engine_used
             finally:
                 doc.close()
+
+            if len(work_items) <= 1:
+                for it in work_items:
+                    yield (
+                        self._process_pdf_work_item(
+                            it, domain=domain, include_preview=bool(it["include_preview"])
+                        ),
+                        page_count,
+                    )
+                return
+
+            workers = min(4, len(work_items))
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                futures = [
+                    pool.submit(
+                        self._process_pdf_work_item,
+                        it,
+                        domain=domain,
+                        include_preview=bool(it["include_preview"]),
+                    )
+                    for it in work_items
+                ]
+                for fut in futures:
+                    yield fut.result(), page_count
         except DocumentValidationError:
             raise
         except ImportError as exc:
@@ -1344,7 +1648,6 @@ class DocumentAIProcessor:
                     status_code=413,
                 ) from exc
             selected_pages = set(parse_page_range(page_range, page_count))
-            records = []
             for idx, page in enumerate(reader.pages, start=1):
                 if idx not in selected_pages:
                     continue
@@ -1352,7 +1655,7 @@ class DocumentAIProcessor:
                 boxes = (
                     self._synthesize_text_bboxes(ptxt, page=idx, confidence=0.92) if ptxt else []
                 )
-                records.append(
+                yield (
                     {
                         "page": idx,
                         "text": ptxt,
@@ -1360,12 +1663,37 @@ class DocumentAIProcessor:
                         "boxes": boxes,
                         "preview": None,
                         "index": _score_page_relevance(ptxt, page_num=idx, fmt="pdf"),
-                    }
+                        "engine_used": "pypdf_native",
+                        "used_ocr": False,
+                    },
+                    max(1, page_count),
                 )
-            return records, max(1, page_count), "pypdf_native"
 
-    def _extract_pdf(
+    def _extract_pdf_page_records(
         self, data: bytes, *, domain: str = "general", page_range: str | None = None
+    ) -> tuple[list[dict[str, Any]], int, str]:
+        """Extract ordered per-page text, OCR/VLM engine, quality, bboxes & previews."""
+        records: list[dict[str, Any]] = []
+        total_pages = 1
+        engine_used = "pdf_native"
+        used_ocr = False
+        for rec, total in self.iter_pdf_page_records(data, domain=domain, page_range=page_range):
+            total_pages = total
+            if rec.get("used_ocr"):
+                used_ocr = True
+                engine_used = str(rec.get("engine_used", "pdf_ocr"))
+            elif not used_ocr and rec.get("engine_used") == "pypdf_native":
+                engine_used = "pypdf_native"
+            records.append(rec)
+        return records, max(1, total_pages), engine_used
+
+    @staticmethod
+    def _assemble_pdf_records(
+        records: list[dict[str, Any]],
+        *,
+        total_pages: int,
+        engine_used: str,
+        page_range: str | None = None,
     ) -> tuple[
         str,
         int,
@@ -1376,9 +1704,6 @@ class DocumentAIProcessor:
         list[dict[str, Any]],
         list[dict[str, Any]],
     ]:
-        records, total_pages, engine_used = self._extract_pdf_page_records(
-            data, domain=domain, page_range=page_range
-        )
         pages_text: list[str] = []
         last_quality: dict[str, Any] = {}
         page_index: list[dict[str, Any]] = []
@@ -1408,6 +1733,25 @@ class DocumentAIProcessor:
             page_index,
             bounding_boxes[:MAX_BBOX_ITEMS],
             page_previews,
+        )
+
+    def _extract_pdf(
+        self, data: bytes, *, domain: str = "general", page_range: str | None = None
+    ) -> tuple[
+        str,
+        int,
+        str,
+        dict[str, Any],
+        dict[str, Any],
+        list[dict[str, Any]],
+        list[dict[str, Any]],
+        list[dict[str, Any]],
+    ]:
+        records, total_pages, engine_used = self._extract_pdf_page_records(
+            data, domain=domain, page_range=page_range
+        )
+        return self._assemble_pdf_records(
+            records, total_pages=total_pages, engine_used=engine_used, page_range=page_range
         )
 
     def _extract_raw_content(
@@ -1519,8 +1863,12 @@ class DocumentAIProcessor:
                     raw_scene = vlm_out.get("scene_details")
                     if isinstance(raw_scene, dict) and raw_scene:
                         scene_details = raw_scene
+                    vlm_boxes = vlm_out.get("vlm_boxes") or []
                     if not bboxes:
-                        bboxes = self._synthesize_text_bboxes(text, page=1, confidence=0.9)
+                        if isinstance(vlm_boxes, list) and vlm_boxes:
+                            bboxes = list(vlm_boxes)
+                        else:
+                            bboxes = self._synthesize_text_bboxes(text, page=1, confidence=0.9)
                 if cat == "GENERAL_PICTURE" and not scene_details:
                     scene_details = _build_local_scene_details(
                         text, quality=q_dict, filename=filename
@@ -1725,31 +2073,37 @@ class DocumentAIProcessor:
             return b"", sample_rate
         return build_wav_bytes(bytes(pcm_buf), sample_rate=sample_rate), sample_rate
 
-    def process_document(
+    def _finalize_extracted_to_result(
         self,
         *,
-        data: bytes,
-        filename: str = "document.txt",
-        target_lang: str = "hi",
-        domain: str = "general",
-        schema_mode: str = "auto",
-        page_range: str | None = None,
-        redact_pii: bool = True,
-        translate: bool = True,
-        generate_audio: bool = False,
-        mt_stage: BaseMT | None = None,
-        tts_stage: BaseTTS | None = None,
+        t0: float,
+        fmt: str,
+        filename: str,
+        target_lang: str,
+        domain_clean: str,
+        schema_clean: str,
+        redact_pii: bool,
+        translate: bool,
+        generate_audio: bool,
+        mt_stage: BaseMT | None,
+        tts_stage: BaseTTS | None,
+        extracted_tuple: tuple[
+            str,
+            int,
+            str,
+            dict[str, Any],
+            dict[str, Any],
+            list[dict[str, Any]],
+            list[dict[str, Any]],
+            list[dict[str, Any]],
+        ],
     ) -> DocumentAnalysisResult:
-        """Ingest, enhance, classify, OCR/VLM, validate checksums, redact PII & translate."""
-        t0 = time.perf_counter()
-        fmt = detect_document_format(data, filename)
-        schema_clean = resolve_schema_mode(schema_mode)
-        domain_clean = domain.strip().lower()
-        tone_domain = "general" if domain_clean in {"picture", "scene", "id", "id_kyc"} else domain
+        """Shared stage 1->4 finalizer used cleanly by both sync /process and streaming SSE."""
+        tone_domain = (
+            "general" if domain_clean in {"picture", "scene", "id", "id_kyc"} else domain_clean
+        )
         parsed_domain = self.tone_adapter.parse_domain(tone_domain).value
-        target_match = self.resolver.resolve(target_lang)
-        tgt_lang = target_match.language
-
+        tgt_lang = self.resolver.resolve(target_lang).language
         (
             raw_text,
             page_count,
@@ -1759,9 +2113,7 @@ class DocumentAIProcessor:
             page_index_summary,
             bounding_boxes,
             page_previews,
-        ) = self._extract_raw_content(
-            data, fmt=fmt, filename=filename, domain=domain_clean, page_range=page_range
-        )
+        ) = extracted_tuple
         doc_category = classify_document_category(
             raw_text, fmt=fmt, domain=domain_clean, ocr_engine=ocr_engine
         )
@@ -1809,7 +2161,7 @@ class DocumentAIProcessor:
         blocks, fields, doc_type = parse_document_layout(raw_text)
         if schema_clean == "govt_circular":
             doc_type = "govt_notice"
-        elif schema_clean == "id_card" or schema_clean == "banking_kyc":
+        elif schema_clean in {"id_card", "banking_kyc"}:
             doc_type = "id_form"
         elif schema_clean == "gst_invoice":
             doc_type = "invoice"
@@ -1819,6 +2171,7 @@ class DocumentAIProcessor:
         markdown = render_blocks_markdown(blocks)
         html_doc = render_blocks_html(blocks)
         csv_doc = _tables_to_csv(tables)
+        field_boxes = _align_fields_to_bboxes(fields, bounding_boxes)
 
         if translate and mt_stage is not None:
             tx_blocks, tx_fields = self._translate_blocks(
@@ -1907,7 +2260,49 @@ class DocumentAIProcessor:
             scene_details=scene_details,
             page_index_summary=page_index_summary,
             bounding_boxes=bounding_boxes,
+            field_boxes=field_boxes,
             page_previews=page_previews,
+        )
+
+    def process_document(
+        self,
+        *,
+        data: bytes,
+        filename: str = "document.txt",
+        target_lang: str = "hi",
+        domain: str = "general",
+        schema_mode: str = "auto",
+        page_range: str | None = None,
+        redact_pii: bool = True,
+        translate: bool = True,
+        generate_audio: bool = False,
+        mt_stage: BaseMT | None = None,
+        tts_stage: BaseTTS | None = None,
+    ) -> DocumentAnalysisResult:
+        """Ingest, enhance, classify, OCR/VLM, validate checksums, redact PII & translate."""
+        t0 = time.perf_counter()
+        fmt = detect_document_format(data, filename)
+        schema_clean = resolve_schema_mode(schema_mode)
+        domain_clean = domain.strip().lower()
+        tone_domain = "general" if domain_clean in {"picture", "scene", "id", "id_kyc"} else domain
+        self.tone_adapter.parse_domain(tone_domain)
+        self.resolver.resolve(target_lang)
+        extracted = self._extract_raw_content(
+            data, fmt=fmt, filename=filename, domain=domain_clean, page_range=page_range
+        )
+        return self._finalize_extracted_to_result(
+            t0=t0,
+            fmt=fmt,
+            filename=filename,
+            target_lang=target_lang,
+            domain_clean=domain_clean,
+            schema_clean=schema_clean,
+            redact_pii=redact_pii,
+            translate=translate,
+            generate_audio=generate_audio,
+            mt_stage=mt_stage,
+            tts_stage=tts_stage,
+            extracted_tuple=extracted,
         )
 
 
@@ -2951,16 +3346,24 @@ def extract_structured_schema(
     if fields_schema:
         cleaned_fields: list[dict[str, Any]] = []
         for item in fields_schema:
-            fname = str(item.get("name", "")).strip()
-            if fname:
-                cleaned_fields.append(
-                    {
-                        "name": fname[:80],
-                        "description": str(item.get("description", ""))[:240],
-                        "type": str(item.get("type", "string"))[:32],
-                        "required": bool(item.get("required", False)),
-                    }
-                )
+            if isinstance(item, str):
+                fname = item.strip()
+                if fname:
+                    cleaned_fields.append(
+                        {"name": fname[:80], "description": "", "type": "string", "required": False}
+                    )
+                continue
+            if isinstance(item, dict):
+                fname = str(item.get("name", "")).strip()
+                if fname:
+                    cleaned_fields.append(
+                        {
+                            "name": fname[:80],
+                            "description": str(item.get("description", ""))[:240],
+                            "type": str(item.get("type", "string"))[:32],
+                            "required": bool(item.get("required", False)),
+                        }
+                    )
         if cleaned_fields:
             schema_list = cleaned_fields
 
@@ -3153,7 +3556,9 @@ def split_document_bundle(
 
     if data.startswith(b"PK\x03\x04") and filename.lower().endswith(".zip"):
         entries = safe_extract_zip_entries(data)
-        for idx, (entry_name, entry_bytes) in enumerate(entries, start=1):
+
+        def _proc_zip_entry(entry: tuple[int, tuple[str, bytes]]) -> tuple[int, dict[str, Any]]:
+            idx, (entry_name, entry_bytes) = entry
             sub_res = processor.process_document(
                 data=entry_bytes,
                 filename=entry_name,
@@ -3162,16 +3567,22 @@ def split_document_bundle(
                 translate=False,
                 generate_audio=False,
             )
-            redacted_total += sub_res.redacted_count
-            page_items.append(
-                {
-                    "page": idx,
-                    "source_name": entry_name,
-                    "text": sub_res.raw_text,
-                    "markdown": sub_res.markdown,
-                    "doc_category": sub_res.doc_category,
-                }
-            )
+            return sub_res.redacted_count, {
+                "page": idx,
+                "source_name": entry_name,
+                "text": sub_res.raw_text,
+                "markdown": sub_res.markdown,
+                "doc_category": sub_res.doc_category,
+            }
+
+        if len(entries) <= 1:
+            results_zip = [_proc_zip_entry((1, entries[0]))] if entries else []
+        else:
+            with ThreadPoolExecutor(max_workers=min(4, len(entries))) as pool:
+                results_zip = list(pool.map(_proc_zip_entry, enumerate(entries, start=1)))
+        for r_cnt, p_item in results_zip:
+            redacted_total += r_cnt
+            page_items.append(p_item)
     else:
         fmt = detect_document_format(data, filename)
         if fmt == "pdf":

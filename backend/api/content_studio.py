@@ -27,7 +27,12 @@ from backend.pipeline.register_agent import (
     RegisterToneAdapter,
     transliterate_indic_to_latin,
 )
-from backend.security.guard import SecurityPolicy, SlidingWindowRateLimiter
+from backend.security.guard import (
+    AdaptiveTokenBucketRateLimiter,
+    SecurityPolicy,
+    SlidingWindowRateLimiter,
+    TokenBucketPolicy,
+)
 from backend.storage.sqlite_store import VaaniStateStore
 
 MAX_STUDIO_TTS_CHARS = 1000
@@ -94,14 +99,22 @@ def create_content_studio_router(
     security_policy: SecurityPolicy | None = None,
     tone_adapter: RegisterToneAdapter | None = None,
     gpu_semaphore: asyncio.Semaphore | None = None,
-    rate_limiter: SlidingWindowRateLimiter | None = None,
+    rate_limiter: SlidingWindowRateLimiter | AdaptiveTokenBucketRateLimiter | None = None,
     state_store: VaaniStateStore | None = None,
 ) -> APIRouter:
     """Expose Content Studio voice preview, transliteration, clone profiles & dubbing."""
     shared_sec = security_policy or SecurityPolicy()
     shared_tone = tone_adapter or RegisterToneAdapter()
     shared_sem = gpu_semaphore or asyncio.Semaphore(1)
-    studio_rl = rate_limiter or SlidingWindowRateLimiter(max_requests=90, window_seconds=60.0)
+    studio_rl: SlidingWindowRateLimiter | AdaptiveTokenBucketRateLimiter = (
+        rate_limiter
+        or AdaptiveTokenBucketRateLimiter(
+            policies={
+                "lightweight_tts": TokenBucketPolicy(capacity=120.0, refill_per_sec=2.0),
+                "studio_translate": TokenBucketPolicy(capacity=120.0, refill_per_sec=2.0),
+            }
+        )
+    )
     clone_lock = threading.Lock()
     clone_profiles: dict[str, dict[str, Any]] = {}
     if state_store is not None:
@@ -110,14 +123,18 @@ def create_content_studio_router(
 
     router = APIRouter(prefix="/api/v1/studio", tags=["content-studio"])
 
-    def _guard(request: Request) -> None:
+    def _guard(request: Request, *, route_class: str = "studio_translate") -> None:
         origin = request.headers.get("origin")
         if origin and not shared_sec.is_origin_allowed(origin):
             raise HTTPException(status_code=403, detail=f"Forbidden HTTP Origin: {origin!r}")
         if not shared_sec.validate_http_key(request):
             raise HTTPException(status_code=401, detail="Invalid or missing S2S API key")
         client_ip = shared_sec.extract_client_ip(request)
-        if not studio_rl.allow(f"studio:{client_ip}"):
+        if isinstance(studio_rl, AdaptiveTokenBucketRateLimiter):
+            allowed = studio_rl.allow(f"studio:{client_ip}", route_class=route_class)
+        else:
+            allowed = studio_rl.allow(f"studio:{client_ip}")
+        if not allowed:
             raise HTTPException(status_code=429, detail="Content Studio rate limit exceeded")
 
     @router.get("/voices")

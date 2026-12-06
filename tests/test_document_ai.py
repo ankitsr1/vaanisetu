@@ -256,16 +256,26 @@ def test_fastapi_document_endpoints_security_audio_and_rate_limit() -> None:
         assert wf.getnchannels() == 1
         assert wf.getnframes() > 0
 
-    # Rate limit triggers HTTP 429 cleanly after 10 requests/min/IP
+    # Heavy /process rate limit triggers HTTP 429 cleanly after 10 reqs/min/IP
     statuses = [
         client.post(
-            "/v1/documents/speak",
-            json={"text": "hello", "target_lang": "hi"},
+            "/v1/documents/process",
+            files={"file": ("rx.txt", b"Patient: Test\n", "text/plain")},
+            data={"target_lang": "hi", "translate": "false"},
             headers={"Origin": "https://vaanisetu.pages.dev"},
         ).status_code
-        for _ in range(9)
+        for _ in range(11)
     ]
     assert 429 in statuses
+
+    # Adaptive token-bucket keeps lightweight Read Aloud (/speak) available despite /process 429
+    for lang_code in ("hi", "ta", "bn", "mr", "en"):
+        speak_ok = client.post(
+            "/v1/documents/speak",
+            json={"text": "Patient report ready.", "target_lang": lang_code},
+            headers={"Origin": "https://vaanisetu.pages.dev"},
+        )
+        assert speak_ok.status_code == 200
 
 
 def test_output_format_projection_and_translate_disabled_mode() -> None:

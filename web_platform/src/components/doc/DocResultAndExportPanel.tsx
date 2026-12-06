@@ -8,6 +8,8 @@ export interface DocBBoxField {
   value: string;
   confidence: number;
   checksumBadge?: string;
+  page?: number;
+  hasRealCoords?: boolean;
   box: { top: string; left: string; width: string; height: string };
 }
 

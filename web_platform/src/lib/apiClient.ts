@@ -428,6 +428,106 @@ export class VaaniApiClient {
     return this.requestJson('/v1/documents/process', { method: 'POST', body: fd }, 60000);
   }
 
+  async processDocumentStream(
+    file: File,
+    opts: {
+      targetLang: string;
+      domain: string;
+      redactPii: boolean;
+      translate: boolean;
+    },
+    onPage?: (pageEv: {
+      page: number;
+      total_pages: number;
+      ocr_engine?: string;
+      text?: string;
+      preview?: { mime?: string; data_b64?: string } | null;
+      boxes?: Array<Record<string, unknown>>;
+      image_quality?: Record<string, unknown>;
+      elapsed_ms?: number;
+    }) => void,
+  ): Promise<Record<string, unknown>> {
+    const fd = new FormData();
+    fd.append('file', file);
+    fd.append('target_lang', opts.targetLang);
+    fd.append('domain', opts.domain);
+    fd.append('redact_pii', String(opts.redactPii));
+    fd.append('translate', String(opts.translate));
+
+    const parseSseBlock = (
+      rawBlock: string,
+    ): { eventName: string; dataObj: Record<string, unknown> } | null => {
+      let eventName = 'message';
+      const dataLines: string[] = [];
+      for (const ln of rawBlock.split(/\r?\n/)) {
+        if (ln.startsWith('event:')) {
+          eventName = ln.slice(6).trim();
+        } else if (ln.startsWith('data:')) {
+          dataLines.push(ln.slice(5).trim());
+        }
+      }
+      if (dataLines.length === 0) return null;
+      try {
+        const parsed = JSON.parse(dataLines.join('\n')) as Record<string, unknown>;
+        return { eventName, dataObj: parsed };
+      } catch {
+        return null;
+      }
+    };
+
+    try {
+      const resp = await this.requestWithSelfHeal(
+        '/v1/documents/process-stream',
+        { method: 'POST', body: fd },
+        120000,
+      );
+      const ctype = (resp.headers.get('content-type') || '').toLowerCase();
+      if (!ctype.includes('text/event-stream') || !resp.body || typeof resp.body.getReader !== 'function') {
+        return (await resp.json()) as Record<string, unknown>;
+      }
+      const reader = resp.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      let finalResult: Record<string, unknown> | null = null;
+
+      while (true) {
+        const { value, done } = await reader.read();
+        if (value) {
+          buffer += decoder.decode(value, { stream: !done });
+        }
+        const parts = buffer.split(/\r?\n\r?\n/);
+        buffer = parts.pop() || '';
+        for (const block of parts) {
+          const parsed = parseSseBlock(block);
+          if (!parsed) continue;
+          if (parsed.eventName === 'page') {
+            onPage?.(parsed.dataObj as Parameters<NonNullable<typeof onPage>>[0]);
+          } else if (parsed.eventName === 'error') {
+            throw new Error(String(parsed.dataObj.detail || 'Streaming document error'));
+          } else if (parsed.eventName === 'complete') {
+            finalResult = parsed.dataObj;
+          }
+        }
+        if (done) break;
+      }
+      if (buffer.trim()) {
+        const tail = parseSseBlock(buffer);
+        if (tail?.eventName === 'complete') finalResult = tail.dataObj;
+        else if (tail?.eventName === 'error') {
+          throw new Error(String(tail.dataObj.detail || 'Streaming document error'));
+        }
+      }
+      if (finalResult) return finalResult;
+      return await this.processDocument(file, { ...opts, pillar: 'parse', translate: opts.translate });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '';
+      if (msg.includes('HTTP 404') || msg.includes('HTTP 405')) {
+        return this.processDocument(file, { ...opts, pillar: 'parse', translate: opts.translate });
+      }
+      throw err;
+    }
+  }
+
   async exportDocument(payload: {
     export_format: string;
     filename: string;

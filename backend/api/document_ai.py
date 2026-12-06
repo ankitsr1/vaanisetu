@@ -5,11 +5,13 @@ from __future__ import annotations
 import asyncio
 import json
 import os
-from collections.abc import Callable
+import time
+from collections.abc import AsyncIterator, Callable
+from concurrent.futures import ThreadPoolExecutor
 from typing import Annotated, Any
 
 from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import Response
+from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from backend.core.hometown_resolver import HometownResolver
@@ -23,20 +25,25 @@ from backend.pipeline.document_ai import (
     answer_document_question,
     build_exported_document,
     classify_document_custom,
+    detect_document_format,
     extract_structured_schema,
     get_document_workflow_templates,
+    resolve_schema_mode,
     safe_extract_zip_entries,
     split_document_bundle,
     translate_document_batch,
 )
 from backend.pipeline.register_agent import RegisterToneAdapter
 from backend.security.guard import (
+    AdaptiveTokenBucketRateLimiter,
     SecurityPolicy,
     SlidingWindowRateLimiter,
+    TokenBucketPolicy,
     assert_max_json_depth,
 )
 
 DEFAULT_DOCS_PER_MIN_LIMIT = 10
+DEFAULT_TTS_PER_MIN_LIMIT = 120
 MAX_EXPORT_TEXT_CHARS = 120_000
 
 
@@ -103,9 +110,9 @@ def create_document_ai_router(
     tone_adapter: RegisterToneAdapter | None = None,
     processor: DocumentAIProcessor | None = None,
     gpu_semaphore: asyncio.Semaphore | None = None,
-    rate_limiter: SlidingWindowRateLimiter | None = None,
+    rate_limiter: SlidingWindowRateLimiter | AdaptiveTokenBucketRateLimiter | None = None,
 ) -> APIRouter:
-    """Create FastAPI router exposing /v1/documents/capabilities, /process, and /speak."""
+    """Create FastAPI router exposing /v1/documents/*, /process-stream SSE, and /speak."""
     router = APIRouter(prefix="/v1/documents", tags=["document-ai"])
     shared_resolver = resolver or HometownResolver()
     shared_sec = security_policy or SecurityPolicy()
@@ -118,21 +125,49 @@ def create_document_ai_router(
         1,
         int(os.environ.get("VAANISETU_DOCS_PER_MIN", str(DEFAULT_DOCS_PER_MIN_LIMIT))),
     )
-    doc_rl = rate_limiter or SlidingWindowRateLimiter(
-        max_requests=effective_docs_limit, window_seconds=60.0
+    effective_tts_limit = max(
+        30,
+        int(os.environ.get("VAANISETU_TTS_PER_MIN", str(DEFAULT_TTS_PER_MIN_LIMIT))),
+    )
+    doc_rl: SlidingWindowRateLimiter | AdaptiveTokenBucketRateLimiter = (
+        rate_limiter
+        or AdaptiveTokenBucketRateLimiter(
+            policies={
+                "heavy_doc": TokenBucketPolicy(
+                    capacity=float(effective_docs_limit),
+                    refill_per_sec=float(effective_docs_limit) / 60.0,
+                ),
+                "lightweight_tts": TokenBucketPolicy(
+                    capacity=float(effective_tts_limit),
+                    refill_per_sec=float(effective_tts_limit) / 60.0,
+                ),
+                "lightweight_qa": TokenBucketPolicy(
+                    capacity=90.0,
+                    refill_per_sec=90.0 / 60.0,
+                ),
+            }
+        )
     )
 
-    def _guard_http(request: Request) -> None:
+    def _guard_http(request: Request, *, route_class: str = "heavy_doc") -> None:
         origin = request.headers.get("origin")
         if origin and not shared_sec.is_origin_allowed(origin):
             raise HTTPException(status_code=403, detail=f"Forbidden HTTP Origin: {origin!r}")
         if not shared_sec.validate_http_key(request):
             raise HTTPException(status_code=401, detail="Invalid or missing S2S API key")
         client_ip = shared_sec.extract_client_ip(request)
-        if not doc_rl.allow(client_ip):
+        if isinstance(doc_rl, AdaptiveTokenBucketRateLimiter):
+            decision = doc_rl.check(client_ip, route_class=route_class)
+            if not decision.allowed:
+                raise HTTPException(
+                    status_code=429,
+                    detail=f"Document AI rate limit exceeded for route class {route_class}",
+                    headers={"Retry-After": str(max(1, round(decision.retry_after_sec)))},
+                )
+        elif not doc_rl.allow(client_ip):
             raise HTTPException(
                 status_code=429,
-                detail="Document AI rate limit exceeded (max 10 requests/min)",
+                detail="Document AI rate limit exceeded (max requests/min)",
             )
 
     @router.get("/capabilities")
@@ -186,11 +221,19 @@ def create_document_ai_router(
                 "key_value_fields",
                 "direct_22x22_translation",
                 "voice_read_aloud_24khz",
+                "streaming_sse",
+                "coordinate_field_bboxes",
+                "adaptive_token_bucket_rate_limit",
             ],
             "schema_modes": list(SCHEMA_MODES),
         }
 
-    def _parse_json_list_form(raw: str, field_name: str) -> list[dict[str, Any]] | None:
+    def _parse_json_list_form(
+        raw: str,
+        field_name: str,
+        *,
+        normalize_strings_as: str | None = None,
+    ) -> list[dict[str, Any]] | None:
         cleaned = (raw or "").strip()
         if not cleaned:
             return None
@@ -204,7 +247,18 @@ def create_document_ai_router(
             raise HTTPException(
                 status_code=400, detail=f"{field_name} must be a JSON array"
             )
-        return [item for item in parsed if isinstance(item, dict)]
+        normalized: list[dict[str, Any]] = []
+        for item in parsed:
+            if isinstance(item, dict):
+                normalized.append(item)
+            elif isinstance(item, str) and normalize_strings_as:
+                sval = item.strip()
+                if sval:
+                    if normalize_strings_as == "name":
+                        normalized.append({"name": sval, "type": "string"})
+                    elif normalize_strings_as == "type":
+                        normalized.append({"type": sval, "description": sval})
+        return normalized
 
     async def _read_upload_limited(upload: UploadFile) -> bytes:
         raw_bytes = await upload.read(MAX_DOC_UPLOAD_BYTES + 1)
@@ -223,6 +277,34 @@ def create_document_ai_router(
             "dpdp_compliant": True,
         }
 
+    def _merge_zip_results(fname: str, batch_items: list[dict[str, Any]]) -> dict[str, Any]:
+        first = dict(batch_items[0])
+        first["filename"] = fname[:160]
+        first["detected_format"] = "zip"
+        first["page_count"] = sum(int(i.get("page_count", 1)) for i in batch_items)
+        first["redacted_count"] = sum(int(i.get("redacted_count", 0)) for i in batch_items)
+        first["markdown"] = "\n\n---\n\n".join(
+            f"## {i['filename']}\n\n{i.get('markdown', '')}" for i in batch_items
+        ).strip()
+        first["translated_markdown"] = "\n\n---\n\n".join(
+            f"## {i['filename']}\n\n{i.get('translated_markdown', '')}" for i in batch_items
+        ).strip()
+        first["raw_text"] = "\n\n".join(str(i.get("raw_text", "")) for i in batch_items).strip()
+        first["translated_text"] = "\n\n".join(
+            str(i.get("translated_text", "")) for i in batch_items
+        ).strip()
+        all_field_boxes: list[dict[str, Any]] = []
+        for idx, item in enumerate(batch_items, start=1):
+            for fb in item.get("field_boxes") or []:
+                fb_copy = dict(fb)
+                fb_copy.setdefault("page", idx)
+                all_field_boxes.append(fb_copy)
+        if all_field_boxes:
+            first["field_boxes"] = all_field_boxes
+        first["batch_count"] = len(batch_items)
+        first["batch_results"] = batch_items
+        return first
+
     @router.post("/process")
     async def process_document(
         request: Request,
@@ -236,7 +318,7 @@ def create_document_ai_router(
         translate: Annotated[bool, Form()] = True,
         generate_audio: Annotated[bool, Form()] = False,
     ) -> dict[str, Any]:
-        _guard_http(request)
+        _guard_http(request, route_class="heavy_doc")
         fmt_norm = output_format.strip().lower()
         if fmt_norm not in {"all", "markdown", "json", "html", "csv"}:
             raise HTTPException(
@@ -253,10 +335,10 @@ def create_document_ai_router(
                 rt = await asyncio.to_thread(runtime_getter)
                 if raw_bytes.startswith(b"PK\x03\x04") and fname.lower().endswith(".zip"):
                     zip_entries = await asyncio.to_thread(safe_extract_zip_entries, raw_bytes)
-                    batch_items: list[dict[str, Any]] = []
-                    for entry_name, entry_bytes in zip_entries:
-                        sub_res = await asyncio.to_thread(
-                            shared_proc.process_document,
+
+                    def _process_zip_item(entry: tuple[str, bytes]) -> dict[str, Any]:
+                        entry_name, entry_bytes = entry
+                        sub_res = shared_proc.process_document(
                             data=entry_bytes,
                             filename=entry_name,
                             target_lang=target_lang,
@@ -269,30 +351,16 @@ def create_document_ai_router(
                             mt_stage=rt.mt,
                             tts_stage=rt.tts,
                         )
-                        batch_items.append(sub_res.to_dict(output_format=fmt_norm))
-                    first = dict(batch_items[0])
-                    first["filename"] = fname[:160]
-                    first["detected_format"] = "zip"
-                    first["page_count"] = sum(int(i.get("page_count", 1)) for i in batch_items)
-                    first["redacted_count"] = sum(
-                        int(i.get("redacted_count", 0)) for i in batch_items
-                    )
-                    first["markdown"] = "\n\n---\n\n".join(
-                        f"## {i['filename']}\n\n{i.get('markdown', '')}" for i in batch_items
-                    ).strip()
-                    first["translated_markdown"] = "\n\n---\n\n".join(
-                        f"## {i['filename']}\n\n{i.get('translated_markdown', '')}"
-                        for i in batch_items
-                    ).strip()
-                    first["raw_text"] = "\n\n".join(
-                        str(i.get("raw_text", "")) for i in batch_items
-                    ).strip()
-                    first["translated_text"] = "\n\n".join(
-                        str(i.get("translated_text", "")) for i in batch_items
-                    ).strip()
-                    first["batch_count"] = len(batch_items)
-                    first["batch_results"] = batch_items
-                    return first
+                        return sub_res.to_dict(output_format=fmt_norm)
+
+                    def _run_zip_batch() -> list[dict[str, Any]]:
+                        if len(zip_entries) <= 1:
+                            return [_process_zip_item(zip_entries[0])] if zip_entries else []
+                        with ThreadPoolExecutor(max_workers=min(4, len(zip_entries))) as pool:
+                            return list(pool.map(_process_zip_item, zip_entries))
+
+                    batch_items = await asyncio.to_thread(_run_zip_batch)
+                    return _merge_zip_results(fname, batch_items)
 
                 result = await asyncio.to_thread(
                     shared_proc.process_document,
@@ -315,6 +383,244 @@ def create_document_ai_router(
 
         return result.to_dict(output_format=fmt_norm)
 
+    @router.post("/process-stream")
+    async def process_document_stream(
+        request: Request,
+        file: Annotated[UploadFile, File(...)],
+        target_lang: Annotated[str, Form()] = "hi",
+        domain: Annotated[str, Form()] = "general",
+        schema_mode: Annotated[str, Form()] = "auto",
+        output_format: Annotated[str, Form()] = "all",
+        page_range: Annotated[str, Form()] = "",
+        redact_pii: Annotated[bool, Form()] = True,
+        translate: Annotated[bool, Form()] = True,
+        generate_audio: Annotated[bool, Form()] = False,
+    ) -> StreamingResponse:
+        """Stream progressive SSE events (page previews <200ms + final full payload) in RAM."""
+        _guard_http(request, route_class="heavy_doc")
+        fmt_norm = output_format.strip().lower()
+        if fmt_norm not in {"all", "markdown", "json", "html", "csv"}:
+            raise HTTPException(
+                status_code=400,
+                detail="Unsupported output_format; expected all, markdown, json, html, or csv",
+            )
+        raw_bytes = await _read_upload_limited(file)
+        fname = file.filename or "upload.bin"
+
+        try:
+            schema_clean = resolve_schema_mode(schema_mode)
+            domain_clean = domain.strip().lower()
+            tone_domain = (
+                "general" if domain_clean in {"picture", "scene", "id", "id_kyc"} else domain
+            )
+            shared_tone.parse_domain(tone_domain)
+            shared_resolver.resolve(target_lang)
+            is_zip = raw_bytes.startswith(b"PK\x03\x04") and fname.lower().endswith(".zip")
+            fmt = "zip" if is_zip else detect_document_format(raw_bytes, fname)
+        except DocumentValidationError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        def _format_sse(event_name: str, payload_obj: dict[str, Any]) -> str:
+            return f"event: {event_name}\ndata: {json.dumps(payload_obj, ensure_ascii=False)}\n\n"
+
+        async def _event_stream() -> AsyncIterator[str]:
+            t0 = time.perf_counter()
+            loop = asyncio.get_running_loop()
+            queue: asyncio.Queue[tuple[str, dict[str, Any]] | None] = asyncio.Queue()
+
+            async with shared_sem:
+                rt = await asyncio.to_thread(runtime_getter)
+
+                def _produce_events() -> None:
+                    try:
+                        if fmt == "pdf":
+                            records: list[dict[str, Any]] = []
+                            total_pages = 1
+                            engine_used = "pdf_native"
+                            used_ocr = False
+                            for rec, tot in shared_proc.iter_pdf_page_records(
+                                raw_bytes,
+                                domain=domain_clean,
+                                page_range=page_range or None,
+                            ):
+                                total_pages = tot
+                                if rec.get("used_ocr"):
+                                    used_ocr = True
+                                    engine_used = str(rec.get("engine_used", "pdf_ocr"))
+                                elif not used_ocr and rec.get("engine_used") == "pypdf_native":
+                                    engine_used = "pypdf_native"
+                                records.append(rec)
+                                loop.call_soon_threadsafe(
+                                    queue.put_nowait,
+                                    (
+                                        "page",
+                                        {
+                                            "page": rec["page"],
+                                            "total_pages": tot,
+                                            "ocr_engine": rec.get("engine_used", engine_used),
+                                            "text": rec["text"],
+                                            "preview": rec.get("preview"),
+                                            "boxes": rec.get("boxes", [])[:24],
+                                            "image_quality": rec.get("quality", {}),
+                                            "elapsed_ms": round(
+                                                (time.perf_counter() - t0) * 1000.0, 2
+                                            ),
+                                        },
+                                    ),
+                                )
+                            extracted = shared_proc._assemble_pdf_records(
+                                records,
+                                total_pages=total_pages,
+                                engine_used=engine_used,
+                                page_range=page_range or None,
+                            )
+                            res = shared_proc._finalize_extracted_to_result(
+                                t0=t0,
+                                fmt="pdf",
+                                filename=fname,
+                                target_lang=target_lang,
+                                domain_clean=domain_clean,
+                                schema_clean=schema_clean,
+                                redact_pii=redact_pii,
+                                translate=translate,
+                                generate_audio=generate_audio,
+                                mt_stage=rt.mt,
+                                tts_stage=rt.tts,
+                                extracted_tuple=extracted,
+                            )
+                            loop.call_soon_threadsafe(
+                                queue.put_nowait,
+                                ("complete", res.to_dict(output_format=fmt_norm)),
+                            )
+                        elif fmt == "zip":
+                            entries = safe_extract_zip_entries(raw_bytes)
+                            total_entries = len(entries)
+
+                            def _run_entry(item: tuple[int, tuple[str, bytes]]) -> dict[str, Any]:
+                                idx, (entry_name, entry_bytes) = item
+                                sub_res = shared_proc.process_document(
+                                    data=entry_bytes,
+                                    filename=entry_name,
+                                    target_lang=target_lang,
+                                    domain=domain,
+                                    schema_mode=schema_mode,
+                                    page_range=page_range or None,
+                                    redact_pii=redact_pii,
+                                    translate=translate,
+                                    generate_audio=False,
+                                    mt_stage=rt.mt,
+                                    tts_stage=rt.tts,
+                                )
+                                sub_dict = sub_res.to_dict(output_format=fmt_norm)
+                                previews = sub_dict.get("page_previews") or []
+                                loop.call_soon_threadsafe(
+                                    queue.put_nowait,
+                                    (
+                                        "page",
+                                        {
+                                            "page": idx,
+                                            "total_pages": total_entries,
+                                            "filename": entry_name,
+                                            "ocr_engine": sub_dict.get("ocr_engine", ""),
+                                            "text": sub_dict.get("markdown", ""),
+                                            "preview": previews[0] if previews else None,
+                                            "boxes": (sub_dict.get("bounding_boxes") or [])[:24],
+                                            "image_quality": sub_dict.get("image_quality", {}),
+                                            "elapsed_ms": round(
+                                                (time.perf_counter() - t0) * 1000.0, 2
+                                            ),
+                                        },
+                                    ),
+                                )
+                                return sub_dict
+
+                            if len(entries) <= 1:
+                                batch_items = [_run_entry((1, entries[0]))] if entries else []
+                            else:
+                                with ThreadPoolExecutor(
+                                    max_workers=min(4, len(entries))
+                                ) as pool:
+                                    batch_items = list(
+                                        pool.map(_run_entry, enumerate(entries, start=1))
+                                    )
+                            merged = _merge_zip_results(fname, batch_items)
+                            loop.call_soon_threadsafe(queue.put_nowait, ("complete", merged))
+                        else:
+                            res = shared_proc.process_document(
+                                data=raw_bytes,
+                                filename=fname,
+                                target_lang=target_lang,
+                                domain=domain,
+                                schema_mode=schema_mode,
+                                page_range=page_range or None,
+                                redact_pii=redact_pii,
+                                translate=translate,
+                                generate_audio=generate_audio,
+                                mt_stage=rt.mt,
+                                tts_stage=rt.tts,
+                            )
+                            res_dict = res.to_dict(output_format=fmt_norm)
+                            previews = res_dict.get("page_previews") or []
+                            loop.call_soon_threadsafe(
+                                queue.put_nowait,
+                                (
+                                    "page",
+                                    {
+                                        "page": 1,
+                                        "total_pages": res_dict.get("page_count", 1),
+                                        "ocr_engine": res_dict.get("ocr_engine", ""),
+                                        "text": res_dict.get("markdown", ""),
+                                        "preview": previews[0] if previews else None,
+                                        "boxes": (res_dict.get("bounding_boxes") or [])[:24],
+                                        "image_quality": res_dict.get("image_quality", {}),
+                                        "elapsed_ms": round(
+                                            (time.perf_counter() - t0) * 1000.0, 2
+                                        ),
+                                    },
+                                ),
+                            )
+                            loop.call_soon_threadsafe(queue.put_nowait, ("complete", res_dict))
+                    except DocumentValidationError as exc:
+                        loop.call_soon_threadsafe(
+                            queue.put_nowait,
+                            ("error", {"status_code": exc.status_code, "detail": exc.detail}),
+                        )
+                    except ValueError as exc:
+                        loop.call_soon_threadsafe(
+                            queue.put_nowait,
+                            ("error", {"status_code": 400, "detail": str(exc)}),
+                        )
+                    except Exception:  # noqa: BLE001
+                        loop.call_soon_threadsafe(
+                            queue.put_nowait,
+                            ("error", {"status_code": 500, "detail": "Streaming parse error"}),
+                        )
+                    finally:
+                        loop.call_soon_threadsafe(queue.put_nowait, None)
+
+                worker = asyncio.create_task(asyncio.to_thread(_produce_events))
+                try:
+                    while True:
+                        item = await queue.get()
+                        if item is None:
+                            break
+                        ev_name, ev_payload = item
+                        yield _format_sse(ev_name, ev_payload)
+                finally:
+                    await worker
+
+        return StreamingResponse(
+            _event_stream(),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-store",
+                "X-Accel-Buffering": "no",
+                "X-VaaniSetu-Disk-Audio": "0",
+            },
+        )
+
     @router.post("/extract")
     async def extract_document_fields(
         request: Request,
@@ -328,7 +634,9 @@ def create_document_ai_router(
     ) -> dict[str, Any]:
         _guard_http(request)
         raw_bytes = await _read_upload_limited(file)
-        parsed_schema = _parse_json_list_form(fields_schema, "fields_schema")
+        parsed_schema = _parse_json_list_form(
+            fields_schema, "fields_schema", normalize_strings_as="name"
+        )
         try:
             async with shared_sem:
                 return await asyncio.to_thread(
@@ -358,7 +666,9 @@ def create_document_ai_router(
     ) -> dict[str, Any]:
         _guard_http(request)
         raw_bytes = await _read_upload_limited(file)
-        parsed_cats = _parse_json_list_form(categories, "categories")
+        parsed_cats = _parse_json_list_form(
+            categories, "categories", normalize_strings_as="type"
+        )
         cat_clean = (
             [
                 {
@@ -395,7 +705,9 @@ def create_document_ai_router(
     ) -> dict[str, Any]:
         _guard_http(request)
         raw_bytes = await _read_upload_limited(file)
-        parsed_cats = _parse_json_list_form(categories, "categories")
+        parsed_cats = _parse_json_list_form(
+            categories, "categories", normalize_strings_as="type"
+        )
         cat_clean = (
             [
                 {
@@ -503,7 +815,7 @@ def create_document_ai_router(
 
     @router.post("/qa")
     async def qa_document(request: Request, payload: DocumentQARequest) -> dict[str, Any]:
-        _guard_http(request)
+        _guard_http(request, route_class="lightweight_qa")
         try:
             async with shared_sem:
                 rt = await asyncio.to_thread(runtime_getter)
@@ -526,7 +838,7 @@ def create_document_ai_router(
 
     @router.post("/speak")
     async def speak_document(request: Request, payload: DocumentSpeakRequest) -> Response:
-        _guard_http(request)
+        _guard_http(request, route_class="lightweight_tts")
         try:
             match = shared_resolver.resolve(payload.target_lang)
         except ValueError as exc:

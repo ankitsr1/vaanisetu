@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import io
+import json
 import wave
 from typing import Any
 
+import fitz
 import numpy as np
 import pytest
 from fastapi.testclient import TestClient
@@ -16,6 +18,8 @@ from backend.core.model_gateway import InferenceGateway
 from backend.pipeline.document_ai import (
     DocumentAIProcessor,
     DocumentValidationError,
+    _align_fields_to_bboxes,
+    _route_openai_vlm_endpoint,
     _should_invoke_vlm,
 )
 from backend.pipeline.interfaces import BaseTTS, TTSChunk, synthesize_stream_resilient
@@ -29,6 +33,7 @@ from backend.pipeline.register_agent import (
     SpeechTone,
     transliterate_indic_to_latin,
 )
+from backend.security.guard import AdaptiveTokenBucketRateLimiter, TokenBucketPolicy
 
 
 class _MithiStrictMockTTS(BaseTTS):
@@ -190,3 +195,228 @@ def test_o_n_glossary_formal_tone_and_smart_vlm_routing(
         )
         is True
     )
+    # Camera photo quality artifacts (blur_detected, glare_detected, dewarp, moderate ID conf)
+    assert (
+        _should_invoke_vlm(
+            text="A" * 80,
+            boxes=[{"confidence": 0.92}],
+            quality={"blur_detected": True},
+            category="GST_INVOICE",
+        )
+        is True
+    )
+    assert (
+        _should_invoke_vlm(
+            text="A" * 80,
+            boxes=[{"confidence": 0.92}],
+            quality={"enhancements_applied": ["perspective_dewarp"]},
+            category="GST_INVOICE",
+        )
+        is True
+    )
+    assert (
+        _should_invoke_vlm(
+            text="Name: Sunita Devi\nAadhaar: 7992 7398 7135\nDOB: 1989",
+            boxes=[{"confidence": 0.83}],
+            quality={"blur_detected": False},
+            category="ID_AADHAAR",
+        )
+        is True
+    )
+
+
+def test_extract_accepts_plain_field_name_arrays_and_coordinate_field_boxes() -> None:
+    app = create_app(runtime=build_mock_runtime())
+    client = TestClient(app)
+
+    doc_txt = (
+        b"Patient Name: Kavita Nair\n"
+        b"Diagnosis: Viral Fever\n"
+        b"Total Amount: Rs. 650.00\n"
+    )
+    resp = client.post(
+        "/v1/documents/extract",
+        files={"file": ("rx.txt", doc_txt, "text/plain")},
+        data={
+            "fields_schema": json.dumps(["patient_name", "total_amount", "absent_doctor"]),
+            "redact_pii": "true",
+        },
+        headers={"Origin": "https://vaanisetu.pages.dev"},
+    )
+    assert resp.status_code == 200
+    payload = resp.json()
+    assert payload["extracted"]["patient_name"] == "Kavita Nair"
+    assert "650" in str(payload["extracted"]["total_amount"])
+    assert payload["extracted"]["absent_doctor"] is None
+
+    # Coordinate bbox matcher preserves real normalized [x0, y0, x1, y1] coords per field
+    boxes = [
+        {
+            "page": 1,
+            "bbox": [0.1, 0.2, 0.6, 0.28],
+            "text": "Patient Name: Kavita Nair",
+            "confidence": 0.97,
+            "field_key": "Patient Name",
+        },
+        {
+            "page": 1,
+            "bbox": [0.1, 0.5, 0.55, 0.58],
+            "text": "Total Amount: Rs. 650.00",
+            "confidence": 0.95,
+            "field_key": "",
+        },
+    ]
+    aligned = _align_fields_to_bboxes(
+        {"Patient Name": "Kavita Nair", "Total Amount": "Rs. 650.00"},
+        boxes,
+    )
+    assert aligned[0]["bbox"] == [0.1, 0.2, 0.6, 0.28]
+    assert aligned[0]["grounding"] == "coordinate_matched"
+    assert aligned[1]["bbox"] == [0.1, 0.5, 0.55, 0.58]
+
+
+def test_structured_vlm_json_fallback_and_parallel_pdf_sse_stream(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from PIL import Image
+
+    class _FakeResp:
+        def __init__(self, status_code: int, payload: dict[str, Any]) -> None:
+            self.status_code = status_code
+            self._payload = payload
+
+        def json(self) -> dict[str, Any]:
+            return self._payload
+
+    calls: list[dict[str, Any]] = []
+
+    class _FakeHttpxClient:
+        def __init__(self, timeout: float = 20.0) -> None:
+            _ = timeout
+
+        def __enter__(self) -> _FakeHttpxClient:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+        def post(self, url: str, json: dict[str, Any]) -> _FakeResp:
+            calls.append(json)
+            if "response_format" in json:
+                return _FakeResp(400, {"error": "response_format unsupported"})
+            return _FakeResp(
+                200,
+                {
+                    "choices": [
+                        {
+                            "message": {
+                                "content": (
+                                    '{"markdown":"Patient: Meera\\nTotal: Rs. 400",'
+                                    '"fields":{"Patient":"Meera","Total":"Rs. 400"},'
+                                    '"field_boxes":[{"label":"Patient","value":"Meera","bbox":[0.1,0.2,0.5,0.3]}]}'
+                                )
+                            }
+                        }
+                    ]
+                },
+            )
+
+    monkeypatch.setenv("VAANISETU_GLM_OCR_URL", "http://127.0.0.1:11434/v1")
+    monkeypatch.setattr("backend.pipeline.document_ai.httpx.Client", _FakeHttpxClient)
+    vlm_res = _route_openai_vlm_endpoint(
+        image=Image.new("RGB", (120, 80), color=(255, 255, 255)),
+        category="RECEIPT",
+    )
+    assert len(calls) == 2  # First sent response_format, gracefully retried on HTTP 400
+    assert vlm_res is not None
+    assert vlm_res["vlm_fields"]["Patient"] == "Meera"
+    assert vlm_res["vlm_boxes"][0]["bbox"] == [0.1, 0.2, 0.5, 0.3]
+
+    # Parallel multi-page PDF streaming SSE via /v1/documents/process-stream
+    pdf = fitz.open()
+    for pno in (1, 2, 3):
+        pg = pdf.new_page()
+        pg.insert_text(
+            (40, 60),
+            f"Page {pno} Patient: Arvind Kulkarni\nConsultation Fee: Rs. {pno * 100}",
+        )
+    pdf_bytes = pdf.tobytes()
+    pdf.close()
+
+    app = create_app(runtime=build_mock_runtime())
+    client = TestClient(app)
+    with client.stream(
+        "POST",
+        "/v1/documents/process-stream",
+        files={"file": ("three_pages.pdf", pdf_bytes, "application/pdf")},
+        data={"target_lang": "en", "domain": "medical", "redact_pii": "true", "translate": "true"},
+        headers={"Origin": "https://vaanisetu.pages.dev"},
+    ) as stream_resp:
+        assert stream_resp.status_code == 200
+        assert stream_resp.headers["content-type"].startswith("text/event-stream")
+        body = "".join(chunk for chunk in stream_resp.iter_text())
+
+    assert "event: page" in body
+    assert "event: complete" in body
+    assert '"page": 1' in body and '"page": 3' in body
+
+    # Distinct line-level PDF bboxes (Patient != Consultation Fee)
+    proc = DocumentAIProcessor()
+    pdf_res = proc.process_document(data=pdf_bytes, filename="three_pages.pdf", translate=False)
+    assert len(pdf_res.field_boxes) >= 2
+    assert pdf_res.field_boxes[0]["bbox"] != pdf_res.field_boxes[1]["bbox"]
+
+    # VLM JSON {"text": "..."} wrapper unwraps cleanly instead of leaking JSON keys into text
+    class _TextOnlyResp:
+        status_code = 200
+
+        @staticmethod
+        def json() -> dict[str, Any]:
+            return {
+                "choices": [
+                    {
+                        "message": {
+                            "content": '{"text":"Name: Sunita Devi\\nDOB: 14/08/1989"}'
+                        }
+                    }
+                ]
+            }
+
+    class _TextOnlyClient:
+        def __init__(self, timeout: float = 20.0) -> None:
+            _ = timeout
+
+        def __enter__(self) -> _TextOnlyClient:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+        def post(self, url: str, json: dict[str, Any]) -> _TextOnlyResp:
+            _ = (url, json)
+            return _TextOnlyResp()
+
+    monkeypatch.setattr("backend.pipeline.document_ai.httpx.Client", _TextOnlyClient)
+    wrapped_res = _route_openai_vlm_endpoint(
+        image=Image.new("RGB", (120, 80), color=(255, 255, 255)),
+        category="ID_AADHAAR",
+    )
+    assert wrapped_res is not None
+    assert not wrapped_res["text"].lstrip().startswith("{")
+    assert "Name: Sunita Devi" in wrapped_res["text"]
+
+
+def test_adaptive_token_bucket_rate_limiter_isolates_route_classes() -> None:
+    rl = AdaptiveTokenBucketRateLimiter(
+        policies={
+            "heavy_doc": TokenBucketPolicy(capacity=2.0, refill_per_sec=0.01),
+            "lightweight_tts": TokenBucketPolicy(capacity=30.0, refill_per_sec=2.0),
+        }
+    )
+    assert rl.allow("1.2.3.4", route_class="heavy_doc") is True
+    assert rl.allow("1.2.3.4", route_class="heavy_doc") is True
+    heavy_denied = rl.check("1.2.3.4", route_class="heavy_doc")
+    assert heavy_denied.allowed is False
+    assert heavy_denied.retry_after_sec > 0
+    # Exhausting heavy_doc never starves lightweight_tts for the same IP
+    assert all(rl.allow("1.2.3.4", route_class="lightweight_tts") for _ in range(25))

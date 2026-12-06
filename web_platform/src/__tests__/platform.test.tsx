@@ -5,7 +5,7 @@ import { PlatformProvider } from '../context/PlatformContext';
 import { AppRoutes } from '../App';
 import { STORAGE_KEYS, discoverBackendFromKV, validateBackendUrl } from '../lib/apiClient';
 import { resolveHometownOrPin } from '../data/languages';
-import { extractDocQualityBadges } from '../data/docSamples';
+import { extractDocQualityBadges, mapBackendFieldsToBBox } from '../data/docSamples';
 import { computeMonthlyCosts } from '../components/SavingsCalculator';
 
 function renderAt(path: string) {
@@ -373,5 +373,30 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.2.0-web)', () => {
     expect(badges).toContain('Glare Dewarped ✓');
     expect(badges).toContain('Verhoeff ID ✓');
     expect(badges).not.toContain('GSTIN Mod-36 ✓');
+  });
+
+  it('preserves normalized coordinate bboxes and SSE fallback cleanly', () => {
+    const mapped = mapBackendFieldsToBBox(
+      {
+        field_boxes: [
+          {
+            field_key: 'Aadhaar Name',
+            label: 'Aadhaar Name',
+            value: 'Sunita Devi',
+            page: 1,
+            confidence: 0.97,
+            bbox: [0.1, 0.25, 0.6, 0.35],
+          },
+        ],
+      },
+      [],
+      false,
+    );
+    expect(mapped).toHaveLength(1);
+    expect(mapped[0].hasRealCoords).toBe(true);
+    expect(mapped[0].box.left).toBe('10.00%');
+    expect(mapped[0].box.top).toBe('25.00%');
+    expect(mapped[0].box.width).toBe('50.00%');
+    expect(mapped[0].box.height).toBe('10.00%');
   });
 });

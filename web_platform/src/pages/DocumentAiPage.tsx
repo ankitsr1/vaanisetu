@@ -228,18 +228,61 @@ export const DocumentAiPage: React.FC = () => {
       setLoading(true);
       setPillarBanner(`Running ${nextPillar.toUpperCase()} pipeline on Live AI...`);
       try {
-        const res = await api.processDocument(
-          fileToSend ?? buildVirtualTextFile(selectedTemplate, textPayload),
-          {
-            targetLang,
-            domain: sample.domain,
-            redactPii,
-            translate: translateDoc,
-            pillar: nextPillar,
-            templateId: sample.templateId,
-            extractedMarkdown: textPayload,
-          },
-        );
+        const lowerName = fileToSend?.name.toLowerCase() ?? '';
+        const useSse =
+          nextPillar === 'parse' &&
+          Boolean(fileToSend) &&
+          (lowerName.endsWith('.pdf') || lowerName.endsWith('.zip')) &&
+          typeof api.processDocumentStream === 'function';
+
+        const res = useSse && fileToSend
+          ? await api.processDocumentStream(
+              fileToSend,
+              {
+                targetLang,
+                domain: sample.domain,
+                redactPii,
+                translate: translateDoc,
+              },
+              (pageEv) => {
+                if (pageEv.preview?.data_b64) {
+                  setPagePreviewUrl(
+                    `data:${String(pageEv.preview.mime || 'image/jpeg')};base64,${String(pageEv.preview.data_b64)}`,
+                  );
+                }
+                if (Array.isArray(pageEv.boxes) && pageEv.boxes.length > 0) {
+                  const partialFields = mapBackendFieldsToBBox(
+                    { bounding_boxes: pageEv.boxes },
+                    sample.fields,
+                    false,
+                  );
+                  setFields(partialFields);
+                  if (partialFields[0]) setActiveFieldId(partialFields[0].id);
+                }
+                if (pageEv.text) {
+                  setExtractedMd((prev) =>
+                    pageEv.page === 1 || !prev
+                      ? String(pageEv.text)
+                      : `${prev}\n\n---\n\n${String(pageEv.text)}`,
+                  );
+                }
+                setPillarBanner(
+                  `Streaming Page ${String(pageEv.page)}/${String(pageEv.total_pages)} (${String(pageEv.elapsed_ms ?? '...')} ms) · ${String(pageEv.ocr_engine || 'parallel')}`,
+                );
+              },
+            )
+          : await api.processDocument(
+              fileToSend ?? buildVirtualTextFile(selectedTemplate, textPayload),
+              {
+                targetLang,
+                domain: sample.domain,
+                redactPii,
+                translate: translateDoc,
+                pillar: nextPillar,
+                templateId: sample.templateId,
+                extractedMarkdown: textPayload,
+              },
+            );
         const banner = applyBackendPillarResult(nextPillar, res, sample, Boolean(fileToSend));
         toast(banner);
         setLoading(false);
@@ -608,12 +651,38 @@ export const DocumentAiPage: React.FC = () => {
             </div>
 
             {pagePreviewUrl && (
-              <div className="mb-3 overflow-hidden rounded-xl border border-slate-200 bg-slate-50">
-                <img
-                  src={pagePreviewUrl}
-                  alt={lastFile ? `Preview of ${lastFile.name}` : 'Uploaded document preview'}
-                  className="mx-auto max-h-56 w-auto object-contain"
-                />
+              <div className="mb-3 flex justify-center overflow-hidden rounded-xl border border-slate-200 bg-slate-50 p-1">
+                <div className="relative inline-block max-w-full">
+                  <img
+                    src={pagePreviewUrl}
+                    alt={lastFile ? `Preview of ${lastFile.name}` : 'Uploaded document preview'}
+                    className="block max-h-64 w-auto rounded object-contain"
+                  />
+                  {fields
+                    .filter((f) => (f.page ?? 1) === 1 && f.hasRealCoords)
+                    .map((f) => {
+                      const isAct = activeFieldId === f.id;
+                      return (
+                        <button
+                          key={`overlay_${f.id}`}
+                          type="button"
+                          title={`${f.label}: ${f.value}`}
+                          aria-label={`Overlay region for ${f.label}`}
+                          onClick={() => setActiveFieldId(f.id)}
+                          data-testid={`bbox-overlay-${f.id}`}
+                          className="absolute cursor-pointer rounded-sm transition-all"
+                          style={{
+                            top: f.box.top,
+                            left: f.box.left,
+                            width: f.box.width,
+                            height: f.box.height,
+                            border: isAct ? '2px solid #F26419' : '1.5px solid rgba(37, 99, 235, 0.72)',
+                            background: isAct ? 'rgba(242, 100, 25, 0.22)' : 'rgba(37, 99, 235, 0.08)',
+                          }}
+                        />
+                      );
+                    })}
+                </div>
               </div>
             )}
 

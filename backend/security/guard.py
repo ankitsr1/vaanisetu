@@ -7,6 +7,8 @@ import os
 import threading
 import time
 from collections import defaultdict, deque
+from collections.abc import Mapping
+from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlparse
 
@@ -82,6 +84,103 @@ class SlidingWindowRateLimiter:
                 return False
             q.append(now)
             return True
+
+
+@dataclass(frozen=True)
+class TokenBucketPolicy:
+    """Capacity and sustained refill rate (tokens/sec) for one HTTP route class."""
+
+    capacity: float
+    refill_per_sec: float
+
+
+@dataclass(frozen=True)
+class RateLimitDecision:
+    """Outcome of a single adaptive token-bucket rate-limit check."""
+
+    allowed: bool
+    route_class: str
+    remaining: float
+    capacity: float
+    retry_after_sec: float
+
+
+DEFAULT_ROUTE_CLASS_POLICIES: dict[str, TokenBucketPolicy] = {
+    "heavy_doc": TokenBucketPolicy(capacity=12.0, refill_per_sec=12.0 / 60.0),
+    "lightweight_tts": TokenBucketPolicy(capacity=120.0, refill_per_sec=120.0 / 60.0),
+    "studio_translate": TokenBucketPolicy(capacity=120.0, refill_per_sec=120.0 / 60.0),
+    "lightweight_qa": TokenBucketPolicy(capacity=90.0, refill_per_sec=90.0 / 60.0),
+    "default": TokenBucketPolicy(capacity=60.0, refill_per_sec=60.0 / 60.0),
+}
+
+
+class AdaptiveTokenBucketRateLimiter:
+    """Per-(route_class, client_key) token-bucket rate limiter isolating heavy uploads from TTS."""
+
+    def __init__(
+        self,
+        *,
+        policies: Mapping[str, TokenBucketPolicy] | None = None,
+    ) -> None:
+        merged = dict(DEFAULT_ROUTE_CLASS_POLICIES)
+        if policies:
+            merged.update(policies)
+        self.policies = merged
+        self._lock = threading.Lock()
+        # (route_class, client_key) -> [tokens, last_refill_monotonic]
+        self._buckets: dict[tuple[str, str], list[float]] = {}
+
+    def _policy_for(self, route_class: str) -> TokenBucketPolicy:
+        return self.policies.get(route_class, self.policies["default"])
+
+    def check(
+        self, client_key: str, *, route_class: str = "default", cost: float = 1.0
+    ) -> RateLimitDecision:
+        """Consume ``cost`` tokens from ``(route_class, client_key)`` atomically."""
+        policy = self._policy_for(route_class)
+        now = time.monotonic()
+        bucket_key = (route_class, client_key)
+        spend = max(0.0, float(cost))
+        with self._lock:
+            state = self._buckets.get(bucket_key)
+            if state is None:
+                tokens = policy.capacity
+                last_ts = now
+            else:
+                tokens, last_ts = state
+                elapsed = max(0.0, now - last_ts)
+                tokens = min(policy.capacity, tokens + elapsed * policy.refill_per_sec)
+                last_ts = now
+
+            if tokens + 1e-9 >= spend:
+                remaining = max(0.0, tokens - spend)
+                self._buckets[bucket_key] = [remaining, last_ts]
+                return RateLimitDecision(
+                    allowed=True,
+                    route_class=route_class,
+                    remaining=round(remaining, 3),
+                    capacity=policy.capacity,
+                    retry_after_sec=0.0,
+                )
+
+            self._buckets[bucket_key] = [tokens, last_ts]
+            deficit = max(0.0, spend - tokens)
+            retry_after = (
+                deficit / policy.refill_per_sec if policy.refill_per_sec > 0 else 60.0
+            )
+            return RateLimitDecision(
+                allowed=False,
+                route_class=route_class,
+                remaining=round(max(0.0, tokens), 3),
+                capacity=policy.capacity,
+                retry_after_sec=round(retry_after, 2),
+            )
+
+    def allow(
+        self, client_key: str, *, route_class: str = "default", cost: float = 1.0
+    ) -> bool:
+        """Return True when the caller has sufficient token budget for ``route_class``."""
+        return self.check(client_key, route_class=route_class, cost=cost).allowed
 
 
 class SessionAdmissionGuard:
