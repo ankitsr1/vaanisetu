@@ -83,7 +83,12 @@ export const AppRoutes: React.FC = () => (
           <Route path="/speech-to-speech.html" element={<Navigate to="/products/speech-to-speech" replace />} />
           <Route path="/document-ai.html" element={<Navigate to="/products/document-ai" replace />} />
           <Route path="/voice-agents.html" element={<Navigate to="/products/voice-agents" replace />} />
+          <Route path="/content-studio.html" element={<Navigate to="/products/content-studio" replace />} />
+          <Route path="/edge.html" element={<Navigate to="/products/edge" replace />} />
+          <Route path="/use-cases.html" element={<Navigate to="/use-cases" replace />} />
+          <Route path="/pricing.html" element={<Navigate to="/pricing" replace />} />
           <Route path="/developers.html" element={<Navigate to="/developers" replace />} />
+          <Route path="/security.html" element={<Navigate to="/security" replace />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>
       </Suspense>

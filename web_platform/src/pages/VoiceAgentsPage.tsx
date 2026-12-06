@@ -5,6 +5,25 @@ import { usePlatform } from '../context/usePlatform';
 
 type AgentTab = 'builder' | 'graph' | 'calls' | 'insights';
 
+interface AgentGraphNode {
+  id?: string;
+  node_id?: string;
+  kind?: string;
+  title?: string;
+  label?: string;
+  prompt?: string;
+  prompt_template?: string;
+  disclosure_text?: string;
+  tool_name?: string;
+}
+
+interface NormalizedGraphNode {
+  id: string;
+  kind: string;
+  title: string;
+  prompt: string;
+}
+
 interface AgentItem {
   agent_id: string;
   name: string;
@@ -13,7 +32,25 @@ interface AgentItem {
   voice_persona: string;
   system_prompt: string;
   is_template?: boolean;
-  graph?: { nodes?: Array<{ id: string; kind: string; title: string; prompt: string }> };
+  graph?: { entry_node_id?: string; nodes?: AgentGraphNode[] };
+}
+
+function normalizeAgentNodes(agent?: AgentItem): NormalizedGraphNode[] {
+  const rawNodes = agent?.graph?.nodes;
+  if (Array.isArray(rawNodes) && rawNodes.length > 0) {
+    return rawNodes.map((n, idx) => ({
+      id: String(n.id || n.node_id || `node_${idx}`),
+      kind: String(n.kind || 'prompt'),
+      title: String(n.title || n.label || n.node_id || `Step ${idx + 1}`),
+      prompt: String(
+        n.prompt ||
+          n.prompt_template ||
+          n.disclosure_text ||
+          (n.tool_name ? `Executes own-model tool: ${n.tool_name}` : 'Interactive workflow step'),
+      ),
+    }));
+  }
+  return [];
 }
 
 const DEFAULT_TEMPLATES: AgentItem[] = [
@@ -42,6 +79,13 @@ const DEFAULT_TEMPLATES: AgentItem[] = [
     voice_persona: 'dev',
     system_prompt: 'Assist drivers with toll, LR dispatch number, and warehouse arrival windows in Tamil or Hindi.',
     is_template: true,
+    graph: {
+      nodes: [
+        { id: 'l1', kind: 'disclosure', title: 'Logistics AI Disclosure', prompt: 'Vanakkam! Logistics COD dispatch assistant speaking.' },
+        { id: 'l2', kind: 'collect', title: 'Address Confirmation', prompt: 'Confirm LR/AWB number, gate PIN & delivery slot.' },
+        { id: 'l3', kind: 'end', title: 'Dispatch Update', prompt: 'Confirm ETA & POD slip on SMS.' },
+      ],
+    },
   },
   {
     agent_id: 'agent_bfsi_emi',
@@ -51,6 +95,13 @@ const DEFAULT_TEMPLATES: AgentItem[] = [
     voice_persona: 'meera',
     system_prompt: 'TRAI 09:00-21:00 IST DND enforced reminder with zero harassment.',
     is_template: true,
+    graph: {
+      nodes: [
+        { id: 'b1', kind: 'disclosure', title: 'RBI & AI Disclosure', prompt: 'Recorded service reminder from compliant EMI concierge.' },
+        { id: 'b2', kind: 'collect', title: 'TRAI Window & UPI Intent', prompt: 'Offer flexible EMI link with zero coercion.' },
+        { id: 'b3', kind: 'end', title: 'Receipt Sign-off', prompt: 'Confirm UPI reference & close politely.' },
+      ],
+    },
   },
 ];
 
@@ -61,6 +112,7 @@ export const VoiceAgentsPage: React.FC = () => {
   const [selectedId, setSelectedId] = useState<string>('agent_hospital_opd');
   const [promptInput, setPromptInput] = useState('Lucknow hospital OPD appointment booking desk in Hindi & Tamil');
   const [agentLang, setAgentLang] = useState('hi');
+  const [agentDomain, setAgentDomain] = useState('medical');
   const [activeNodeIdx, setActiveNodeIdx] = useState(0);
   const [callActive, setCallActive] = useState(false);
   const [callLog, setCallLog] = useState<Array<{ role: string; text: string }>>([]);
@@ -69,6 +121,7 @@ export const VoiceAgentsPage: React.FC = () => {
     'Ready — run 1-click A/B prompt safety & TRAI compliance verification.',
   );
   const [telephonyProvider, setTelephonyProvider] = useState('browser_webrtc');
+  const [providerOptions, setProviderOptions] = useState<Array<{ id: string; label?: string }>>([]);
   const [liveInsights, setLiveInsights] = useState<{
     totalExecutions: string;
     goalRate: string;
@@ -78,7 +131,9 @@ export const VoiceAgentsPage: React.FC = () => {
   const callWsRef = useRef<WebSocket | null>(null);
 
   const selectedAgent = agents.find((a) => a.agent_id === selectedId) ?? agents[0];
-  const graphNodes = selectedAgent?.graph?.nodes ?? DEFAULT_TEMPLATES[0].graph!.nodes!;
+  const graphNodes = normalizeAgentNodes(selectedAgent);
+  const clampedNodeIdx = graphNodes.length > 0 ? Math.min(activeNodeIdx, graphNodes.length - 1) : 0;
+  const inspectedNode = graphNodes[clampedNodeIdx] ?? null;
 
   useEffect(() => {
     return () => {
@@ -144,6 +199,17 @@ export const VoiceAgentsPage: React.FC = () => {
       .catch(() => {
         // Keep local templates cleanly
       });
+    void api
+      .getTelephonyProviders()
+      .then((res) => {
+        if (cancelled) return;
+        if (Array.isArray(res.providers) && res.providers.length > 0) {
+          setProviderOptions(res.providers);
+        }
+      })
+      .catch(() => {
+        // Keep offline carrier defaults cleanly
+      });
     return () => {
       cancelled = true;
     };
@@ -156,12 +222,13 @@ export const VoiceAgentsPage: React.FC = () => {
         const res = await api.autoBuildAgent({
           description: promptInput,
           language: agentLang,
-          domain: 'medical',
+          domain: agentDomain,
           voice_persona: 'charvi',
         });
         const built = res.agent as unknown as AgentItem;
         await syncAgents();
         setSelectedId(built.agent_id);
+        setActiveNodeIdx(0);
         toast(`Agent built & deduplicated via SQLite WAL: ${built.name}`);
         return;
       } catch (err) {
@@ -173,12 +240,12 @@ export const VoiceAgentsPage: React.FC = () => {
     const draft: AgentItem = {
       agent_id: id,
       name: promptInput.slice(0, 44),
-      domain: 'general',
+      domain: agentDomain,
       default_language: agentLang,
       voice_persona: 'charvi',
       system_prompt: promptInput,
       is_template: false,
-      graph: DEFAULT_TEMPLATES[0].graph,
+      graph: DEFAULT_TEMPLATES.find((t) => t.domain === agentDomain)?.graph ?? DEFAULT_TEMPLATES[0].graph,
     };
     setAgents((prev) => [draft, ...prev.filter((a) => a.system_prompt !== promptInput)]);
     setSelectedId(id);
@@ -222,9 +289,17 @@ export const VoiceAgentsPage: React.FC = () => {
           if (typeof ev.data === 'string') {
             try {
               const msg = JSON.parse(ev.data) as Record<string, unknown>;
-              if (msg.type === 'agent_turn') {
+              if (msg.type === 'call_ready') {
+                toast(`Voice call ready · ${(msg.agent_name as string) || selectedAgent.name}`);
+              } else if (msg.type === 'agent_turn') {
                 setCallLog((prev) => [...prev, { role: 'agent', text: String(msg.text || '') }]);
-                setActiveNodeIdx((idx) => (idx + 1) % graphNodes.length);
+                if (graphNodes.length > 0) {
+                  setActiveNodeIdx((idx) => (idx + 1) % graphNodes.length);
+                }
+              } else if (msg.type === 'barge_in_ack') {
+                audio.stopPlayback();
+              } else if (msg.type === 'error') {
+                toast(String(msg.detail || 'Voice agent call returned an error'));
               }
             } catch {
               toast('Received malformed message frame from Voice Agent WebSocket');
@@ -358,7 +433,7 @@ export const VoiceAgentsPage: React.FC = () => {
               rows={3}
               className="vs-textarea mb-4"
             />
-            <div className="mb-4 grid gap-3 sm:grid-cols-2">
+            <div className="mb-4 grid gap-3 sm:grid-cols-3">
               <div>
                 <label htmlFor="agent-lang" className="mb-1 block text-xs font-bold" style={{ color: 'var(--ink-secondary)' }}>
                   Primary Agent Language
@@ -369,6 +444,18 @@ export const VoiceAgentsPage: React.FC = () => {
                       {l.nativeName} · {l.name}
                     </option>
                   ))}
+                </select>
+              </div>
+              <div>
+                <label htmlFor="agent-domain" className="mb-1 block text-xs font-bold" style={{ color: 'var(--ink-secondary)' }}>
+                  Agent Domain
+                </label>
+                <select id="agent-domain" value={agentDomain} onChange={(e) => setAgentDomain(e.target.value)} className="vs-select">
+                  <option value="medical">Healthcare / OPD</option>
+                  <option value="banking">BFSI &amp; EMI</option>
+                  <option value="travel">Logistics &amp; Travel</option>
+                  <option value="utility">Utility &amp; Support</option>
+                  <option value="general">General Concierge</option>
                 </select>
               </div>
               <div className="flex items-end">
@@ -443,6 +530,28 @@ export const VoiceAgentsPage: React.FC = () => {
                     0 B Raw Audio ✓
                   </span>
                 </div>
+                {graphNodes.length > 0 && (
+                  <div className="mt-3 flex flex-wrap gap-1.5 border-t pt-2.5" style={{ borderColor: 'var(--border-hairline)' }}>
+                    {graphNodes.map((n, idx) => (
+                      <button
+                        key={n.id}
+                        type="button"
+                        onClick={() => {
+                          setActiveNodeIdx(idx);
+                          setTab('graph');
+                        }}
+                        className="rounded-lg border px-2 py-1 text-[11px] font-semibold"
+                        style={{
+                          background: 'var(--bg-surface-solid)',
+                          borderColor: 'var(--border-hairline)',
+                          color: 'var(--ink-primary)',
+                        }}
+                      >
+                        {idx + 1}. {n.title}
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -458,7 +567,19 @@ export const VoiceAgentsPage: React.FC = () => {
                 return (
                   <div
                     key={a.agent_id}
-                    onClick={() => setSelectedId(a.agent_id)}
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => {
+                      setSelectedId(a.agent_id);
+                      setActiveNodeIdx(0);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        setSelectedId(a.agent_id);
+                        setActiveNodeIdx(0);
+                      }
+                    }}
                     className="flex cursor-pointer items-center justify-between gap-2 rounded-xl border p-3 transition"
                     style={{
                       background: isSel ? 'var(--brand-saffron-soft)' : 'var(--bg-subtle)',
@@ -516,7 +637,7 @@ export const VoiceAgentsPage: React.FC = () => {
             </h2>
             <button
               type="button"
-              onClick={() => setActiveNodeIdx((i) => (i + 1) % graphNodes.length)}
+              onClick={() => graphNodes.length > 0 && setActiveNodeIdx((i) => (i + 1) % graphNodes.length)}
               className="rounded-full px-4 py-2 text-xs font-bold text-white"
               style={{ background: 'var(--brand-saffron)' }}
             >
@@ -531,8 +652,8 @@ export const VoiceAgentsPage: React.FC = () => {
                 className="min-w-[210px] shrink-0 cursor-pointer rounded-2xl border p-4 transition"
                 style={{
                   background: 'var(--bg-surface-solid)',
-                  borderColor: idx === activeNodeIdx ? 'var(--brand-saffron)' : 'var(--border-strong)',
-                  boxShadow: idx === activeNodeIdx ? '0 0 0 4px var(--brand-saffron-soft)' : 'none',
+                  borderColor: idx === clampedNodeIdx ? 'var(--brand-saffron)' : 'var(--border-strong)',
+                  boxShadow: idx === clampedNodeIdx ? '0 0 0 4px var(--brand-saffron-soft)' : 'none',
                 }}
               >
                 <span
@@ -550,6 +671,23 @@ export const VoiceAgentsPage: React.FC = () => {
               </div>
             ))}
           </div>
+          {inspectedNode && (
+            <div
+              data-testid="agent-node-inspector"
+              className="mt-4 rounded-2xl border p-4"
+              style={{ background: 'var(--bg-subtle)', borderColor: 'var(--border-hairline)' }}
+            >
+              <div className="text-[11px] font-extrabold uppercase tracking-wider" style={{ color: 'var(--brand-saffron)' }}>
+                Selected Node · {inspectedNode.kind} ({inspectedNode.id})
+              </div>
+              <div className="mt-1 text-sm font-extrabold" style={{ color: 'var(--ink-primary)' }}>
+                {inspectedNode.title}
+              </div>
+              <p className="mt-1 text-xs leading-relaxed" style={{ color: 'var(--ink-secondary)' }}>
+                {inspectedNode.prompt}
+              </p>
+            </div>
+          )}
         </div>
       )}
 
@@ -622,13 +760,16 @@ export const VoiceAgentsPage: React.FC = () => {
               Telephony Providers &amp; Bulk CSV Campaigns
             </h2>
             <div className="mb-4 grid grid-cols-2 gap-2 sm:grid-cols-3">
-              {[
-                ['browser_webrtc', 'Browser Web Call'],
-                ['twilio', 'Twilio'],
-                ['plivo', 'Plivo'],
-                ['exotel', 'Exotel India'],
-                ['byo_sip', 'BYO SIP Trunk'],
-              ].map(([id, label]) => (
+              {(providerOptions.length > 0
+                ? providerOptions.map((p) => [p.id, p.label || p.id] as const)
+                : ([
+                    ['browser_webrtc', 'Browser Web Call'],
+                    ['twilio', 'Twilio'],
+                    ['plivo', 'Plivo'],
+                    ['exotel', 'Exotel India'],
+                    ['byo_sip', 'BYO SIP Trunk'],
+                  ] as const)
+              ).map(([id, label]) => (
                 <button
                   key={id}
                   type="button"

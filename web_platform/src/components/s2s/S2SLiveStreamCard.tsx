@@ -26,7 +26,7 @@ export const S2SLiveStreamCard: React.FC<S2SLiveStreamCardProps> = ({
   feed,
 }) => (
   <div
-    className="vs-card flex flex-col justify-between p-6 transition-transform duration-300"
+    className="vs-card flex flex-col justify-between p-6"
     style={{ transform: faceToFace ? 'rotate(180deg)' : 'none' }}
   >
     <div>

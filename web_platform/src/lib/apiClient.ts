@@ -53,19 +53,32 @@ export function toWsUrl(wsOrHttp: string): string {
   return clean;
 }
 
+export const FIXED_WORKER_GATEWAY_WS = 'wss://vaanisetu-api.hukum-ki-tikki.workers.dev';
+export const FIXED_WORKER_GATEWAY_HTTP = 'https://vaanisetu-api.hukum-ki-tikki.workers.dev';
+
 export function isEphemeralTunnel(url: string): boolean {
   return url.toLowerCase().includes('.trycloudflare.com');
 }
 
 function isBlockedPrivateIp(host: string): boolean {
   const h = host.toLowerCase().replace(/^\[|\]$/g, '');
-  if (h === '0.0.0.0' || h === '::1' || h === '::' || h.startsWith('fe80:')) return true;
+  if (
+    h === '0.0.0.0' ||
+    h === '::1' ||
+    h === '::' ||
+    h.startsWith('fe80:') ||
+    h.startsWith('fc') ||
+    h.startsWith('fd')
+  ) {
+    return true;
+  }
   const parts = h.split('.').map((p) => Number(p));
   if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
     return false;
   }
   const [a, b] = parts;
   if (a === 10 || a === 127 || a === 0) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT RFC 6598
   if (a === 169 && b === 254) return true; // Cloud instance metadata SSRF block
   if (a === 192 && b === 168) return true;
   if (a === 172 && b >= 16 && b <= 31) return true;
@@ -296,7 +309,22 @@ export async function discoverBackendFromKV(signal?: AbortSignal): Promise<Resol
     // Fallback to preview mode
   }
 
-  // 3. Stale cached ephemeral tunnel check + auto-heal clear
+  // 3. Fallback to fixed Workers gateway if KV quick tunnel failed or timed out
+  if (!signal?.aborted) {
+    const gwHealth = await probeHealth(FIXED_WORKER_GATEWAY_HTTP, signal);
+    if (signal?.aborted) return null;
+    if (gwHealth.ok) {
+      return {
+        wsUrl: FIXED_WORKER_GATEWAY_WS,
+        httpUrl: FIXED_WORKER_GATEWAY_HTTP,
+        rttMs: gwHealth.rttMs,
+        source: 'cloudflare_worker_gateway',
+        platformVersion: gwHealth.platformVersion,
+      };
+    }
+  }
+
+  // 4. Stale cached ephemeral tunnel check + auto-heal clear
   if (signal?.aborted) return null;
   if (cachedOverride) {
     const res = await probeHealth(cachedOverride, signal);
@@ -736,6 +764,17 @@ export class VaaniApiClient {
     fd.append('target_lang', payload.targetLang);
     fd.append('dpdp_consent_confirmed', String(payload.dpdpConsentConfirmed));
     return this.requestJson('/api/v1/studio/voice-clone-profile', { method: 'POST', body: fd }, 30000);
+  }
+
+  async getStudioVoices(): Promise<{
+    personas?: Array<{ id: string; label: string }>;
+    tones?: string[];
+  }> {
+    return this.requestJson('/api/v1/studio/voices');
+  }
+
+  async getTelephonyProviders(): Promise<{ providers?: Array<{ id: string; label?: string; mode?: string }> }> {
+    return this.requestJson('/api/v1/telephony/providers');
   }
 
   async synthesizeStudioPreview(payload: {

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import json
 import threading
 import time
 import uuid
@@ -215,13 +216,15 @@ def create_content_studio_router(
                 },
             )
         return Response(
-            content=(
-                '{"target_lang":"' + tgt.code + '",'
-                + f'"persona":"{payload.voice_persona}",'
-                + f'"sample_rate_hz":{sr},'
-                + f'"tts_ms":{tts_ms},'
-                + '"bytes_stored_on_disk":0,'
-                + '"audio_wav_b64":"' + base64.b64encode(wav_bytes).decode("ascii") + '"}'
+            content=json.dumps(
+                {
+                    "target_lang": tgt.code,
+                    "persona": payload.voice_persona,
+                    "sample_rate_hz": sr,
+                    "tts_ms": tts_ms,
+                    "bytes_stored_on_disk": 0,
+                    "audio_wav_b64": base64.b64encode(wav_bytes).decode("ascii"),
+                }
             ),
             media_type="application/json",
             headers={"X-VaaniSetu-Disk-Audio": "0", "Cache-Control": "no-store"},
@@ -248,8 +251,18 @@ def create_content_studio_router(
             payload.text.strip(), tone=parsed_tone, domain=parsed_domain
         )
         if mode == "translit":
-            output = transliterate_indic_to_latin(cleaned)
-            mt_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+            has_indic = any("\u0900" <= ch <= "\u0d7f" for ch in cleaned)
+            if not has_indic and tgt.code != "en":
+                raw_tx, mt_ms = await asyncio.to_thread(
+                    gateway.translate_text,
+                    cleaned,
+                    src_flores=src.flores_code,
+                    tgt_flores=tgt.flores_code,
+                )
+                output = transliterate_indic_to_latin(raw_tx)
+            else:
+                output = transliterate_indic_to_latin(cleaned)
+                mt_ms = round((time.perf_counter() - t0) * 1000.0, 2)
         elif mode == "codemix":
             raw_tx, mt_ms = await asyncio.to_thread(
                 gateway.translate_text,

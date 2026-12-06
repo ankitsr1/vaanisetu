@@ -239,7 +239,9 @@ try {
             throw "Timed out extracting trycloudflare.com URL from cloudflared logs."
         }
         # Confirm edge tunnel responds HTTP 200 BEFORE publishing KV so browsers never hit 530 warm-up races
-        $null = Wait-TunnelHealthy -HttpsBase $PublicHttpsUrl -MaxAttempts 25
+        if (-not (Wait-TunnelHealthy -HttpsBase $PublicHttpsUrl -MaxAttempts 45)) {
+            Write-Warning "Tunnel health probe timed out before KV publish; proceeding with best-effort sync."
+        }
     }
 
     $WsUrl = $PublicHttpsUrl -replace "^https://", "wss://"

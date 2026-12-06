@@ -77,6 +77,12 @@ class SlidingWindowRateLimiter:
         now = time.monotonic()
         cutoff = now - self.window_seconds
         with self._lock:
+            if len(self._events) > 256:
+                stale_keys = [
+                    k for k, evq in self._events.items() if not evq or evq[-1] < cutoff
+                ]
+                for k in stale_keys:
+                    del self._events[k]
             q = self._events[client_key]
             while q and q[0] < cutoff:
                 q.popleft()
@@ -133,6 +139,16 @@ class AdaptiveTokenBucketRateLimiter:
     def _policy_for(self, route_class: str) -> TokenBucketPolicy:
         return self.policies.get(route_class, self.policies["default"])
 
+    def _evict_stale_locked(self, now: float) -> None:
+        stale: list[tuple[str, str]] = []
+        for bkey, (tokens, last_ts) in self._buckets.items():
+            pol = self._policy_for(bkey[0])
+            refilled = tokens + max(0.0, now - last_ts) * pol.refill_per_sec
+            if refilled >= pol.capacity:
+                stale.append(bkey)
+        for bkey in stale:
+            del self._buckets[bkey]
+
     def check(
         self, client_key: str, *, route_class: str = "default", cost: float = 1.0
     ) -> RateLimitDecision:
@@ -142,6 +158,8 @@ class AdaptiveTokenBucketRateLimiter:
         bucket_key = (route_class, client_key)
         spend = max(0.0, float(cost))
         with self._lock:
+            if len(self._buckets) > 256:
+                self._evict_stale_locked(now)
             state = self._buckets.get(bucket_key)
             if state is None:
                 tokens = policy.capacity
@@ -300,15 +318,34 @@ class SecurityPolicy:
 
     @staticmethod
     def extract_client_ip(conn: Request | WebSocket) -> str:
-        """Extract bounded client IP from Cloud Run X-Forwarded-For or socket peer."""
-        forwarded = conn.headers.get("x-forwarded-for", "")
-        if forwarded:
-            first_hop = forwarded.split(",", 1)[0].strip()
-            if first_hop:
-                return first_hop[:64]
+        """Extract bounded client IP, trusting proxy headers only from loopback/private peers."""
         client = getattr(conn, "client", None)
-        host = getattr(client, "host", None) if client is not None else None
-        return str(host)[:64] if host else "unknown"
+        peer_host = str(getattr(client, "host", None) or "").strip() if client is not None else ""
+        peer_norm = peer_host.lower().strip("[]")
+        is_trusted_proxy = (
+            peer_norm in {"", "127.0.0.1", "::1", "localhost", "testclient"}
+            or peer_norm.startswith(("10.", "192.168.", "fe80:", "fc", "fd"))
+            or (
+                peer_norm.startswith("172.")
+                and peer_norm.split(".")[1].isdigit()
+                and 16 <= int(peer_norm.split(".")[1]) <= 31
+            )
+            or (
+                peer_norm.startswith("100.")
+                and peer_norm.split(".")[1].isdigit()
+                and 64 <= int(peer_norm.split(".")[1]) <= 127
+            )
+        )
+        if is_trusted_proxy:
+            cf_ip = conn.headers.get("cf-connecting-ip", "").strip()
+            if cf_ip:
+                return cf_ip[:64]
+            forwarded = conn.headers.get("x-forwarded-for", "")
+            if forwarded:
+                first_hop = forwarded.split(",", 1)[0].strip()
+                if first_hop:
+                    return first_hop[:64]
+        return peer_host[:64] if peer_host else "unknown"
 
     @staticmethod
     def extract_key_from_request(request: Request) -> str | None:

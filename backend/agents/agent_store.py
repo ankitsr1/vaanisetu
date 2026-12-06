@@ -369,6 +369,8 @@ class AgentStore:
                         "publish_ready": validation["valid"],
                         "trai_dnd_enabled": bool(a["guardrails"].get("trai_dnd_enabled", True)),
                         "is_template": a["agent_id"] in SEEDED_TEMPLATE_IDS,
+                        "system_prompt": a.get("system_prompt", ""),
+                        "graph": copy.deepcopy(a["graph"]),
                     }
                 )
             return out
@@ -538,8 +540,32 @@ class AgentStore:
             detected_domain = "travel"
             tool_name = "check_pnr_status"
             tool_label = "Check PNR Status"
+        elif any(
+            k in lower
+            for k in (
+                "electricity",
+                "water bill",
+                "smart meter",
+                "utility",
+                "broadband",
+                "telecom",
+                "recharge",
+                "power outage",
+            )
+        ):
+            detected_domain = "utility"
+            tool_name = "lookup_utility_bill"
+            tool_label = "Lookup Utility Account"
 
-        short_title = " ".join(description.strip().split()[:6]).title() or "Auto Voice Agent"
+        raw_words = description.strip().split()[:6]
+        stop_tail = {
+            "in", "on", "for", "of", "and", "or", "at",
+            "to", "with", "by", "from", "the", "a", "an", "about",
+        }
+        while len(raw_words) > 2 and raw_words[-1].strip(",.:;!?").lower() in stop_tail:
+            raw_words.pop()
+        cleaned_words = [w.strip(",.:;!?") for w in raw_words if w.strip(",.:;!?")]
+        short_title = " ".join(cleaned_words).title() or "Auto Voice Agent"
         expected_prompt = (
             f"Own-model VaaniSetu Voice Agent built for: {description.strip()}. "
             "Follow TRAI disclosures and concise 2-sentence turns."

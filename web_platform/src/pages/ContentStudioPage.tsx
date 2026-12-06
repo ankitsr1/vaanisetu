@@ -63,6 +63,14 @@ const INITIAL_DUB_LINES = [
   { id: 'line_2', speaker: 'Coordinator (Arjun)', src: 'Collect your report at Counter 4.', tgt: 'अपनी रिपोर्ट काउंटर 4 से प्राप्त करें।' },
 ];
 
+const DEFAULT_STUDIO_PERSONAS: Array<{ id: string; label: string }> = [
+  { id: 'charvi', label: 'Charvi · Conversational' },
+  { id: 'arjun', label: 'Arjun · Clinical OPD' },
+  { id: 'meera', label: 'Meera · Concierge' },
+  { id: 'satvik', label: 'Satvik · Broadcast' },
+  { id: 'dev', label: 'Dev · Logistics' },
+];
+
 export const ContentStudioPage: React.FC = () => {
   const {
     targetLang,
@@ -99,10 +107,30 @@ export const ContentStudioPage: React.FC = () => {
   const [translateOut, setTranslateOut] = useState('');
   const [cloneName, setCloneName] = useState('Regional Anchor Voice');
   const [dpdpConsent, setDpdpConsent] = useState(true);
+  const [studioPersonas, setStudioPersonas] = useState(DEFAULT_STUDIO_PERSONAS);
   const scrubTimerRef = useRef<number | null>(null);
   const waveTickRef = useRef(14);
 
   const tgtMeta = getLanguageMeta(targetLang);
+
+  useEffect(() => {
+    if (backendStatus !== 'live') return;
+    let cancelled = false;
+    void api
+      .getStudioVoices()
+      .then((res) => {
+        if (cancelled) return;
+        if (Array.isArray(res.personas) && res.personas.length > 0) {
+          setStudioPersonas(res.personas);
+        }
+      })
+      .catch(() => {
+        // Keep built-in sovereign persona roster cleanly
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [api, backendStatus]);
 
   useEffect(() => {
     return () => {
@@ -274,13 +302,7 @@ export const ContentStudioPage: React.FC = () => {
             Neural Voice Persona
           </div>
           <div className="mb-4 flex flex-wrap gap-2">
-            {[
-              ['charvi', 'Charvi · Conversational'],
-              ['arjun', 'Arjun · Clinical OPD'],
-              ['meera', 'Meera · Concierge'],
-              ['satvik', 'Satvik · Broadcast'],
-              ['dev', 'Dev · Logistics'],
-            ].map(([id, lbl]) => (
+            {studioPersonas.map(({ id, label: lbl }) => (
               <button
                 key={id}
                 type="button"
@@ -604,6 +626,11 @@ export const ContentStudioPage: React.FC = () => {
               <input type="checkbox" checked={dpdpConsent} onChange={(e) => setDpdpConsent(e.target.checked)} />
               Explicit DPDP speaker consent verified (metadata-only storage)
             </label>
+            {!dpdpConsent && (
+              <div className="mt-1.5 text-xs font-semibold" style={{ color: '#D97706' }}>
+                Check DPDP consent above before uploading a voice reference sample.
+              </div>
+            )}
           </div>
         </div>
       </div>

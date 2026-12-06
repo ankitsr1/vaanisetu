@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import json
 import logging
 import os
 import sys
 import time
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -48,6 +48,7 @@ from backend.security.guard import (
 from backend.storage.sqlite_store import VaaniStateStore
 
 DEMO_HTML_PATH = Path(__file__).with_name("demo.html")
+logger = logging.getLogger(__name__)
 
 __all__ = [
     "DEFAULT_WS_IDLE_TIMEOUT_SEC",
@@ -74,7 +75,20 @@ def create_app(
     gpu_semaphore: asyncio.Semaphore | None = None,
 ) -> FastAPI:
     """Create the FastAPI VaaniSetu (वाणीसेतु · वाणीसेतुः) S2S application."""
-    app = FastAPI(title="VaaniSetu (वाणीसेतु · वाणीसेतुः) S2S Streaming Backend", version="1.0.0")
+    state_store = VaaniStateStore()
+
+    @asynccontextmanager
+    async def _lifespan(_app: FastAPI):
+        try:
+            yield
+        finally:
+            state_store.close()
+
+    app = FastAPI(
+        title="VaaniSetu (वाणीसेतु · वाणीसेतुः) S2S Streaming Backend",
+        version="1.0.0",
+        lifespan=_lifespan,
+    )
     shared_resolver = resolver or HometownResolver()
     shared_sec = security_policy or SecurityPolicy()
     shared_guard = session_guard or SessionAdmissionGuard()
@@ -128,7 +142,6 @@ def create_app(
                 state_holder["runtime"] = build_default_runtime(resolver=shared_resolver)
         return state_holder["runtime"]
 
-    state_store = VaaniStateStore()
     model_registry = ModelRegistry()
     gateway = InferenceGateway(runtime_getter=_get_runtime, registry=model_registry)
     preferences_store = PreferencesStore(resolver=shared_resolver, state_store=state_store)
@@ -162,8 +175,10 @@ def create_app(
             rt.asr._ensure_loaded()
         if hasattr(rt.asr, "_ensure_recognizer"):
             for seed_lang in ("hi", "en"):
-                with contextlib.suppress(Exception):
+                try:
                     rt.asr._ensure_recognizer(seed_lang)
+                except Exception as exc:  # noqa: BLE001
+                    logger.debug("Optional ASR warmup skipped for %s: %s", seed_lang, exc)
         if hasattr(rt.mt, "warmup"):
             rt.mt.warmup()
         if hasattr(rt.tts, "_ensure_loaded") and getattr(rt.tts, "_tts", None) is None:
@@ -172,16 +187,20 @@ def create_app(
             os.environ.get("VAANISETU_PROFILE", "").strip().lower() != "mock"
             and os.environ.get("VAANISETU_WARM_DOC_OCR", "1").strip() == "1"
         ):
-            with contextlib.suppress(Exception):
+            try:
                 state_holder["doc_ocr"] = shared_doc_proc.warmup_ocr()
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("Document OCR warmup unavailable: %s", exc)
 
     def _stabilize_windows_lazy_imports() -> None:
         """Import heavy native modules on main thread on Windows before threadpool warmup."""
         if sys.platform != "win32" or os.environ.get("VAANISETU_PROFILE", "") == "mock":
             return
         for mod_name in ("pyarrow", "pandas", "sklearn", "transformers.generation.utils"):
-            with contextlib.suppress(Exception):
+            try:
                 __import__(mod_name)
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("Optional Windows preload skipped (%s): %s", mod_name, exc)
 
     def _detect_gpu_label() -> str:
         try:

@@ -60,6 +60,7 @@ MAX_OOXML_UNCOMPRESSED_BYTES = 20 * 1024 * 1024
 MAX_ZIP_ARCHIVE_UNCOMPRESSED_BYTES = 15 * 1024 * 1024
 MAX_ZIP_ENTRIES = 25
 MAX_TRANSLATE_BATCH_LANGS = 5
+logger = logging.getLogger(__name__)
 
 _PAN_RE = re.compile(r"\b[A-Z]{5}[0-9]{4}[A-Z]\b")
 _GSTIN_RE = re.compile(r"\b[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]\b")
@@ -343,8 +344,8 @@ def _format_structured_text_by_ext(decoded: str, filename: str) -> str:
                 ]
                 if hdrs:
                     return _build_markdown_table(hdrs, body_rows)
-        except json.JSONDecodeError:
-            pass
+        except json.JSONDecodeError as exc:
+            logger.debug("Ignoring invalid JSON preview table payload in %s: %s", filename, exc)
     return stripped
 
 
@@ -1561,7 +1562,7 @@ def _route_openai_vlm_endpoint(
         return None
 
     prepped = image.copy()
-    prepped.thumbnail((1024, 1024), Image.Resampling.LANCZOS)
+    prepped.thumbnail((896, 896), Image.Resampling.LANCZOS)
     buf = io.BytesIO()
     prepped.save(buf, format="JPEG", quality=88)
     b64_img = base64.b64encode(buf.getvalue()).decode("ascii")
@@ -1570,7 +1571,7 @@ def _route_openai_vlm_endpoint(
     base_payload: dict[str, Any] = {
         "model": model_id,
         "temperature": 0.0,
-        "max_tokens": 768,
+        "max_tokens": 384,
         "keep_alive": "10m",
         "messages": [
             {
@@ -1611,17 +1612,25 @@ def _route_openai_vlm_endpoint(
             client = _get_vlm_http_client()
             try:
                 resp = client.post(api_url, json=json_payload, timeout=effective_timeout)
+            except httpx.TimeoutException:
+                raise
             except httpx.TransportError:
                 _close_vlm_http_client()
                 client = _get_vlm_http_client()
-                resp = client.post(api_url, json=json_payload, timeout=effective_timeout)
+                retry_timeout = (
+                    min(timeout_s, max(2.0, deadline - time.monotonic()))
+                    if deadline is not None
+                    else timeout_s
+                )
+                resp = client.post(api_url, json=json_payload, timeout=retry_timeout)
             if resp.status_code in {400, 422}:
                 # Graceful fallback for endpoints that reject structured response_format
                 resp = client.post(api_url, json=base_payload, timeout=effective_timeout)
         if resp.status_code != 200:
             return None
         data = resp.json()
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("OpenAI-compatible VLM endpoint call failed (%s): %s", api_url, exc)
         return None
     finally:
         _VLM_CONCURRENCY_SEM.release()
@@ -1722,7 +1731,8 @@ def _route_openai_vlm_endpoint(
             "vlm_fields": vlm_fields,
             "vlm_boxes": vlm_boxes,
         }
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Failed to parse VLM response payload (%s): %s", model_id, exc)
         return None
 
 
@@ -3433,6 +3443,26 @@ def answer_document_question(
         for tok in re.findall(r"[^\W_]{2,}", clean_q.lower())
         if tok not in _QA_STOPWORDS
     }
+    _qa_synonyms: dict[str, tuple[str, ...]] = {
+        "medicine": ("rx", "dosage", "tablet", "mg", "capsule", "syrup", "paracetamol", "daily"),
+        "medicines": ("rx", "dosage", "tablet", "mg", "twice", "daily"),
+        "medication": ("rx", "dosage", "tablet", "mg", "twice", "daily"),
+        "drug": ("rx", "dosage", "tablet", "mg"),
+        "tablet": ("rx", "dosage", "mg", "daily"),
+        "dosage": ("rx", "mg", "daily", "twice", "once", "thrice", "food", "after"),
+        "dose": ("rx", "mg", "daily", "twice", "once", "food"),
+        "price": ("total", "rs", "inr", "amount", "fare", "fee", "₹"),
+        "cost": ("total", "rs", "inr", "amount", "fare", "fee", "₹"),
+        "amount": ("total", "rs", "inr", "payable", "fee", "₹"),
+        "fee": ("total", "rs", "inr", "amount", "consultation", "₹"),
+        "doctor": ("dr", "clinician", "physician", "dept", "opd"),
+        "phone": ("mobile", "contact", "ph", "tel"),
+        "tax": ("gst", "cgst", "sgst", "igst", "gstin"),
+    }
+    q_syn_tokens: set[str] = set()
+    for tok in q_tokens:
+        q_syn_tokens.update(_qa_synonyms.get(tok, ()))
+    q_syn_tokens -= q_tokens
 
     scored: list[tuple[float, int, str]] = []
     for idx, cand in enumerate(candidates[:200]):
@@ -3441,8 +3471,9 @@ def answer_document_question(
             search_blob += " " + tx_candidates[idx].lower()
         cand_tokens = set(re.findall(r"[^\W_]{2,}", search_blob))
         overlap = len(q_tokens & cand_tokens)
+        syn_overlap = 0.65 * len(q_syn_tokens & cand_tokens)
         substr_hits = sum(0.5 for tok in q_tokens if len(tok) >= 4 and tok in search_blob)
-        score = float(overlap) + substr_hits
+        score = float(overlap) + syn_overlap + substr_hits
         if score > 0:
             scored.append((score, idx, cand))
 

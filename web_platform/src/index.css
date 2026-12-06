@@ -93,7 +93,6 @@ html[data-theme="dark"] {
     color: var(--ink-primary);
     line-height: 1.55;
     overflow-x: clip;
-    transition: background-color 0.25s ease, color 0.25s ease;
     background-image: radial-gradient(var(--dot-color) 1.2px, transparent 1.2px);
     background-size: 24px 24px;
   }

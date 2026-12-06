@@ -29,6 +29,7 @@ function isPrivateOrMetadataHost(host) {
   }
   const [a, b] = parts;
   if (a === 10 || a === 127 || a === 0) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true;
   if (a === 169 && b === 254) return true;
   if (a === 192 && b === 168) return true;
   if (a === 172 && b >= 16 && b <= 31) return true;
@@ -80,8 +81,19 @@ function corsHeaders(request) {
     "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
     "Access-Control-Allow-Headers": "Content-Type, Authorization, X-VaaniSetu-Client-Id, Upgrade, Connection",
     "Cache-Control": "no-store, max-age=0",
+    "Vary": "Origin",
     "X-Content-Type-Options": "nosniff",
   };
+}
+
+function jsonResponse(payload, status, request) {
+  return new Response(JSON.stringify(payload), {
+    status,
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      ...corsHeaders(request),
+    },
+  });
 }
 
 export default {
@@ -96,38 +108,28 @@ export default {
     const upstreamBase = resolveUpstreamBase(rawTarget, reqUrl.hostname);
 
     if (!upstreamBase) {
-      return new Response(
-        JSON.stringify({
+      return jsonResponse(
+        {
           status: "offline",
           fixed_gateway: reqUrl.origin,
           detail: "No live GPU tunnel registered in VAANISETU_RUNTIME KV. Launch start_vaanisetu_gpu.bat.",
-        }),
-        {
-          status: 503,
-          headers: {
-            "Content-Type": "application/json; charset=utf-8",
-            ...corsHeaders(request),
-          },
         },
+        503,
+        request,
       );
     }
 
     if (reqUrl.pathname === "/gateway/info") {
       const updatedAt = kv ? await kv.get("active_backend_updated_at") : null;
-      return new Response(
-        JSON.stringify({
+      return jsonResponse(
+        {
           status: "ok",
           fixed_gateway: reqUrl.origin,
           upstream_origin: upstreamBase,
           updated_at: updatedAt,
-        }),
-        {
-          status: 200,
-          headers: {
-            "Content-Type": "application/json; charset=utf-8",
-            ...corsHeaders(request),
-          },
         },
+        200,
+        request,
       );
     }
 
@@ -146,7 +148,19 @@ export default {
       init.body = request.body;
     }
 
-    const upstreamResp = await fetch(targetUrl, init);
+    let upstreamResp;
+    try {
+      upstreamResp = await fetch(targetUrl, init);
+    } catch (err) {
+      return jsonResponse(
+        {
+          error: 'Upstream RTX/Cloud backend unreachable',
+          detail: err instanceof Error ? err.message : 'Upstream fetch failed',
+        },
+        502,
+        request,
+      );
+    }
     if (isUpgrade && upstreamResp.status === 101 && upstreamResp.webSocket) {
       return upstreamResp;
     }
@@ -154,8 +168,9 @@ export default {
     const outHeaders = new Headers(upstreamResp.headers);
     const cors = corsHeaders(request);
     for (const [k, v] of Object.entries(cors)) {
-      if (!outHeaders.has(k)) outHeaders.set(k, v);
+      outHeaders.set(k, v);
     }
+    outHeaders.set('Vary', 'Origin');
     return new Response(upstreamResp.body, {
       status: upstreamResp.status,
       statusText: upstreamResp.statusText,

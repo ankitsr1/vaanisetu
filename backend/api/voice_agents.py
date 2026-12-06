@@ -287,19 +287,61 @@ def create_voice_agents_router(
         execution_id = f"call_{uuid.uuid4().hex[:8]}"
         cancel_lock = threading.Lock()
         active_cancel: threading.Event | None = None
+        active_tts_task: asyncio.Task[None] | None = None
+        logger = logging.getLogger(__name__)
 
         def _trigger_call_barge_in() -> None:
             with cancel_lock:
                 if active_cancel is not None:
                     active_cancel.set()
 
+        async def _stream_tts_background(
+            text_to_speak: str, cancel_ev: threading.Event
+        ) -> None:
+            rt = gateway.runtime_getter()
+            loop = asyncio.get_running_loop()
+            queue: asyncio.Queue[bytes | None] = asyncio.Queue()
+
+            def _produce_chunks() -> None:
+                try:
+                    for chunk in rt.tts.synthesize_stream(
+                        text_to_speak,
+                        tgt_lang=tgt.code,
+                        speaker=speaker,
+                        cancel_event=cancel_ev,
+                    ):
+                        if cancel_ev.is_set():
+                            break
+                        if chunk.pcm16_bytes:
+                            loop.call_soon_threadsafe(queue.put_nowait, chunk.pcm16_bytes)
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("Voice agent WS TTS stream failed: %s", exc)
+                finally:
+                    loop.call_soon_threadsafe(queue.put_nowait, None)
+
+            try:
+                async with shared_sem:
+                    worker = asyncio.create_task(asyncio.to_thread(_produce_chunks))
+                    while True:
+                        chunk_bytes = await queue.get()
+                        if chunk_bytes is None or cancel_ev.is_set():
+                            break
+                        await websocket.send_bytes(chunk_bytes)
+                    await worker
+            except asyncio.CancelledError:
+                cancel_ev.set()
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("Voice agent WS background audio closed: %s", exc)
+
         async def _send_agent_step(user_text: str) -> None:
-            nonlocal active_cancel
+            nonlocal active_cancel, active_tts_task
             cancel_ev = threading.Event()
             with cancel_lock:
                 if active_cancel is not None:
                     active_cancel.set()
                 active_cancel = cancel_ev
+            if active_tts_task is not None and not active_tts_task.done():
+                active_tts_task.cancel()
             t0 = time.perf_counter()
             step = runner.step(user_text)
             safe_reply, violations = evaluate_turn_guardrails(
@@ -318,24 +360,19 @@ def create_voice_agents_router(
                     src_flores=en_lang.flores_code,
                     tgt_flores=tgt.flores_code,
                 )
-            async with shared_sem:
-                pcm16, sr, tts_ms = await asyncio.to_thread(
-                    gateway.synthesize_pcm16,
-                    final_reply,
-                    tgt_lang=tgt.code,
-                    speaker=speaker,
-                )
+            tts_ttfa_est = round(max(1.0, mt_ms + planner_ms), 2)
             waterfall = {
                 "vad_ms": 12.0,
                 "asr_ms": 0.0,
                 "planner_ms": planner_ms,
                 "mt_ms": mt_ms,
-                "tts_ttfa_ms": tts_ms,
-                "e2e_ttfa_ms": round(12.0 + planner_ms + mt_ms + tts_ms, 2),
+                "tts_ttfa_ms": tts_ttfa_est,
+                "e2e_ttfa_ms": round(12.0 + planner_ms + mt_ms, 2),
             }
             if user_text:
                 transcript_log.append({"role": "user", "text": user_text})
             transcript_log.append({"role": "agent", "node_id": step.node_id, "text": final_reply})
+            default_sr = int(getattr(gateway.runtime_getter().tts, "sample_rate", 24_000))
             await websocket.send_text(
                 json.dumps(
                     {
@@ -347,14 +384,12 @@ def create_voice_agents_router(
                         "tool_result": step.tool_result,
                         "guardrail_violations": violations,
                         "should_end": step.should_end,
-                        "sample_rate": sr,
+                        "sample_rate": default_sr,
                         "waterfall_ms": waterfall,
                     },
                     ensure_ascii=False,
                 )
             )
-            if pcm16:
-                await websocket.send_bytes(pcm16)
             shared_store.record_execution(
                 agent_id,
                 {
@@ -369,6 +404,9 @@ def create_voice_agents_router(
                     "transcript": list(transcript_log),
                 },
             )
+            if final_reply.strip():
+                coro = _stream_tts_background(final_reply, cancel_ev)
+                active_tts_task = asyncio.create_task(coro)
 
         await websocket.send_text(
             json.dumps(
@@ -421,7 +459,11 @@ def create_voice_agents_router(
                     gateway.registry.record_call("asr_indicconformer", asr_res.asr_ms)
                     await _send_agent_step(asr_res.text)
         except WebSocketDisconnect:
-            logging.getLogger(__name__).debug("Voice agent call WebSocket disconnected")
+            logger.debug("Voice agent call WebSocket disconnected")
+        finally:
+            _trigger_call_barge_in()
+            if active_tts_task is not None and not active_tts_task.done():
+                active_tts_task.cancel()
 
     @router.get("/telephony/providers")
     async def get_telephony_providers(request: Request) -> dict[str, Any]:

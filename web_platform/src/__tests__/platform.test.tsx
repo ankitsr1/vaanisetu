@@ -631,4 +631,255 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.2.0-web)', () => {
     localStorage.clear();
     unmount();
   });
+
+  it('keeps Use Cases navbar dropdown open on hover+click and prevents Devanagari clipping', () => {
+    const { unmount } = renderAt('/');
+    const useCasesBtn = screen.getByRole('button', { name: /Use Cases/i });
+    fireEvent.mouseEnter(useCasesBtn);
+    fireEvent.click(useCasesBtn);
+    expect(screen.getByRole('link', { name: /Healthcare OPDs/i })).toBeInTheDocument();
+
+    const subtitle = screen.getByText('वाणीसेतु · वाणीसेतुः');
+    expect(subtitle.className).toContain('leading-snug');
+    unmount();
+  });
+
+  it('uses fixed Worker gateway fallback instead of dead api.vaanisetu.quantummindnetwork.com URLs', async () => {
+    const { unmount: unmountDev } = renderAt('/developers');
+    await screen.findByText(/Sovereign Own-Model Gateway/i);
+    expect(document.body.textContent).not.toContain('api.vaanisetu.quantummindnetwork.com');
+    expect(document.body.textContent).toContain('https://vaanisetu-api.hukum-ki-tikki.workers.dev');
+    unmountDev();
+
+    const { unmount: unmountDoc } = renderAt('/products/document-ai');
+    fireEvent.click(await screen.findByRole('button', { name: /View API Code/i }));
+    expect(document.body.textContent).not.toContain('api.vaanisetu.quantummindnetwork.com');
+    expect(document.body.textContent).toContain('https://vaanisetu-api.hukum-ki-tikki.workers.dev');
+    unmountDoc();
+  });
+
+  it('filters Edge Packs by human language name (Hindi) and exposes Bundles (1) tab + RAM fit', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes('phase3_pack_manifest.json')) {
+        return new Response(
+          JSON.stringify({
+            packs: [
+              {
+                pack_id: 'asr-hi-int8',
+                tier: 'edge',
+                role: 'asr',
+                languages: ['hi'],
+                min_ram_gb: 2,
+                size_bytes: 180 * 1024 * 1024,
+                sha256: 'abc123',
+                license: 'MIT',
+                attribution: 'VaaniSetu',
+                download_url: 'https://huggingface.co/test/asr-hi.tar',
+              },
+              {
+                pack_id: 'smart_frame_hi_en_bundle',
+                tier: 'smart_glass',
+                role: 'bundle',
+                languages: ['hi', 'en'],
+                min_ram_gb: 4,
+                size_bytes: 512 * 1024 * 1024,
+                sha256: 'def456',
+                license: 'MIT',
+                attribution: 'Quantum Mind Network',
+                download_url: 'https://huggingface.co/test/bundle.tar',
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response('{}', { status: 200 });
+    });
+
+    const { unmount } = renderAt('/products/edge');
+    const searchBox = await screen.findByLabelText(/Search edge model packs/i);
+    await screen.findByText(/asr-hi-int8/i);
+    fireEvent.change(searchBox, { target: { value: 'Hindi' } });
+    expect(screen.getAllByText(/asr-hi-int8/i).length).toBeGreaterThanOrEqual(1);
+
+    fireEvent.change(searchBox, { target: { value: '' } });
+    fireEvent.click(screen.getByRole('button', { name: /Bundles \(1\)/i }));
+    expect(screen.getByText(/smart_frame_hi_en_bundle/i)).toBeInTheDocument();
+    expect(screen.getAllByText(/RAM Fit|Exceeds Budget/i).length).toBeGreaterThanOrEqual(1);
+    fetchSpy.mockRestore();
+    unmount();
+  });
+
+  it('updates OPD structured fields & output cleanly when toggling DPDP PII Redaction and Translate OFF', async () => {
+    const { unmount } = renderAt('/products/document-ai');
+    await screen.findByTestId('doc-pii-pill');
+
+    fireEvent.click(screen.getByTestId('doc-pii-pill'));
+    const piiTextarea = screen.getByLabelText(/Edit DPDP Redacted PII/i) as HTMLTextAreaElement;
+    expect(piiTextarea.value).toContain('+91-9811044210');
+    expect(piiTextarea.value).not.toContain('[REDACTED_');
+
+    fireEvent.click(screen.getByTestId('doc-translate-pill'));
+    expect(screen.getByText('Parsed Original Text')).toBeInTheDocument();
+    const editor = screen.getByTestId('doc-output-editor') as HTMLTextAreaElement;
+    expect(editor.value).toContain('+91-9811044210');
+    unmount();
+  });
+
+  it('renders non-hospital Logistics Dispatch graph nodes and allows dynamic domain selection on Voice Agents', async () => {
+    let sentDomain = '';
+    localStorage.setItem(STORAGE_KEYS.backendWsOverride, 'wss://mock-rtx.trycloudflare.com');
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.includes('/runtime-config.json')) {
+        return new Response(JSON.stringify({ backend_ws_url: 'wss://mock-rtx.trycloudflare.com' }), { status: 200 });
+      }
+      if (url.includes('/health')) {
+        return new Response(JSON.stringify({ status: 'ok', platform_version: '2.2.0' }), { status: 200 });
+      }
+      if (url.includes('/api/v1/agents/auto-build')) {
+        const body = JSON.parse(String(init?.body || '{}')) as { domain?: string };
+        sentDomain = body.domain || '';
+        return new Response(
+          JSON.stringify({
+            agent: {
+              agent_id: 'agent_util_1',
+              name: 'Billing Desk',
+              domain: sentDomain || 'utility',
+              default_language: 'en',
+              published_version: 1,
+              draft_version: 1,
+              is_template: false,
+              graph: {
+                entry_node_id: 'disc',
+                nodes: [
+                  { node_id: 'disc', kind: 'disclosure', label: 'Billing AI Disclosure', disclosure_text: 'Recorded.' },
+                  { node_id: 'end', kind: 'end', label: 'Close Ticket', prompt_template: 'Thank you.' },
+                ],
+              },
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith('/api/v1/agents')) {
+        return new Response(
+          JSON.stringify({
+            count: 2,
+            agents: [
+              {
+                agent_id: 'agent_hospital_opd',
+                name: 'Hospital OPD',
+                domain: 'medical',
+                default_language: 'hi',
+                published_version: 1,
+                draft_version: 1,
+                is_template: true,
+                graph: {
+                  entry_node_id: 'disclosure',
+                  nodes: [
+                    { node_id: 'disclosure', kind: 'disclosure', label: 'AI Disclosure' },
+                    { node_id: 'slot_tool', kind: 'tool', label: 'Hospital OPD Lookup' },
+                  ],
+                },
+              },
+              {
+                agent_id: 'agent_logistics_cod',
+                name: 'Logistics Dispatch',
+                domain: 'travel',
+                default_language: 'ta',
+                published_version: 1,
+                draft_version: 1,
+                is_template: true,
+                graph: {
+                  entry_node_id: 'disclosure',
+                  nodes: [
+                    { node_id: 'disclosure', kind: 'disclosure', label: 'COD AI Disclosure' },
+                    { node_id: 'address', kind: 'collect', label: 'Address Confirmation' },
+                  ],
+                },
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response('{}', { status: 200 });
+    });
+
+    const { unmount } = renderAt('/products/voice-agents');
+    await waitFor(() => {
+      expect(screen.getByText(/Live AI Ready/i)).toBeInTheDocument();
+    });
+
+    await screen.findByText(/Logistics Dispatch/i);
+    fireEvent.click(screen.getByRole('button', { name: /Logistics Dispatch/i }));
+    await waitFor(() => {
+      expect(screen.getByText(/Address Confirmation/i)).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole('button', { name: /Address Confirmation/i }));
+    expect(screen.getByTestId('agent-node-inspector')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: /Auto-Build & Blueprints/i }));
+    const domainSelect = screen.getByLabelText(/Agent Domain/i) as HTMLSelectElement;
+    fireEvent.change(domainSelect, { target: { value: 'banking' } });
+    fireEvent.click(screen.getByRole('button', { name: /Auto-Build Agent/i }));
+    await waitFor(() => {
+      expect(sentDomain).toBe('banking');
+    });
+
+    fetchSpy.mockRestore();
+    localStorage.clear();
+    unmount();
+  });
+
+  it('hydrates Content Studio voices from backend and guards DPDP consent when unchecked', async () => {
+    let voicesCalls = 0;
+    localStorage.setItem(STORAGE_KEYS.backendWsOverride, 'wss://mock-rtx.trycloudflare.com');
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes('/runtime-config.json')) {
+        return new Response(JSON.stringify({ backend_ws_url: 'wss://mock-rtx.trycloudflare.com' }), { status: 200 });
+      }
+      if (url.includes('/health')) {
+        return new Response(JSON.stringify({ status: 'ok', platform_version: '2.2.0' }), { status: 200 });
+      }
+      if (url.includes('/api/v1/studio/voices')) {
+        voicesCalls += 1;
+        return new Response(
+          JSON.stringify({
+            personas: [{ id: 'kaveri', label: 'Kaveri · Judicial' }],
+            tones: ['neutral', 'polite', 'casual'],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response('{}', { status: 200 });
+    });
+
+    const { unmount } = renderAt('/products/content-studio');
+    await waitFor(() => {
+      expect(voicesCalls).toBeGreaterThanOrEqual(1);
+    });
+    expect(await screen.findByRole('button', { name: /Kaveri · Judicial/i })).toBeInTheDocument();
+
+    const consentCheckbox = screen.getByLabelText(/Explicit DPDP speaker consent verified/i);
+    fireEvent.click(consentCheckbox);
+    expect(screen.getByText(/Check DPDP consent above before uploading/i)).toBeInTheDocument();
+
+    fetchSpy.mockRestore();
+    localStorage.clear();
+    unmount();
+  });
+
+  it('redirects legacy /edge.html and /developers.html semantic routes cleanly', async () => {
+    const { unmount: u1 } = renderAt('/edge.html');
+    expect(await screen.findByText(/17 SHA-256 Verified Offline Packs/i)).toBeInTheDocument();
+    u1();
+
+    const { unmount: u2 } = renderAt('/developers.html');
+    expect(await screen.findByText(/Sovereign Own-Model Gateway/i)).toBeInTheDocument();
+    u2();
+  });
 });

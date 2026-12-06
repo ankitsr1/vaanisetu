@@ -6,8 +6,8 @@ export const SdkQuickstart: React.FC = () => {
   const { toast, backendHttp, backendWs } = usePlatform();
   const [tab, setTab] = useState<'mcp' | 'python' | 'ts' | 'curl'>('mcp');
 
-  const apiBase = backendHttp || 'https://api.vaanisetu.quantummindnetwork.com';
-  const wsBase = backendWs || 'wss://api.vaanisetu.quantummindnetwork.com';
+  const apiBase = backendHttp || 'https://vaanisetu-api.hukum-ki-tikki.workers.dev';
+  const wsBase = backendWs || 'wss://vaanisetu-api.hukum-ki-tikki.workers.dev';
 
   const snippets = useMemo<Record<'mcp' | 'python' | 'ts' | 'curl', { label: string; code: string }>>(
     () => ({
@@ -61,9 +61,16 @@ curl -X POST ${apiBase}/api/v1/agents/auto-build \\
     [apiBase, wsBase],
   );
 
-  const copyCode = () => {
-    void navigator.clipboard?.writeText(snippets[tab].code);
-    toast(`Copied ${snippets[tab].label} snippet`);
+  const copyCode = async () => {
+    try {
+      if (!navigator.clipboard?.writeText) {
+        throw new Error('Clipboard API unavailable');
+      }
+      await navigator.clipboard.writeText(snippets[tab].code);
+      toast(`Copied ${snippets[tab].label} snippet`);
+    } catch {
+      toast('Clipboard permission unavailable — please copy snippet manually');
+    }
   };
 
   return (

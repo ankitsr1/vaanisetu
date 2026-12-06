@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import {
   ChevronDown,
@@ -59,6 +59,7 @@ const PRODUCT_MENU = [
 export const Navbar: React.FC = () => {
   const { theme, toggleTheme, use3D, toggle3D, backendStatus, rttMs, refreshKV } = usePlatform();
   const [openMenu, setOpenMenu] = useState<'products' | 'usecases' | null>(null);
+  const openedByHoverRef = useRef<'products' | 'usecases' | null>(null);
   const [mobileOpen, setMobileOpen] = useState(false);
   const location = useLocation();
   const navigate = useNavigate();
@@ -108,7 +109,10 @@ export const Navbar: React.FC = () => {
       <header
         className="sticky top-0 z-50 border-b backdrop-blur-xl"
         style={{ background: 'var(--bg-nav)', borderColor: 'var(--border-hairline)' }}
-        onMouseLeave={() => setOpenMenu(null)}
+        onMouseLeave={() => {
+          openedByHoverRef.current = null;
+          setOpenMenu(null);
+        }}
       >
         <div className="mx-auto flex h-[70px] max-w-[1260px] items-center justify-between gap-3 px-4 sm:px-6">
           <Link to="/" className="flex shrink-0 items-center gap-2.5 text-left no-underline">
@@ -123,7 +127,7 @@ export const Navbar: React.FC = () => {
               <div className="text-base font-extrabold tracking-tight" style={{ color: 'var(--ink-primary)' }}>
                 VaaniSetu
               </div>
-              <div className="text-[11px] font-semibold leading-none" style={{ color: 'var(--brand-saffron)' }}>
+              <div className="text-[11px] font-semibold leading-snug" style={{ color: 'var(--brand-saffron)' }}>
                 वाणीसेतु · वाणीसेतुः
               </div>
             </div>
@@ -134,8 +138,18 @@ export const Navbar: React.FC = () => {
             <div className="relative">
               <button
                 type="button"
-                onClick={() => setOpenMenu((m) => (m === 'products' ? null : 'products'))}
-                onMouseEnter={() => setOpenMenu('products')}
+                onClick={() => {
+                  if (openedByHoverRef.current === 'products') {
+                    openedByHoverRef.current = null;
+                    setOpenMenu('products');
+                    return;
+                  }
+                  setOpenMenu((m) => (m === 'products' ? null : 'products'));
+                }}
+                onMouseEnter={() => {
+                  openedByHoverRef.current = 'products';
+                  setOpenMenu('products');
+                }}
                 className="flex items-center gap-1 rounded-lg px-3 py-2 text-sm font-semibold transition"
                 style={{
                   color: location.pathname.startsWith('/products') ? 'var(--brand-saffron)' : 'var(--ink-secondary)',
@@ -174,8 +188,18 @@ export const Navbar: React.FC = () => {
             <div className="relative">
               <button
                 type="button"
-                onClick={() => setOpenMenu((m) => (m === 'usecases' ? null : 'usecases'))}
-                onMouseEnter={() => setOpenMenu('usecases')}
+                onClick={() => {
+                  if (openedByHoverRef.current === 'usecases') {
+                    openedByHoverRef.current = null;
+                    setOpenMenu('usecases');
+                    return;
+                  }
+                  setOpenMenu((m) => (m === 'usecases' ? null : 'usecases'));
+                }}
+                onMouseEnter={() => {
+                  openedByHoverRef.current = 'usecases';
+                  setOpenMenu('usecases');
+                }}
                 className="flex items-center gap-1 rounded-lg px-3 py-2 text-sm font-semibold transition"
                 style={{
                   color: location.pathname === '/use-cases' ? 'var(--brand-saffron)' : 'var(--ink-secondary)',
@@ -313,7 +337,7 @@ export const Navbar: React.FC = () => {
         {/* Mobile Drawer */}
         {mobileOpen && (
           <div
-            className="border-t px-4 py-4 lg:hidden"
+            className="max-h-[calc(100dvh-76px)] overflow-y-auto border-t px-4 py-4 lg:hidden"
             style={{ background: 'var(--bg-canvas)', borderColor: 'var(--border-hairline)' }}
           >
             <div className="grid gap-1.5">

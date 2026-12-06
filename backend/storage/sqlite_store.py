@@ -36,8 +36,11 @@ class VaaniStateStore:
         raw = db_path if db_path is not None else resolve_default_state_db_path()
         self.is_memory = str(raw).strip() == ":memory:"
         self.db_path = ":memory:" if self.is_memory else str(Path(raw))
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
+        self._conn_lock = threading.Lock()
         self._mem_conn: sqlite3.Connection | None = None
+        self._local = threading.local()
+        self._disk_conns: list[sqlite3.Connection] = []
         if not self.is_memory:
             Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
         self.wal_enabled = False
@@ -45,26 +48,49 @@ class VaaniStateStore:
 
     def _connect(self) -> sqlite3.Connection:
         if self.is_memory:
-            if self._mem_conn is None:
-                self._mem_conn = sqlite3.connect(":memory:", check_same_thread=False)
-                self._mem_conn.row_factory = sqlite3.Row
-            return self._mem_conn
+            with self._conn_lock:
+                if self._mem_conn is None:
+                    self._mem_conn = sqlite3.connect(":memory:", check_same_thread=False)
+                    self._mem_conn.row_factory = sqlite3.Row
+                return self._mem_conn
+        conn = getattr(self._local, "conn", None)
+        if conn is not None:
+            return conn
         conn = sqlite3.connect(self.db_path, timeout=10.0, check_same_thread=False)
         conn.row_factory = sqlite3.Row
-        conn.execute("PRAGMA journal_mode=WAL;")
         conn.execute("PRAGMA synchronous=NORMAL;")
         conn.execute("PRAGMA foreign_keys=ON;")
+        self._local.conn = conn
+        with self._conn_lock:
+            self._disk_conns.append(conn)
         return conn
 
     def _close_if_disk(self, conn: sqlite3.Connection) -> None:
-        if not self.is_memory:
-            conn.close()
+        _ = conn
+
+    def __enter__(self) -> VaaniStateStore:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        self.close()
+
+    def close(self) -> None:
+        """Close all tracked SQLite connections cleanly."""
+        with self._lock, self._conn_lock:
+            if self._mem_conn is not None:
+                self._mem_conn.close()
+                self._mem_conn = None
+            for conn in self._disk_conns:
+                conn.close()
+            self._disk_conns.clear()
+            self._local = threading.local()
 
     def _init_schema(self) -> None:
         with self._lock:
             conn = self._connect()
             try:
                 if not self.is_memory:
+                    conn.execute("PRAGMA journal_mode=WAL;")
                     mode_row = conn.execute("PRAGMA journal_mode;").fetchone()
                     self.wal_enabled = (
                         str(mode_row[0]).lower() == "wal" if mode_row is not None else False

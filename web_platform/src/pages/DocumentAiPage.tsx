@@ -21,6 +21,29 @@ function buildVirtualTextFile(templateName: string, content: string): File {
   return new File([content], `${slug || 'document'}.txt`, { type: 'text/plain' });
 }
 
+function buildSampleFieldsForRedaction(
+  sample: (typeof DOC_SAMPLES)[string],
+  redact: boolean,
+): DocBBoxField[] {
+  if (redact) return sample.fields;
+  const unredactedMatches = [
+    ...(sample.unredactedRaw.match(/(?:\+91[- ]?\d{5}[- ]?\d{5}|\+91[- ]?\d{10})/g) || []),
+    ...(sample.unredactedRaw.match(/ABHA:\s*[\d-]+/gi) || []),
+    ...(sample.unredactedRaw.match(/\b\d{4}\s+\d{4}\s+\d{4}\b/g) || []),
+    ...(sample.unredactedRaw.match(/\b[A-Z]{5}\d{4}[A-Z]\b/g) || []),
+    ...(sample.unredactedRaw.match(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g) || []),
+  ];
+  const unredactedSummary = unredactedMatches.join(' · ');
+  return sample.fields.map((f) => {
+    if (f.value.includes('[REDACTED_') || f.id === 'pii') {
+      if (unredactedSummary && (f.value.includes('[REDACTED_') || f.label.toLowerCase().includes('pii'))) {
+        return { ...f, value: unredactedSummary };
+      }
+    }
+    return f;
+  });
+}
+
 export const DocumentAiPage: React.FC = () => {
   const { targetLang, setTargetLang, backendStatus, api, audio, toast } = usePlatform();
   const [pillar, setPillar] = useState<DocPillar>('parse');
@@ -29,6 +52,10 @@ export const DocumentAiPage: React.FC = () => {
   const [selectedTemplate, setSelectedTemplate] = useState<string>('OPD Prescription');
   const [lastFile, setLastFile] = useState<File | null>(null);
   const [fields, setFields] = useState<DocBBoxField[]>(DOC_SAMPLES['OPD Prescription'].fields);
+  const [sampleFieldsOverride, setSampleFieldsOverride] = useState<{
+    key: string;
+    fields: DocBBoxField[];
+  } | null>(null);
   const [activeFieldId, setActiveFieldId] = useState('patient');
   const [liveSampleTx, setLiveSampleTx] = useState<{ key: string; text: string } | null>(null);
   const [sampleExtractedOverride, setSampleExtractedOverride] = useState<{
@@ -185,7 +212,14 @@ export const DocumentAiPage: React.FC = () => {
       targetFileSig = '',
     ) => {
       const nextFields = mapBackendFieldsToBBox(res, sample.fields, !hasUploadedFile);
-      setFields(nextFields);
+      if (hasUploadedFile) {
+        setFields(nextFields);
+      } else {
+        setSampleFieldsOverride({
+          key: `${selectedTemplate}|${String(redactPii)}`,
+          fields: buildSampleFieldsForRedaction({ ...sample, fields: nextFields }, redactPii),
+        });
+      }
       if (nextFields[0]) setActiveFieldId(nextFields[0].id);
       const badges = extractDocQualityBadges(res);
       const mergedBadges = clientOptBadgeRef.current
@@ -297,7 +331,7 @@ export const DocumentAiPage: React.FC = () => {
       updateTranslatedMd(tx, sigArg, targetPillar);
       return banner;
     },
-    [targetLang, tgtMeta.name, updateExtractedMd, updateTranslatedMd],
+    [targetLang, tgtMeta.name, updateExtractedMd, updateTranslatedMd, redactPii, selectedTemplate],
   );
 
   useEffect(() => {
@@ -990,8 +1024,32 @@ export const DocumentAiPage: React.FC = () => {
           tgtMeta={tgtMeta}
           redactPii={redactPii}
           translateDoc={translateDoc}
-          fields={fields}
-          setFields={setFields}
+          fields={
+            lastFile
+              ? fields
+              : sampleFieldsOverride?.key === `${selectedTemplate}|${String(redactPii)}`
+                ? sampleFieldsOverride.fields
+                : buildSampleFieldsForRedaction(
+                    DOC_SAMPLES[selectedTemplate] || DOC_SAMPLES['OPD Prescription'],
+                    redactPii,
+                  )
+          }
+          setFields={(updater) => {
+            if (lastFile) {
+              setFields(updater);
+              return;
+            }
+            const curKey = `${selectedTemplate}|${String(redactPii)}`;
+            const baseList =
+              sampleFieldsOverride?.key === curKey
+                ? sampleFieldsOverride.fields
+                : buildSampleFieldsForRedaction(
+                    DOC_SAMPLES[selectedTemplate] || DOC_SAMPLES['OPD Prescription'],
+                    redactPii,
+                  );
+            const nextList = typeof updater === 'function' ? updater(baseList) : updater;
+            setSampleFieldsOverride({ key: curKey, fields: nextList });
+          }}
           activeFieldId={activeFieldId}
           setActiveFieldId={setActiveFieldId}
           extractedMd={extractedMd}

@@ -1,6 +1,7 @@
 import React from 'react';
 import { Download, FileUp, Loader2, MessageSquare, Sparkles, Square, Volume2, X } from 'lucide-react';
 import { LanguageMeta } from '../../data/languages';
+import { usePlatform } from '../../context/usePlatform';
 
 export interface DocBBoxField {
   id: string;
@@ -67,7 +68,10 @@ export const DocResultAndExportPanel: React.FC<DocResultAndExportPanelProps> = (
   handleStopSpeaking,
   handleAskDoc,
   handleExportFormat,
-}) => (
+}) => {
+  const { backendHttp } = usePlatform();
+  const apiBase = backendHttp || 'https://vaanisetu-api.hukum-ki-tikki.workers.dev';
+  return (
   <>
     <div className="vs-card flex flex-col justify-between p-6">
       <div>
@@ -289,7 +293,7 @@ export const DocResultAndExportPanel: React.FC<DocResultAndExportPanelProps> = (
           <pre
             className="overflow-x-auto rounded-xl p-4 text-xs"
             style={{ background: '#0F172A', color: '#E2E8F0' }}
-          >{`curl -X POST https://api.vaanisetu.quantummindnetwork.com/v1/documents/${pillar === 'parse' ? 'process' : pillar === 'translate' ? 'translate-batch' : pillar} \\
+          >{`curl -X POST ${apiBase}/v1/documents/${pillar === 'parse' ? 'process' : pillar === 'translate' ? 'translate-batch' : pillar} \\
   -F "file=@invoice_or_scan.pdf" \\
   -F "target_lang=${targetLang}" \\
   -F "redact_pii=${redactPii}"`}</pre>
@@ -297,4 +301,5 @@ export const DocResultAndExportPanel: React.FC<DocResultAndExportPanelProps> = (
       </div>
     )}
   </>
-);
+  );
+};

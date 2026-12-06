@@ -63,6 +63,8 @@ def test_sqlite_wal_persists_preferences_across_restart() -> None:
         assert loaded["voice_persona"] == "satvik"
         assert loaded["asr_mode"] == "codemix"
         assert store2.status()["audio_bytes_persisted"] == 0
+        store1.close()
+        store2.close()
 
 
 def test_sqlite_wal_persists_agents_versions_and_insights_across_restart() -> None:
@@ -98,6 +100,8 @@ def test_sqlite_wal_persists_agents_versions_and_insights_across_restart() -> No
         assert reloaded["draft_version"] == 2
         ins = a2.get_insights(aid)
         assert any(r["execution_id"] == "exec_persist_01" for r in ins["executions"])
+        store1.close()
+        store2.close()
 
 
 def test_sqlite_wal_persists_campaigns_without_raw_phone_pii() -> None:
@@ -126,6 +130,8 @@ def test_sqlite_wal_persists_campaigns_without_raw_phone_pii() -> None:
         execs = cm2.get_executions(cid)
         assert execs["total_rows"] == 1
         assert execs["executions"][0]["phone_masked"].endswith("3210")
+        store1.close()
+        store2.close()
 
 
 def test_sqlite_wal_persists_clone_profiles_zero_audio_across_app_reboot(monkeypatch) -> None:

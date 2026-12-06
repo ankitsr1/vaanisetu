@@ -29,13 +29,17 @@ function formatPackHeadline(pack: PackItem): string {
     const lang = getLanguageMeta(pack.languages[0] || 'hi');
     return `Offline Speech Recognition · ${lang.name} (${lang.nativeName})`;
   }
+  if (pack.role === 'bundle') {
+    const langs = pack.languages.map((l) => getLanguageMeta(l).name).join(' + ');
+    return `All-in-One Edge Bundle (${langs})`;
+  }
   return pack.pack_id;
 }
 
 export const EdgePacksPage: React.FC = () => {
   const [packs, setPacks] = useState<PackItem[]>([]);
   const [manifestError, setManifestError] = useState<string | null>(null);
-  const [roleFilter, setRoleFilter] = useState<'all' | 'asr' | 'mt' | 'tts'>('all');
+  const [roleFilter, setRoleFilter] = useState<'all' | 'asr' | 'mt' | 'tts' | 'bundle'>('all');
   const [query, setQuery] = useState('');
   const [inspectPack, setInspectPack] = useState<PackItem | null>(null);
   const [ramGb, setRamGb] = useState(4);
@@ -63,7 +67,16 @@ export const EdgePacksPage: React.FC = () => {
       const q = query.trim().toLowerCase();
       return (
         p.pack_id.toLowerCase().includes(q) ||
-        p.languages.some((l) => l.toLowerCase().includes(q)) ||
+        formatPackHeadline(p).toLowerCase().includes(q) ||
+        p.role.toLowerCase().includes(q) ||
+        p.languages.some((l) => {
+          const meta = getLanguageMeta(l);
+          return (
+            l.toLowerCase().includes(q) ||
+            meta.name.toLowerCase().includes(q) ||
+            meta.nativeName.toLowerCase().includes(q)
+          );
+        }) ||
         p.attribution.toLowerCase().includes(q)
       );
     }
@@ -160,30 +173,35 @@ export const EdgePacksPage: React.FC = () => {
       {/* Filters */}
       <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap gap-2">
-          {(['all', 'asr', 'mt', 'tts'] as const).map((r) => (
-            <button
-              key={r}
-              type="button"
-              onClick={() => setRoleFilter(r)}
-              className="rounded-full border px-4 py-1.5 text-xs font-bold uppercase"
-              style={{
-                background: roleFilter === r ? 'var(--ink-primary)' : 'var(--bg-surface)',
-                color: roleFilter === r ? 'var(--bg-canvas)' : 'var(--ink-secondary)',
-                borderColor: roleFilter === r ? 'transparent' : 'var(--border-hairline)',
-              }}
-            >
-              {r === 'all' ? `All (${packs.length})` : r}
-            </button>
-          ))}
+          {(['all', 'asr', 'mt', 'tts', 'bundle'] as const).map((r) => {
+            const roleCount = r === 'all' ? packs.length : packs.filter((p) => p.role === r).length;
+            const roleLabel =
+              r === 'all' ? `All (${roleCount})` : r === 'bundle' ? `Bundles (${roleCount})` : `${r.toUpperCase()} (${roleCount})`;
+            return (
+              <button
+                key={r}
+                type="button"
+                onClick={() => setRoleFilter(r)}
+                className="rounded-full border px-4 py-1.5 text-xs font-bold uppercase"
+                style={{
+                  background: roleFilter === r ? 'var(--ink-primary)' : 'var(--bg-surface)',
+                  color: roleFilter === r ? 'var(--bg-canvas)' : 'var(--ink-secondary)',
+                  borderColor: roleFilter === r ? 'transparent' : 'var(--border-hairline)',
+                }}
+              >
+                {roleLabel}
+              </button>
+            );
+          })}
         </div>
 
         <div className="relative w-full sm:w-72">
           <Search className="pointer-events-none absolute left-3 top-2.5 h-4 w-4" style={{ color: 'var(--ink-muted)' }} />
           <input
-            aria-label="Filter offline packs"
+            aria-label="Search edge model packs"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search language or pack ID..."
+            placeholder="Search language (e.g. Hindi, தமிழ்) or pack..."
             className="vs-input !pl-9 text-xs"
           />
         </div>
@@ -201,9 +219,20 @@ export const EdgePacksPage: React.FC = () => {
                 >
                   {pack.role} · {pack.license}
                 </span>
-                <span className="font-mono-tabular text-xs font-bold" style={{ color: 'var(--ink-muted)' }}>
-                  {(pack.size_bytes / (1024 * 1024)).toFixed(1)} MB
-                </span>
+                <div className="flex items-center gap-2">
+                  <span
+                    className="font-mono-tabular rounded px-2 py-0.5 text-[10px] font-bold"
+                    style={{
+                      background: ramGb >= pack.min_ram_gb ? 'var(--brand-emerald-soft)' : 'rgba(220, 38, 38, 0.12)',
+                      color: ramGb >= pack.min_ram_gb ? 'var(--brand-emerald)' : '#DC2626',
+                    }}
+                  >
+                    {ramGb >= pack.min_ram_gb ? `RAM Fit · ${pack.min_ram_gb} GB` : `Exceeds Budget · ${pack.min_ram_gb} GB`}
+                  </span>
+                  <span className="font-mono-tabular text-xs font-bold" style={{ color: 'var(--ink-muted)' }}>
+                    {(pack.size_bytes / (1024 * 1024)).toFixed(1)} MB
+                  </span>
+                </div>
               </div>
               <h3 className="text-base font-extrabold leading-snug" style={{ color: 'var(--ink-primary)' }}>
                 {formatPackHeadline(pack)}

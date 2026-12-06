@@ -126,6 +126,9 @@ def create_document_ai_router(
         resolver=shared_resolver, tone_adapter=shared_tone
     )
     shared_sem = gpu_semaphore or asyncio.Semaphore(1)
+    doc_sem = asyncio.Semaphore(
+        max(2, int(os.environ.get("VAANISETU_DOC_CONCURRENCY", "4")))
+    )
     effective_docs_limit = max(
         1,
         int(os.environ.get("VAANISETU_DOCS_PER_MIN", str(DEFAULT_DOCS_PER_MIN_LIMIT))),
@@ -350,7 +353,7 @@ def create_document_ai_router(
         fname = file.filename or "upload.bin"
 
         try:
-            async with shared_sem:
+            async with doc_sem:
                 rt = await asyncio.to_thread(runtime_getter)
                 if raw_bytes.startswith(b"PK\x03\x04") and fname.lower().endswith(".zip"):
                     zip_entries = await asyncio.to_thread(safe_extract_zip_entries, raw_bytes)
@@ -454,7 +457,7 @@ def create_document_ai_router(
             queue: asyncio.Queue[tuple[str, dict[str, Any]] | None] = asyncio.Queue()
             cancel_event = threading.Event()
 
-            async with shared_sem:
+            async with doc_sem:
                 rt = await asyncio.to_thread(runtime_getter)
 
                 def _produce_events() -> None:
@@ -682,7 +685,7 @@ def create_document_ai_router(
             fields_schema, "fields_schema", normalize_strings_as="name"
         )
         try:
-            async with shared_sem:
+            async with doc_sem:
                 return await asyncio.to_thread(
                     extract_structured_schema,
                     shared_proc,
@@ -725,7 +728,7 @@ def create_document_ai_router(
             else None
         )
         try:
-            async with shared_sem:
+            async with doc_sem:
                 return await asyncio.to_thread(
                     classify_document_custom,
                     shared_proc,
@@ -764,7 +767,7 @@ def create_document_ai_router(
             else None
         )
         try:
-            async with shared_sem:
+            async with doc_sem:
                 return await asyncio.to_thread(
                     split_document_bundle,
                     shared_proc,
@@ -808,7 +811,7 @@ def create_document_ai_router(
             parsed_langs = [part.strip() for part in raw_langs.split(",") if part.strip()]
 
         try:
-            async with shared_sem:
+            async with doc_sem:
                 rt = await asyncio.to_thread(runtime_getter)
                 return await asyncio.to_thread(
                     translate_document_batch,
@@ -861,7 +864,7 @@ def create_document_ai_router(
     async def qa_document(request: Request, payload: DocumentQARequest) -> dict[str, Any]:
         _guard_http(request, route_class="lightweight_qa")
         try:
-            async with shared_sem:
+            async with doc_sem:
                 rt = await asyncio.to_thread(runtime_getter)
                 return await asyncio.to_thread(
                     answer_document_question,

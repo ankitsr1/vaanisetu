@@ -211,7 +211,27 @@ def verify_all_gpu_services(
         if kv_code != 200 or not ws_url.startswith("wss://"):
             raise RuntimeError(f"Invalid runtime-config.json payload: {kv_body!r}")
         tunnel_http = "https://" + ws_url[len("wss://") :]
-        t_code, t_health = _fetch_json(f"{tunnel_http}/health", timeout=15.0)
+        t_code = 0
+        t_health: dict[str, Any] = {}
+        last_t_err: Exception | None = None
+        for attempt in range(4):
+            try:
+                t_code, t_health = _fetch_json(f"{tunnel_http}/health", timeout=15.0)
+                if t_code == 200 and t_health.get("status") == "ok":
+                    last_t_err = None
+                    break
+            except urllib.error.HTTPError as exc:
+                last_t_err = exc
+                if exc.code not in {502, 503, 530} or attempt == 3:
+                    raise
+                time.sleep(2.0)
+            except Exception as exc:  # noqa: BLE001
+                last_t_err = exc
+                if attempt == 3:
+                    raise
+                time.sleep(2.0)
+        if last_t_err is not None:
+            raise last_t_err
         if t_code != 200 or t_health.get("status") != "ok":
             raise RuntimeError(f"Public tunnel health failed ({t_code}): {t_health!r}")
         report["cloudflare_kv"] = kv_body

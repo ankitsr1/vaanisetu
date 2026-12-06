@@ -1723,6 +1723,8 @@ class VaaniSetuEvalHarness:
                 and any(r["execution_id"] == "exec_g14" for r in ins["executions"])
                 and s2.status()["audio_bytes_persisted"] == 0
             )
+            s1.close()
+            s2.close()
 
         app = create_app(runtime=build_mock_runtime())
         dub_line_ok = False
