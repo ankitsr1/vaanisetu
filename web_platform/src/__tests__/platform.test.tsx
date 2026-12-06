@@ -698,6 +698,7 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.2.0-web)', () => {
     });
 
     const { unmount } = renderAt('/products/edge');
+    expect(await screen.findByRole('link', { name: /Download APK \(49\.4 MB\) & IPA \(20\.4 MB\) · v2\.0\.0/i })).toBeInTheDocument();
     const searchBox = await screen.findByLabelText(/Search edge model packs/i);
     await screen.findByText(/asr-hi-int8/i);
     fireEvent.change(searchBox, { target: { value: 'Hindi' } });
