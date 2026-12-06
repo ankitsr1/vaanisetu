@@ -982,6 +982,8 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.2.0-web)', () => {
 
     const { unmount } = renderAt('/products/smart-frame');
     expect(await screen.findByTestId('qtranslate-pillar-panel')).toBeInTheDocument();
+    expect(screen.getByTestId('qtranslate-play-voice-btn')).toBeInTheDocument();
+    expect(document.body.textContent).not.toContain('))');
     expect(screen.getByTestId('pillar-tab-q-translate')).toBeInTheDocument();
     expect(screen.getByTestId('pillar-tab-q-vision')).toBeInTheDocument();
     expect(screen.getByTestId('pillar-tab-q-ar-nexus')).toBeInTheDocument();
@@ -989,17 +991,20 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.2.0-web)', () => {
     // Progressive disclosure hides Pro telemetry by default
     expect(screen.queryByTestId('ar-cog-sync-log')).not.toBeInTheDocument();
 
-    // Pillar 2 (Q-Vision AI™): non-truncated <=16 char pills + live/preview scan
+    // Pillar 2 (Q-Vision AI™): non-truncated <=16 char pills + Contextual Grounding + live/preview scan
     fireEvent.click(screen.getByTestId('pillar-tab-q-vision'));
     expect(await screen.findByTestId('qvision-pillar-panel')).toBeInTheDocument();
+    expect(screen.getByTestId('qvision-contextual-insight').textContent).toContain('Contextual Grounding');
     expect(screen.getByRole('button', { name: 'Hospital OPD' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'GST Logistics' })).toBeInTheDocument();
     fireEvent.click(screen.getByTestId('qvision-scan-btn'));
 
-    // Pillar 3 (Q-AR Nexus™): cross-language English subtitles (Hindi -> English, never echoed English)
+    // Pillar 3 (Q-AR Nexus™): scenario-dynamic quick chips + cross-language English subtitles + seeded insight
     fireEvent.click(screen.getByTestId('pillar-tab-q-ar-nexus'));
     expect(await screen.findByTestId('ar-optical-viewfinder')).toBeInTheDocument();
     expect(screen.queryByTestId('ar-cog-sync-log')).not.toBeInTheDocument();
+    expect(screen.getByTestId('smart-frame-quick-chips').textContent).toContain('Is 4.8 BAR normal?');
+    expect(screen.getByTestId('smart-frame-mesh-answer').textContent).toContain('415V lockout');
     expect(screen.getByTestId('smart-frame-city-presets').textContent).toContain('Kanpur');
     expect(document.body.textContent).not.toContain('`VS-XXXX`');
     expect(document.body.textContent).not.toContain('English (India) (English)');
@@ -1018,6 +1023,9 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.2.0-web)', () => {
     expect(await screen.findByTestId('ar-cog-sync-log')).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Hospital OPD' }));
+    expect(screen.getByTestId('smart-frame-quick-chips').textContent).toContain('Read dosage & expiry');
+    expect(screen.getByTestId('smart-frame-quick-chips').textContent).toContain('Any allergy risk?');
+    expect(screen.getByTestId('smart-frame-quick-chips').textContent).not.toContain('Is 4.8 BAR normal?');
     fireEvent.click(screen.getByTestId('smart-frame-scan-btn'));
     await waitFor(() => {
       expect(screen.getByTestId('ar-cog-sync-log').textContent).toContain('POV simulation locked');

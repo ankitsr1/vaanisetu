@@ -3082,7 +3082,10 @@ class VaaniSetuEvalHarness:
             and "resolveScenarioSubtitlePair" in sf_data_txt
             and "spokenIndicSourceForEn" in sf_data_txt
             and "WEARABLE_QUICK_CHIPS" in sf_data_txt
-            and "WEARABLE_QUICK_CHIPS" in mesh_txt
+            and "SCENARIO_ENRICHMENTS" in mesh_txt
+            and "SCENARIO_ENRICHMENTS" in q_vis_txt
+            and "qvision-contextual-insight" in q_vis_txt
+            and "qtranslate-play-voice-btn" in q_tx_txt
             and "DEMO_TURNS_FOR_ENGLISH" in q_tx_txt
             and zero_literal_backticks_ok
         )

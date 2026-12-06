@@ -420,7 +420,11 @@ export function getSmartFrameScenario(id: string): SmartFrameScenarioSpec {
   return SMART_FRAME_SCENARIOS.find((s) => s.id === id) ?? SMART_FRAME_SCENARIOS[0];
 }
 
-export function drawScenarioCanvas(canvas: HTMLCanvasElement, scenario: SmartFrameScenarioSpec): void {
+export function drawScenarioCanvas(
+  canvas: HTMLCanvasElement,
+  scenario: SmartFrameScenarioSpec,
+  overrideSourceLines?: string[],
+): void {
   const ctx = canvas.getContext?.('2d');
   if (
     !ctx ||
@@ -472,7 +476,8 @@ export function drawScenarioCanvas(canvas: HTMLCanvasElement, scenario: SmartFra
   scenario.anchors.forEach((anc, idx) => {
     const ty = Math.round(h * anc.bbox[1]) + 28 + idx * 4;
     const tx = Math.round(w * anc.bbox[0]) + 18;
-    ctx.fillText(anc.source_text, tx, ty, cardW - 36);
+    const lineText = overrideSourceLines?.[idx] ?? anc.source_text;
+    ctx.fillText(lineText, tx, ty, cardW - 36);
   });
 
   ctx.fillStyle = '#94a3b8';

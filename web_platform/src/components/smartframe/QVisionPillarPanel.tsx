@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Camera, CameraOff, Eye, ScanLine, ShieldCheck, Upload, Volume2 } from 'lucide-react';
+import { Camera, CameraOff, Eye, ScanLine, ShieldCheck, Sparkles, Upload, Volume2 } from 'lucide-react';
 import { formatLanguageDisplayName, getLanguageMeta } from '../../data/languages';
 import {
   SMART_FRAME_SCENARIOS,
@@ -8,9 +8,14 @@ import {
   drawScenarioCanvas,
   resolveScenarioAnchorTranslation,
 } from '../../data/smartFrameScenarios';
+import { SCENARIO_ENRICHMENTS } from '../../data/smartFrameTranslatePresets';
 import { SmartFrameAnalysisResponse, SmartFrameAnchor } from '../../lib/apiClient';
 import { usePlatform } from '../../context/usePlatform';
-import { buildSmartFramePreviewResult, captureVideoOrCanvasBlob } from './smartFrameHudHelpers';
+import {
+  buildSmartFramePreviewResult,
+  captureVideoOrCanvasBlob,
+  playSmartFrameTts,
+} from './smartFrameHudHelpers';
 
 interface QVisionPillarPanelProps {
   scenario: SmartFrameScenarioSpec;
@@ -44,12 +49,14 @@ export const QVisionPillarPanel: React.FC<QVisionPillarPanelProps> = ({
 
   const langMeta = getLanguageMeta(targetLang);
   const langName = formatLanguageDisplayName(langMeta);
+  const enrich = SCENARIO_ENRICHMENTS[scenario.id];
+  const isEnglishTarget = targetLang.trim().toLowerCase() === 'en';
 
   useEffect(() => {
     if (!cameraActive && !uploadedPreviewUrl && canvasRef.current) {
-      drawScenarioCanvas(canvasRef.current, scenario);
+      drawScenarioCanvas(canvasRef.current, scenario, isEnglishTarget ? enrich.indicSources : undefined);
     }
-  }, [cameraActive, scenario, uploadedPreviewUrl]);
+  }, [cameraActive, enrich.indicSources, isEnglishTarget, scenario, uploadedPreviewUrl]);
 
   useEffect(() => {
     return () => {
@@ -83,10 +90,10 @@ export const QVisionPillarPanel: React.FC<QVisionPillarPanelProps> = ({
     }
   };
 
-  const previewAnchors: SmartFrameAnchor[] = scenario.anchors.map((a) => ({
+  const previewAnchors: SmartFrameAnchor[] = scenario.anchors.map((a, idx) => ({
     anchor_id: a.anchor_id,
     bbox: a.bbox,
-    source_text: a.source_text,
+    source_text: isEnglishTarget ? enrich.indicSources[idx] ?? a.source_text : a.source_text,
     translated_text: resolveScenarioAnchorTranslation(a, targetLang, langMeta),
     confidence: 0.96,
     z_depth_m: a.z_depth_m,
@@ -123,25 +130,7 @@ export const QVisionPillarPanel: React.FC<QVisionPillarPanelProps> = ({
   };
 
   const hearSignAloud = async (textToSpeak: string) => {
-    audio.ensureContext();
-    if (backendStatus === 'live') {
-      try {
-        const tts = await api.synthesizeStudioPreview({
-          text: textToSpeak,
-          target_lang: targetLang,
-          voice_persona: 'charvi',
-          pace: 1.0,
-          pitch: 0.0,
-        });
-        if (tts.audio_wav_b64) {
-          audio.playBase64Wav(tts.audio_wav_b64);
-          return;
-        }
-      } catch {
-        // Fallback toast below
-      }
-    }
-    toast(`Speaking (${langName}): ${textToSpeak.slice(0, 80)}`);
+    await playSmartFrameTts({ text: textToSpeak, targetLang, langName, backendStatus, api, audio, toast });
   };
 
   const activeAnchors = analysis?.ocr_anchors ?? previewAnchors;
@@ -159,56 +148,27 @@ export const QVisionPillarPanel: React.FC<QVisionPillarPanelProps> = ({
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => void toggleCamera()}
-            className="inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-bold"
-            style={{ backgroundColor: 'var(--bg-subtle)', borderColor: 'var(--border-strong)', color: 'var(--ink-primary)' }}
-          >
+          <button type="button" onClick={() => void toggleCamera()} className="inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-bold" style={{ backgroundColor: 'var(--bg-subtle)', borderColor: 'var(--border-strong)', color: 'var(--ink-primary)' }}>
             {cameraActive ? <CameraOff className="h-3.5 w-3.5 text-rose-500" /> : <Camera className="h-3.5 w-3.5" />}
             {cameraActive ? 'Pause Camera' : 'Enable Camera'}
           </button>
-          <label
-            className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-bold"
-            style={{ backgroundColor: 'var(--bg-subtle)', borderColor: 'var(--border-strong)', color: 'var(--ink-primary)' }}
-          >
+          <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-bold" style={{ backgroundColor: 'var(--bg-subtle)', borderColor: 'var(--border-strong)', color: 'var(--ink-primary)' }}>
             <Upload className="h-3.5 w-3.5" /> Upload Photo
-            <input
-              type="file"
-              accept="image/*"
-              className="hidden"
-              onChange={(e) => {
-                const file = e.target.files?.[0];
-                e.currentTarget.value = '';
-                if (!file) return;
-                if (uploadedPreviewUrl) URL.revokeObjectURL(uploadedPreviewUrl);
-                setUploadedPreviewUrl(URL.createObjectURL(file));
-                setUploadedFile(file);
-                setCameraActive(false);
-                void runScan(file);
-              }}
-            />
+            <input type="file" accept="image/*" className="hidden" onChange={(e) => {
+              const file = e.target.files?.[0];
+              e.currentTarget.value = '';
+              if (!file) return;
+              if (uploadedPreviewUrl) URL.revokeObjectURL(uploadedPreviewUrl);
+              setUploadedPreviewUrl(URL.createObjectURL(file));
+              setUploadedFile(file);
+              setCameraActive(false);
+              void runScan(file);
+            }} />
           </label>
-          <button
-            type="button"
-            onClick={() => setRedactPii((v) => !v)}
-            className="inline-flex items-center gap-1 rounded-full border px-3 py-1.5 text-xs font-bold"
-            style={{
-              backgroundColor: redactPii ? 'var(--brand-emerald-soft)' : 'var(--bg-subtle)',
-              borderColor: redactPii ? 'var(--brand-emerald)' : 'var(--border-hairline)',
-              color: redactPii ? 'var(--brand-emerald)' : 'var(--ink-muted)',
-            }}
-          >
+          <button type="button" onClick={() => setRedactPii((v) => !v)} className="inline-flex items-center gap-1 rounded-full border px-3 py-1.5 text-xs font-bold" style={{ backgroundColor: redactPii ? 'var(--brand-emerald-soft)' : 'var(--bg-subtle)', borderColor: redactPii ? 'var(--brand-emerald)' : 'var(--border-hairline)', color: redactPii ? 'var(--brand-emerald)' : 'var(--ink-muted)' }}>
             <ShieldCheck className="h-3.5 w-3.5" /> Privacy: Mask PII
           </button>
-          <button
-            type="button"
-            data-testid="qvision-scan-btn"
-            onClick={() => void runScan()}
-            disabled={scanning}
-            className="inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-bold text-white"
-            style={{ backgroundColor: 'var(--brand-saffron)' }}
-          >
+          <button type="button" data-testid="qvision-scan-btn" onClick={() => void runScan()} disabled={scanning} className="inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-bold text-white" style={{ backgroundColor: 'var(--brand-saffron)' }}>
             <ScanLine className="h-3.5 w-3.5" /> {scanning ? 'Scanning...' : 'Scan & Translate Scene'}
           </button>
         </div>
@@ -218,21 +178,7 @@ export const QVisionPillarPanel: React.FC<QVisionPillarPanelProps> = ({
         {SMART_FRAME_SCENARIOS.map((sc) => {
           const active = sc.id === scenario.id && !uploadedPreviewUrl;
           return (
-            <button
-              key={sc.id}
-              type="button"
-              onClick={() => {
-                setUploadedPreviewUrl('');
-                setUploadedFile(null);
-                onSelectScenario(sc.id);
-              }}
-              className="whitespace-nowrap rounded-xl border px-3 py-1.5 text-center text-xs font-bold"
-              style={{
-                backgroundColor: active ? 'var(--brand-saffron)' : 'var(--bg-subtle)',
-                borderColor: active ? 'var(--brand-saffron)' : 'var(--border-hairline)',
-                color: active ? '#FFFFFF' : 'var(--ink-secondary)',
-              }}
-            >
+            <button key={sc.id} type="button" onClick={() => { setUploadedPreviewUrl(''); setUploadedFile(null); onSelectScenario(sc.id); }} className="whitespace-nowrap rounded-xl border px-3 py-1.5 text-center text-xs font-bold" style={{ backgroundColor: active ? 'var(--brand-saffron)' : 'var(--bg-subtle)', borderColor: active ? 'var(--brand-saffron)' : 'var(--border-hairline)', color: active ? '#FFFFFF' : 'var(--ink-secondary)' }}>
               {sc.shortLabel}
             </button>
           );
@@ -264,22 +210,48 @@ export const QVisionPillarPanel: React.FC<QVisionPillarPanelProps> = ({
           </div>
 
           <div className="space-y-2.5">
-            {activeAnchors.map((anc) => (
-              <div key={anc.anchor_id} className="rounded-xl border p-3" style={{ backgroundColor: 'var(--bg-subtle)', borderColor: 'var(--border-hairline)' }}>
-                <div className="mb-1 flex items-center justify-between gap-2 text-[11px] font-bold">
-                  <span style={{ color: 'var(--ink-muted)' }}>{anc.source_text}</span>
-                  <button
-                    type="button"
-                    onClick={() => void hearSignAloud(anc.translated_text)}
-                    className="inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-bold"
-                    style={{ backgroundColor: 'var(--brand-emerald-soft)', color: 'var(--brand-emerald)' }}
-                  >
-                    <Volume2 className="h-3 w-3" /> Hear Aloud
-                  </button>
+            {activeAnchors.map((anc, idx) => {
+              const displaySource = isEnglishTarget && !analysis ? (enrich.indicSources[idx] ?? anc.source_text) : anc.source_text;
+              return (
+                <div key={anc.anchor_id} className="rounded-xl border p-3" style={{ backgroundColor: 'var(--bg-subtle)', borderColor: 'var(--border-hairline)' }}>
+                  <div className="mb-1 flex items-center justify-between gap-2 text-[11px] font-bold">
+                    <span className="indic-safe" style={{ color: 'var(--ink-muted)' }}>{displaySource}</span>
+                    <button
+                      type="button"
+                      onClick={() => void hearSignAloud(anc.translated_text)}
+                      className="inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-bold"
+                      style={{ backgroundColor: 'var(--brand-emerald-soft)', color: 'var(--brand-emerald)' }}
+                    >
+                      <Volume2 className="h-3 w-3" /> Hear Aloud
+                    </button>
+                  </div>
+                  <div className="indic-safe text-sm font-extrabold" style={{ color: 'var(--ink-primary)' }}>{anc.translated_text}</div>
                 </div>
-                <div className="indic-safe text-sm font-extrabold" style={{ color: 'var(--ink-primary)' }}>{anc.translated_text}</div>
-              </div>
-            ))}
+              );
+            })}
+          </div>
+
+          <div
+            data-testid="qvision-contextual-insight"
+            className="rounded-xl border p-3.5 text-xs"
+            style={{ backgroundColor: 'var(--brand-saffron-soft)', borderColor: 'var(--brand-saffron)' }}
+          >
+            <div className="mb-1 flex items-center justify-between gap-2 text-[11px] font-extrabold uppercase tracking-wider" style={{ color: 'var(--brand-saffron)' }}>
+              <span className="inline-flex items-center gap-1.5">
+                <Sparkles className="h-3.5 w-3.5" /> Contextual Grounding
+              </span>
+              <button
+                type="button"
+                onClick={() => void hearSignAloud(enrich.insight)}
+                className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold"
+                style={{ backgroundColor: 'var(--bg-surface)', color: 'var(--brand-saffron)' }}
+              >
+                <Volume2 className="h-3 w-3" /> Read Insight
+              </button>
+            </div>
+            <p className="leading-relaxed font-semibold" style={{ color: 'var(--ink-primary)' }}>
+              {enrich.insight}
+            </p>
           </div>
 
           {showDevControls && analysis && (

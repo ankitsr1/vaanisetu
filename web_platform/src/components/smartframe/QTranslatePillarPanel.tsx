@@ -3,6 +3,7 @@ import { Mic, ShieldCheck, Sliders, Square, Volume2, Zap } from 'lucide-react';
 import { formatLanguageDisplayName, getLanguageMeta } from '../../data/languages';
 import { DEMO_TURNS_FOR_ENGLISH, DEMO_TURNS_FOR_INDIC } from '../../data/smartFrameTranslatePresets';
 import { usePlatform } from '../../context/usePlatform';
+import { playSmartFrameTts } from './smartFrameHudHelpers';
 
 interface QTranslatePillarPanelProps {
   targetLang: string;
@@ -18,7 +19,8 @@ export const QTranslatePillarPanel: React.FC<QTranslatePillarPanelProps> = ({
   const [alignmentMode, setAlignmentMode] = useState<'neutral' | 'polite' | 'casual'>('neutral');
   const [listening, setListening] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [lastWav, setLastWav] = useState('');
+  const [speakingVoice, setSpeakingVoice] = useState(false);
+  const [lastWav, setLastWav] = useState<{ text: string; b64: string } | null>(null);
   const [turn, setTurn] = useState<{ srcTag: string; src: string; tx: string; metrics: string } | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
 
@@ -73,7 +75,7 @@ export const QTranslatePillarPanel: React.FC<QTranslatePillarPanelProps> = ({
           pace: 1.0,
           pitch: 0.0,
         });
-        setLastWav(ttsRes.audio_wav_b64 || '');
+        setLastWav(ttsRes.audio_wav_b64 ? { text: output, b64: ttsRes.audio_wav_b64 } : null);
         if (ttsRes.audio_wav_b64) audio.playBase64Wav(ttsRes.audio_wav_b64);
         setTurn({
           srcTag: srcLabel,
@@ -89,6 +91,18 @@ export const QTranslatePillarPanel: React.FC<QTranslatePillarPanelProps> = ({
     }
     setTurn({ srcTag: srcLabel, src: srcText, tx: enFallback, metrics: `Interactive Preview · ${langName} · 0 B Disk` });
     setBusy(false);
+  };
+
+  const playActiveOutputVoice = async () => {
+    if (lastWav && lastWav.text === activeTurn.tx && lastWav.b64) {
+      audio.ensureContext();
+      audio.playBase64Wav(lastWav.b64);
+      return;
+    }
+    setSpeakingVoice(true);
+    const wav = await playSmartFrameTts({ text: activeTurn.tx, targetLang, langName, backendStatus, api, audio, toast });
+    if (wav) setLastWav({ text: activeTurn.tx, b64: wav });
+    setSpeakingVoice(false);
   };
 
   const toggleLiveMic = async () => {
@@ -159,7 +173,7 @@ export const QTranslatePillarPanel: React.FC<QTranslatePillarPanelProps> = ({
             Q-Translate AI™ — Live Hands-Free Speech Translation
           </h3>
           <p className="mt-1 text-xs" style={{ color: 'var(--ink-muted)' }}>
-            Output set above ({langName}). Tap Speak or pick an instant demo utterance below.
+            Target language: {langName} · Tap Speak or choose a sample sentence below.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -205,7 +219,7 @@ export const QTranslatePillarPanel: React.FC<QTranslatePillarPanelProps> = ({
             style={{ backgroundColor: listening ? '#EF4444' : 'var(--brand-saffron)' }}
           >
             {listening ? <Square className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
-            {listening ? 'Stop Speaking & Translate' : `Start Speaking (Hear ${langName})`}
+            {listening ? 'Stop Speaking & Translate' : `Start Speaking → ${langName}`}
           </button>
 
           <div className="mt-4 space-y-2">
@@ -250,18 +264,18 @@ export const QTranslatePillarPanel: React.FC<QTranslatePillarPanelProps> = ({
           <div className="rounded-2xl border p-4" style={{ backgroundColor: 'var(--bg-subtle)', borderColor: 'var(--brand-saffron)' }}>
             <div className="mb-1.5 flex items-center justify-between gap-2">
               <span className="text-[11px] font-extrabold uppercase tracking-wider" style={{ color: 'var(--brand-emerald)' }}>
-                Step 3B · Live Translated Output ({langName})
+                Step 3B · Live Translated Output · {langName}
               </span>
-              {lastWav && (
-                <button
-                  type="button"
-                  onClick={() => audio.playBase64Wav(lastWav)}
-                  className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-bold"
-                  style={{ backgroundColor: 'var(--brand-emerald-soft)', color: 'var(--brand-emerald)' }}
-                >
-                  <Volume2 className="h-3 w-3" /> Replay 24 kHz
-                </button>
-              )}
+              <button
+                type="button"
+                data-testid="qtranslate-play-voice-btn"
+                disabled={speakingVoice}
+                onClick={() => void playActiveOutputVoice()}
+                className="inline-flex items-center gap-1 rounded-full px-3 py-1 text-[11px] font-bold transition-[opacity]"
+                style={{ backgroundColor: 'var(--brand-emerald-soft)', color: 'var(--brand-emerald)' }}
+              >
+                <Volume2 className="h-3.5 w-3.5" /> {speakingVoice ? 'Speaking...' : 'Play 24 kHz Voice'}
+              </button>
             </div>
             <p className="indic-safe text-base font-extrabold sm:text-lg" style={{ color: 'var(--ink-primary)' }}>
               {activeTurn.tx}

@@ -153,6 +153,9 @@ export const SmartFramePage: React.FC = () => {
               </button>
             ))}
           </div>
+          <p className="mt-1.5 text-[11px]" style={{ color: 'var(--ink-muted)' }}>
+            Picking a city or PIN updates your output language automatically.
+          </p>
         </div>
 
         <div>

@@ -168,7 +168,7 @@ export const ArHudViewport: React.FC<ArHudViewportProps> = ({
       {/* Cohesive Optical Glass AR Viewfinder */}
       <div
         data-testid="ar-optical-viewfinder"
-        className="relative aspect-[16/9] w-full overflow-hidden rounded-2xl border bg-[#091122]"
+        className="relative aspect-[16/9] max-h-[440px] w-full overflow-hidden rounded-2xl border bg-[#091122]"
         style={{ borderColor: 'rgba(56, 189, 248, 0.35)' }}
       >
         <video ref={videoRef} muted playsInline className={`h-full w-full object-cover ${cameraActive ? 'block' : 'hidden'}`} />

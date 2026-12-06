@@ -3,7 +3,47 @@ import {
   SmartFrameScenarioSpec,
   drawScenarioCanvas,
 } from '../../data/smartFrameScenarios';
-import { SmartFrameAnalysisResponse, SmartFrameAnchor } from '../../lib/apiClient';
+import type { SmartFrameAnalysisResponse, SmartFrameAnchor } from '../../lib/apiClient';
+
+export async function playSmartFrameTts(opts: {
+  text: string;
+  targetLang: string;
+  langName: string;
+  backendStatus: string;
+  api: {
+    synthesizeStudioPreview: (req: {
+      text: string;
+      target_lang: string;
+      voice_persona: string;
+      pace: number;
+      pitch: number;
+    }) => Promise<{ audio_wav_b64?: string }>;
+  };
+  audio: { ensureContext: () => void; playBase64Wav: (b64: string) => void };
+  toast: (msg: string) => void;
+}): Promise<string> {
+  const { text, targetLang, langName, backendStatus, api, audio, toast } = opts;
+  audio.ensureContext();
+  if (backendStatus === 'live') {
+    try {
+      const tts = await api.synthesizeStudioPreview({
+        text,
+        target_lang: targetLang,
+        voice_persona: 'charvi',
+        pace: 1.0,
+        pitch: 0.0,
+      });
+      if (tts.audio_wav_b64) {
+        audio.playBase64Wav(tts.audio_wav_b64);
+        return tts.audio_wav_b64;
+      }
+    } catch {
+      // Fall back to toast notification below
+    }
+  }
+  toast(`Speaking 24 kHz (${langName}): ${text.slice(0, 72)}`);
+  return '';
+}
 
 export function captureVideoOrCanvasBlob(
   cameraActive: boolean,
