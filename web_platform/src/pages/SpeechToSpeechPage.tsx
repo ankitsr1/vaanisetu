@@ -209,9 +209,11 @@ export const SpeechToSpeechPage: React.FC = () => {
     setWaveState('translating');
     if (backendStatus === 'live') {
       try {
+        const hasIndic = /[\u0900-\u0d7f]/.test(srcText);
+        const srcLang = hasIndic ? 'hi' : 'en';
         const tx = await api.translateStudioText({
           text: srcText,
-          src_lang: 'en',
+          src_lang: srcLang,
           target_lang: targetLang,
           mode: 'translate',
           domain,

@@ -121,7 +121,18 @@ export const ContentStudioPage: React.FC = () => {
       .then((res) => {
         if (cancelled) return;
         if (Array.isArray(res.personas) && res.personas.length > 0) {
-          setStudioPersonas(res.personas);
+          const normalized = res.personas
+            .map((p: { id?: string; label?: string; name?: string; style?: string }) => {
+              const id = String(p.id || '').trim();
+              const label =
+                String(p.label || '').trim() ||
+                (p.name ? `${String(p.name).trim()}${p.style ? ` · ${String(p.style).trim()}` : ''}` : id);
+              return { id, label };
+            })
+            .filter((p) => p.id.length > 0 && p.label.length > 0);
+          if (normalized.length > 0) {
+            setStudioPersonas(normalized);
+          }
         }
       })
       .catch(() => {

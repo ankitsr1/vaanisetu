@@ -79,18 +79,54 @@ class DubLineRequest(BaseModel):
     cache_bypass: bool = Field(default=False)
 
 
-def _apply_pace_resample(pcm16_bytes: bytes, pace: float) -> bytes:
-    """Lightweight deterministic speed adjustment cleanly in RAM (`0.75x..1.35x`)."""
-    if not pcm16_bytes or abs(pace - 1.0) < 0.03:
+def _apply_pace_and_pitch(pcm16_bytes: bytes, *, pace: float = 1.0, pitch: float = 0.0) -> bytes:
+    """Apply O(N) deterministic pitch shift + pace warp cleanly in RAM."""
+    need_pace = abs(pace - 1.0) >= 0.03
+    need_pitch = abs(pitch) >= 0.03
+    if not pcm16_bytes or (not need_pace and not need_pitch):
         return pcm16_bytes
     arr = np.frombuffer(pcm16_bytes, dtype="<i2").astype(np.float32)
     if arr.size < 4:
         return pcm16_bytes
-    out_len = max(2, int(arr.size / pace))
-    x_old = np.linspace(0.0, 1.0, num=arr.size, dtype=np.float32)
-    x_new = np.linspace(0.0, 1.0, num=out_len, dtype=np.float32)
-    warped = np.interp(x_new, x_old, arr)
-    return np.clip(warped, -32768, 32767).astype("<i2").tobytes()
+
+    signal = arr
+    if need_pitch and arr.size >= 1024:
+        n_fft = 1024
+        hop_a = 256
+        hop_s = max(64, int(round(hop_a * (2.0**pitch))))
+        scale = hop_s / hop_a
+        win = np.hanning(n_fft).astype(np.float32)
+        pad = np.pad(arr, (n_fft // 2, n_fft))
+        steps = np.arange(0, arr.size, hop_a)
+        idx = steps[:, None] + np.arange(n_fft)[None, :]
+        stft = np.fft.rfft(pad[idx] * win, axis=1)
+        omega = 2.0 * np.pi * np.arange(stft.shape[1]) * hop_a / n_fft
+        ph = np.angle(stft)
+        dph = (np.diff(ph, axis=0, prepend=ph[:1]) - omega[None, :] + np.pi) % (2.0 * np.pi) - np.pi
+        tf = omega[None, :] + dph
+        tf[0] = 0.0
+        oph = ph[:1] + np.cumsum(tf * scale, axis=0)
+        frames = (np.fft.irfft(np.abs(stft) * np.exp(1j * oph), n=n_fft, axis=1) * win).astype(
+            np.float32
+        )
+        out_len = (len(steps) - 1) * hop_s + n_fft
+        y = np.zeros(out_len, dtype=np.float64)
+        norm = np.zeros(out_len, dtype=np.float64)
+        dest = (np.arange(len(steps))[:, None] * hop_s) + np.arange(n_fft)[None, :]
+        np.add.at(y, dest, frames)
+        np.add.at(norm, dest, np.broadcast_to(win**2, dest.shape))
+        end = min(out_len, n_fft // 2 + int(round(arr.size * scale)))
+        if end > n_fft // 2 + 2:
+            signal = (y[n_fft // 2 : end] / np.maximum(norm[n_fft // 2 : end], 1e-4)).astype(
+                np.float32
+            )
+
+    target_len = max(2, int(round(arr.size / pace))) if need_pace else arr.size
+    if signal.size != target_len:
+        x_old = np.linspace(0.0, 1.0, num=signal.size, dtype=np.float32)
+        x_new = np.linspace(0.0, 1.0, num=target_len, dtype=np.float32)
+        signal = np.interp(x_new, x_old, signal)
+    return np.clip(signal, -32768, 32767).astype("<i2").tobytes()
 
 
 def create_content_studio_router(
@@ -201,7 +237,7 @@ def create_content_studio_router(
                 tgt_lang=tgt.code,
                 speaker=speaker,
             )
-        paced_pcm = _apply_pace_resample(pcm16, payload.pace)
+        paced_pcm = _apply_pace_and_pitch(pcm16, pace=payload.pace, pitch=payload.pitch)
         wav_bytes = encode_pcm16_to_wav_bytes(paced_pcm, sample_rate=sr)
         total_ms = round((time.perf_counter() - t0) * 1000.0, 2)
 
@@ -381,7 +417,7 @@ def create_content_studio_router(
                 speaker=speaker,
                 cache_bypass=payload.cache_bypass,
             )
-        paced = _apply_pace_resample(pcm16, payload.pace)
+        paced = _apply_pace_and_pitch(pcm16, pace=payload.pace, pitch=payload.pitch)
         wav_bytes = encode_pcm16_to_wav_bytes(paced, sample_rate=sr)
         return {
             "block_id": payload.block_id,
@@ -451,7 +487,7 @@ def create_content_studio_router(
                 tgt_lang=tgt.code,
                 speaker=tgt.female_voice,
             )
-        paced = _apply_pace_resample(pcm16, pace)
+        paced = _apply_pace_and_pitch(pcm16, pace=pace, pitch=0.0)
         wav_bytes = encode_pcm16_to_wav_bytes(paced, sample_rate=sr)
         return {
             "src_lang": src.code,

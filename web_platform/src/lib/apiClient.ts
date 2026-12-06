@@ -767,14 +767,52 @@ export class VaaniApiClient {
   }
 
   async getStudioVoices(): Promise<{
-    personas?: Array<{ id: string; label: string }>;
+    personas?: Array<{ id: string; label: string; name?: string; style?: string; gender?: string }>;
     tones?: string[];
   }> {
-    return this.requestJson('/api/v1/studio/voices');
+    const raw = await this.requestJson<{
+      personas?: Array<{ id: string; label?: string; name?: string; style?: string; gender?: string }>;
+      tones?: string[];
+    }>('/api/v1/studio/voices');
+    const personas = Array.isArray(raw.personas)
+      ? raw.personas
+          .filter((p) => p && typeof p.id === 'string' && p.id.trim().length > 0)
+          .map((p) => {
+            const label =
+              p.label?.trim() ||
+              (p.name?.trim()
+                ? p.style?.trim()
+                  ? `${p.name.trim()} · ${p.style.trim()}`
+                  : p.name.trim()
+                : p.id.trim());
+            return { ...p, id: p.id.trim(), label };
+          })
+      : undefined;
+    return { ...raw, personas };
   }
 
-  async getTelephonyProviders(): Promise<{ providers?: Array<{ id: string; label?: string; mode?: string }> }> {
-    return this.requestJson('/api/v1/telephony/providers');
+  async getTelephonyProviders(): Promise<{
+    providers?: Array<{ id: string; label: string; mode?: string }>;
+  }> {
+    const raw = await this.requestJson<{
+      providers?: Array<{
+        id?: string;
+        provider_id?: string;
+        label?: string;
+        display_name?: string;
+        mode?: string;
+      }>;
+    }>('/api/v1/telephony/providers');
+    const providers = Array.isArray(raw.providers)
+      ? raw.providers
+          .map((p) => {
+            const id = (p.id || p.provider_id || '').trim();
+            const label = (p.label || p.display_name || id).trim();
+            return { id, label, mode: p.mode };
+          })
+          .filter((p) => p.id.length > 0 && p.label.length > 0)
+      : undefined;
+    return { providers };
   }
 
   async synthesizeStudioPreview(payload: {

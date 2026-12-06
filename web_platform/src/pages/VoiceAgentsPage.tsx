@@ -204,7 +204,16 @@ export const VoiceAgentsPage: React.FC = () => {
       .then((res) => {
         if (cancelled) return;
         if (Array.isArray(res.providers) && res.providers.length > 0) {
-          setProviderOptions(res.providers);
+          const normalized = res.providers
+            .map((p: { id?: string; provider_id?: string; label?: string; display_name?: string }) => {
+              const id = String(p.id || p.provider_id || '').trim();
+              const label = String(p.label || p.display_name || id).trim();
+              return { id, label };
+            })
+            .filter((p) => p.id.length > 0 && p.label.length > 0);
+          if (normalized.length > 0) {
+            setProviderOptions(normalized);
+          }
         }
       })
       .catch(() => {

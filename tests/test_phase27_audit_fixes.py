@@ -321,3 +321,25 @@ def test_crisp_white_document_avoids_false_glare_and_blocking_vlm(
         )
         is False
     )
+
+
+def test_content_studio_pitch_dsp_and_indic_romanization() -> None:
+    from backend.api.content_studio import _apply_pace_and_pitch
+
+    sr = 24_000
+    t = np.arange(sr, dtype=np.float32) / sr
+    tone = (np.sin(2.0 * np.pi * 220.0 * t) * 12000.0).astype("<i2")
+    raw_bytes = tone.tobytes()
+
+    assert _apply_pace_and_pitch(raw_bytes, pace=1.0, pitch=0.0) == raw_bytes
+
+    shifted_bytes = _apply_pace_and_pitch(raw_bytes, pace=1.0, pitch=0.25)
+    shifted = np.frombuffer(shifted_bytes, dtype="<i2").astype(np.float32)
+    assert abs(shifted.size - tone.size) <= 1
+    freqs = np.fft.rfftfreq(shifted.size, 1.0 / sr)
+    peak_hz = float(freqs[int(np.argmax(np.abs(np.fft.rfft(shifted))))])
+    assert 248.0 <= peak_hz <= 275.0
+
+    roman = transliterate_indic_to_latin("सुप्रभात डॉक्टर। प्लेटफॉर्म 2")
+    assert all(not ("\u0900" <= ch <= "\u0d7f") for ch in roman), roman
+    assert "doktr" in roman and "2" in roman

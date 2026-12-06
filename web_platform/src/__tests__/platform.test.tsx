@@ -849,7 +849,10 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.2.0-web)', () => {
         voicesCalls += 1;
         return new Response(
           JSON.stringify({
-            personas: [{ id: 'kaveri', label: 'Kaveri · Judicial' }],
+            personas: [
+              { id: 'charvi', name: 'Charvi', gender: 'female', style: 'Warm Neural Conversational' },
+              { id: 'arjun', name: 'Arjun', gender: 'male', style: 'Calm Clinical & Support' },
+            ],
             tones: ['neutral', 'polite', 'casual'],
           }),
           { status: 200 },
@@ -862,11 +865,53 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.2.0-web)', () => {
     await waitFor(() => {
       expect(voicesCalls).toBeGreaterThanOrEqual(1);
     });
-    expect(await screen.findByRole('button', { name: /Kaveri · Judicial/i })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: /Charvi · Warm Neural Conversational/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Arjun · Calm Clinical & Support/i })).toBeInTheDocument();
 
     const consentCheckbox = screen.getByLabelText(/Explicit DPDP speaker consent verified/i);
     fireEvent.click(consentCheckbox);
     expect(screen.getByText(/Check DPDP consent above before uploading/i)).toBeInTheDocument();
+
+    fetchSpy.mockRestore();
+    localStorage.clear();
+    unmount();
+  });
+
+  it('normalizes backend provider_id/display_name telephony carriers in Voice Agents Campaigns tab', async () => {
+    localStorage.setItem(STORAGE_KEYS.backendWsOverride, 'wss://mock-rtx.trycloudflare.com');
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes('/runtime-config.json')) {
+        return new Response(JSON.stringify({ backend_ws_url: 'wss://mock-rtx.trycloudflare.com' }), { status: 200 });
+      }
+      if (url.includes('/health')) {
+        return new Response(JSON.stringify({ status: 'ok', platform_version: '2.2.0' }), { status: 200 });
+      }
+      if (url.endsWith('/api/v1/agents')) {
+        return new Response(JSON.stringify({ count: 0, agents: [] }), { status: 200 });
+      }
+      if (url.includes('/api/v1/telephony/providers')) {
+        return new Response(
+          JSON.stringify({
+            count: 2,
+            providers: [
+              { provider_id: 'browser_webrtc', display_name: 'Browser Web Call (Zero-Cost WebSocket/WebRTC)', mode: 'live' },
+              { provider_id: 'exotel', display_name: 'Exotel India PSTN Bridge', mode: 'sandbox_dry_run' },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response('{}', { status: 200 });
+    });
+
+    const { unmount } = renderAt('/products/voice-agents');
+    await waitFor(() => {
+      expect(screen.getByText(/Live AI Ready/i)).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole('button', { name: /3\. Web Call & Campaigns/i }));
+    expect(await screen.findByRole('button', { name: /Exotel India PSTN Bridge/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Browser Web Call/i })).toBeInTheDocument();
 
     fetchSpy.mockRestore();
     localStorage.clear();
