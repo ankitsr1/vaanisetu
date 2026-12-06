@@ -331,6 +331,11 @@ export const DocumentAiPage: React.FC = () => {
         const msg = err instanceof Error ? err.message : 'Live processing error';
         toast(msg);
         if (fileToSend) {
+          setFields([]);
+          setExtractedMd('');
+          setTranslatedMd(`Upload Error: ${msg}`);
+          setQaAnswer('');
+          setPagePreviewUrl('');
           setPillarBanner(`Upload Error: ${msg}`);
           setLoading(false);
           return;

@@ -128,6 +128,11 @@ def enhance_document_image(
     oriented = ImageOps.exif_transpose(img).convert("RGB")
     if oriented.size != img.size:
         enhancements.append("exif_orient")
+    if oriented.width < 1 or oriented.height < 1:
+        raise ValueError("Image has zero width or height")
+    if max(oriented.size) > MAX_ENHANCED_DIM:
+        oriented.thumbnail((MAX_ENHANCED_DIM, MAX_ENHANCED_DIM), Image.Resampling.LANCZOS)
+        enhancements.append("downscale_2400px")
 
     rgb = np.asarray(oriented, dtype=np.uint8)
     gray_initial = np.mean(rgb, axis=2).astype(np.uint8)
@@ -153,7 +158,7 @@ def enhance_document_image(
             scale = min(
                 2.4,
                 target_min_short_side / max(1, short_side),
-                MAX_ENHANCED_DIM / max(1, max(h, w)),
+                MAX_ENHANCED_DIM / max(1, h, w),
             )
             if scale > 1.05:
                 bgr = cv2.resize(

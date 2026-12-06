@@ -1048,7 +1048,7 @@ class VaaniSetuEvalHarness:
             }
             if os.name == "nt":
                 run_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
-            proc_mcp = subprocess.run([node_bin, str(mcp_bin)], **run_kwargs)  # noqa: S603
+            proc_mcp = subprocess.run([node_bin, str(mcp_bin)], check=False, **run_kwargs)  # noqa: S603
             if proc_mcp.returncode == 0:
                 lines = [ln.strip() for ln in proc_mcp.stdout.splitlines() if ln.strip()]
                 parsed_msgs = [json.loads(ln) for ln in lines]

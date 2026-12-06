@@ -110,11 +110,19 @@ export const DocResultAndExportPanel: React.FC<DocResultAndExportPanelProps> = (
           <div
             data-testid="doc-pillar-banner"
             className="mb-3 rounded-xl border px-3 py-2 text-xs font-bold"
-            style={{
-              background: 'var(--brand-emerald-soft)',
-              borderColor: 'var(--brand-emerald)',
-              color: 'var(--brand-emerald)',
-            }}
+            style={
+              pillarBanner.startsWith('Upload Error:')
+                ? {
+                    background: 'rgba(220, 38, 38, 0.08)',
+                    borderColor: '#dc2626',
+                    color: '#dc2626',
+                  }
+                : {
+                    background: 'var(--brand-emerald-soft)',
+                    borderColor: 'var(--brand-emerald)',
+                    color: 'var(--brand-emerald)',
+                  }
+            }
           >
             {pillarBanner}
           </div>

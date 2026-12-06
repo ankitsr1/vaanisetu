@@ -392,6 +392,21 @@ def redact_document_pii(text: str) -> tuple[str, int]:
     return scrubbed, count
 
 
+def redact_boxes_inplace(boxes: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Return shallow-copied bounding boxes with text and field_key PII masked."""
+    out: list[dict[str, Any]] = []
+    for box in boxes:
+        b = dict(box)
+        clean_btxt, _ = redact_document_pii(str(b.get("text", "")))
+        b["text"] = normalize_redacted_placeholders(clean_btxt)
+        fkey = str(b.get("field_key", ""))
+        if fkey:
+            clean_fk, _ = redact_document_pii(fkey)
+            b["field_key"] = normalize_redacted_placeholders(clean_fk)
+        out.append(b)
+    return out
+
+
 def detect_script_flores(text: str) -> str:
     """Detect dominant Indic/Arabic/Latin script and map deterministically to FLORES-200."""
     counts: dict[str, int] = {}
@@ -853,10 +868,16 @@ class RapidOcrBackend:
         }
 
     def ocr_image_with_boxes(
-        self, image: Image.Image, *, page: int = 1
+        self, image: Image.Image, *, page: int = 1, already_enhanced: bool = False
     ) -> tuple[str, str, list[dict[str, Any]]]:
         """Extract ordered lines and normalized [x0,y0,x1,y1] bounding boxes."""
-        prepped = preprocess_scan_image(image)
+        if already_enhanced:
+            prepped = image.convert("RGB") if image.mode != "RGB" else image
+            if max(prepped.size) > 2400:
+                prepped = prepped.copy()
+                prepped.thumbnail((2400, 2400), Image.Resampling.LANCZOS)
+        else:
+            prepped = preprocess_scan_image(image)
         engine = self._ensure_loaded()
         if engine is None:
             return (
@@ -998,78 +1019,99 @@ class _SafeHtmlExtractor(HTMLParser):
 
 
 def _extract_docx_bytes(data: bytes) -> tuple[str, int, str]:
-    import docx  # noqa: PLC0415
+    try:
+        import docx  # noqa: PLC0415
 
-    document = docx.Document(io.BytesIO(data))
-    out: list[str] = []
-    for para in document.paragraphs:
-        txt = para.text.strip()
-        if not txt:
-            continue
-        style_name = (para.style.name or "").lower() if para.style else ""
-        if style_name.startswith("heading"):
-            lvl = next((int(ch) for ch in style_name if ch.isdigit()), 2)
-            out.append(f"{'#' * max(1, min(4, lvl))} {txt}")
-        else:
-            out.append(txt)
-    for tbl in document.tables:
-        rows = [[c.text.replace("\n", " ").strip() for c in r.cells] for r in tbl.rows]
-        if rows:
-            out.append(_build_markdown_table(rows[0], rows[1:]))
-    return "\n\n".join(out).strip(), 1, "python_docx_native"
+        document = docx.Document(io.BytesIO(data))
+        out: list[str] = []
+        for para in document.paragraphs:
+            txt = para.text.strip()
+            if not txt:
+                continue
+            style_name = (para.style.name or "").lower() if para.style else ""
+            if style_name.startswith("heading"):
+                lvl = next((int(ch) for ch in style_name if ch.isdigit()), 2)
+                out.append(f"{'#' * max(1, min(4, lvl))} {txt}")
+            else:
+                out.append(txt)
+        for tbl in document.tables:
+            rows = [[c.text.replace("\n", " ").strip() for c in r.cells] for r in tbl.rows]
+            if rows:
+                out.append(_build_markdown_table(rows[0], rows[1:]))
+        return "\n\n".join(out).strip(), 1, "python_docx_native"
+    except DocumentValidationError:
+        raise
+    except Exception as exc:
+        raise DocumentValidationError(
+            f"Corrupted or unreadable DOCX payload: {exc}", status_code=400
+        ) from exc
 
 
 def _extract_xlsx_bytes(data: bytes) -> tuple[str, int, str]:
-    import openpyxl  # noqa: PLC0415
-
-    wb = openpyxl.load_workbook(io.BytesIO(data), data_only=True, read_only=True)
     try:
-        out: list[str] = []
-        for sheet_name in wb.sheetnames[:MAX_DOC_PAGES]:
-            ws = wb[sheet_name]
-            rows: list[list[str]] = []
-            for row in ws.iter_rows(values_only=True):
-                cells = ["" if v is None else str(v).strip() for v in row]
-                if any(cells):
-                    rows.append(cells)
-                if len(rows) >= 80:
-                    break
-            if rows:
-                out.append(f"## {sheet_name}")
-                out.append(_build_markdown_table(rows[0], rows[1:]))
-        return "\n\n".join(out).strip(), max(1, len(wb.sheetnames)), "openpyxl_native"
-    finally:
-        wb.close()
+        import openpyxl  # noqa: PLC0415
+
+        wb = openpyxl.load_workbook(io.BytesIO(data), data_only=True, read_only=True)
+        try:
+            out: list[str] = []
+            for sheet_name in wb.sheetnames[:MAX_DOC_PAGES]:
+                ws = wb[sheet_name]
+                rows: list[list[str]] = []
+                for row in ws.iter_rows(values_only=True):
+                    cells = ["" if v is None else str(v).strip() for v in row]
+                    if any(cells):
+                        rows.append(cells)
+                    if len(rows) >= 80:
+                        break
+                if rows:
+                    out.append(f"## {sheet_name}")
+                    out.append(_build_markdown_table(rows[0], rows[1:]))
+            return "\n\n".join(out).strip(), max(1, len(wb.sheetnames)), "openpyxl_native"
+        finally:
+            wb.close()
+    except DocumentValidationError:
+        raise
+    except Exception as exc:
+        raise DocumentValidationError(
+            f"Corrupted or unreadable XLSX payload: {exc}", status_code=400
+        ) from exc
 
 
 def _extract_pptx_bytes(data: bytes) -> tuple[str, int, str]:
-    from pptx import Presentation  # noqa: PLC0415
+    try:
+        from pptx import Presentation  # noqa: PLC0415
 
-    prs = Presentation(io.BytesIO(data))
-    slides = list(prs.slides)
-    if len(slides) > MAX_DOC_PAGES:
+        prs = Presentation(io.BytesIO(data))
+        slides = list(prs.slides)
+        if len(slides) > MAX_DOC_PAGES:
+            raise DocumentValidationError(
+                f"Presentation exceeds {MAX_DOC_PAGES} slide limit (got {len(slides)})",
+                status_code=413,
+            )
+        out: list[str] = []
+        for idx, slide in enumerate(slides, start=1):
+            slide_lines: list[str] = [f"## Slide {idx}"]
+            for shape in slide.shapes:
+                if getattr(shape, "has_text_frame", False):
+                    for para in shape.text_frame.paragraphs:
+                        t = para.text.strip()
+                        if t:
+                            slide_lines.append(t)
+                if getattr(shape, "has_table", False):
+                    rows = [
+                        [cell.text.replace("\n", " ").strip() for cell in row.cells]
+                        for row in shape.table.rows
+                    ]
+                    if rows:
+                        slide_lines.append(_build_markdown_table(rows[0], rows[1:]))
+            out.append("\n".join(slide_lines))
+        return "\n\n".join(out).strip(), max(1, len(slides)), "python_pptx_native"
+    except DocumentValidationError:
+        raise
+    except Exception as exc:
         raise DocumentValidationError(
-            f"Presentation exceeds {MAX_DOC_PAGES} slide limit (got {len(slides)})",
-            status_code=413,
-        )
-    out: list[str] = []
-    for idx, slide in enumerate(slides, start=1):
-        slide_lines: list[str] = [f"## Slide {idx}"]
-        for shape in slide.shapes:
-            if getattr(shape, "has_text_frame", False):
-                for para in shape.text_frame.paragraphs:
-                    t = para.text.strip()
-                    if t:
-                        slide_lines.append(t)
-            if getattr(shape, "has_table", False):
-                rows = [
-                    [cell.text.replace("\n", " ").strip() for cell in row.cells]
-                    for row in shape.table.rows
-                ]
-                if rows:
-                    slide_lines.append(_build_markdown_table(rows[0], rows[1:]))
-        out.append("\n".join(slide_lines))
-    return "\n\n".join(out).strip(), max(1, len(slides)), "python_pptx_native"
+            f"Corrupted or unreadable PPTX payload: {exc}", status_code=400
+        ) from exc
 
 
 def classify_document_category(
@@ -1529,10 +1571,12 @@ class DocumentAIProcessor:
         return self._ocr_backend.warmup()
 
     def _run_ocr_with_boxes(
-        self, image: Image.Image, *, page: int = 1
+        self, image: Image.Image, *, page: int = 1, already_enhanced: bool = False
     ) -> tuple[str, str, list[dict[str, Any]]]:
         if not self._custom_ocr_fn:
-            return self._ocr_backend.ocr_image_with_boxes(image, page=page)
+            return self._ocr_backend.ocr_image_with_boxes(
+                image, page=page, already_enhanced=already_enhanced
+            )
         text, eng = self._ocr_fn(image)
         return text, eng, self._synthesize_text_bboxes(text, page=page, confidence=0.82)
 
@@ -1583,7 +1627,7 @@ class DocumentAIProcessor:
             page_quality = q_report.to_dict()
             preview_img = enhanced
             ocr_txt, ocr_eng, page_boxes = self._run_ocr_with_boxes(
-                enhanced, page=page_num
+                enhanced, page=page_num, already_enhanced=True
             )
             stage1_cat = classify_document_category(
                 ocr_txt, fmt="pdf", domain=domain, ocr_engine=ocr_eng
@@ -1650,6 +1694,11 @@ class DocumentAIProcessor:
             work_items: list[dict[str, Any]] = []
             doc = fitz.open(stream=data, filetype="pdf")
             try:
+                if getattr(doc, "is_encrypted", False) and not doc.authenticate(""):
+                    raise DocumentValidationError(
+                        "Encrypted or password-protected PDF cannot be parsed",
+                        status_code=422,
+                    )
                 page_count = len(doc)
                 if page_count == 0:
                     raise DocumentValidationError("PDF contains zero pages", status_code=400)
@@ -1768,38 +1817,58 @@ class DocumentAIProcessor:
         except DocumentValidationError:
             raise
         except ImportError as exc:
-            from pypdf import PdfReader  # noqa: PLC0415
+            try:
+                from pypdf import PdfReader  # noqa: PLC0415
 
-            reader = PdfReader(io.BytesIO(data))
-            page_count = len(reader.pages)
-            if page_count == 0:
-                raise DocumentValidationError("PDF contains zero pages", status_code=400) from exc
-            if page_count > MAX_DOC_PAGES:
+                reader = PdfReader(io.BytesIO(data))
+                if getattr(reader, "is_encrypted", False):
+                    raise DocumentValidationError(
+                        "Encrypted or password-protected PDF cannot be parsed",
+                        status_code=422,
+                    )
+                page_count = len(reader.pages)
+                if page_count == 0:
+                    raise DocumentValidationError(
+                        "PDF contains zero pages", status_code=400
+                    ) from exc
+                if page_count > MAX_DOC_PAGES:
+                    raise DocumentValidationError(
+                        f"PDF exceeds {MAX_DOC_PAGES} page safety cap (got {page_count})",
+                        status_code=413,
+                    ) from exc
+                selected_pages = set(parse_page_range(page_range, page_count))
+                for idx, page in enumerate(reader.pages, start=1):
+                    if idx not in selected_pages:
+                        continue
+                    ptxt = (page.extract_text() or "").strip()
+                    boxes = (
+                        self._synthesize_text_bboxes(ptxt, page=idx, confidence=0.92)
+                        if ptxt
+                        else []
+                    )
+                    yield (
+                        {
+                            "page": idx,
+                            "text": ptxt,
+                            "quality": {},
+                            "boxes": boxes,
+                            "preview": None,
+                            "index": _score_page_relevance(ptxt, page_num=idx, fmt="pdf"),
+                            "engine_used": "pypdf_native",
+                            "used_ocr": False,
+                        },
+                        max(1, page_count),
+                    )
+            except DocumentValidationError:
+                raise
+            except Exception as pdf_exc:
                 raise DocumentValidationError(
-                    f"PDF exceeds {MAX_DOC_PAGES} page safety cap (got {page_count})",
-                    status_code=413,
-                ) from exc
-            selected_pages = set(parse_page_range(page_range, page_count))
-            for idx, page in enumerate(reader.pages, start=1):
-                if idx not in selected_pages:
-                    continue
-                ptxt = (page.extract_text() or "").strip()
-                boxes = (
-                    self._synthesize_text_bboxes(ptxt, page=idx, confidence=0.92) if ptxt else []
-                )
-                yield (
-                    {
-                        "page": idx,
-                        "text": ptxt,
-                        "quality": {},
-                        "boxes": boxes,
-                        "preview": None,
-                        "index": _score_page_relevance(ptxt, page_num=idx, fmt="pdf"),
-                        "engine_used": "pypdf_native",
-                        "used_ocr": False,
-                    },
-                    max(1, page_count),
-                )
+                    f"Corrupted or unreadable PDF payload: {pdf_exc}", status_code=400
+                ) from pdf_exc
+        except Exception as exc:
+            raise DocumentValidationError(
+                f"Corrupted or unreadable PDF payload: {exc}", status_code=400
+            ) from exc
 
     def _extract_pdf_page_records(
         self, data: bytes, *, domain: str = "general", page_range: str | None = None
@@ -1973,7 +2042,9 @@ class DocumentAIProcessor:
             with Image.open(io.BytesIO(data)) as im:
                 enhanced, q_report = enhance_document_image(im)
                 q_dict = q_report.to_dict()
-                text, engine, bboxes = self._run_ocr_with_boxes(enhanced, page=1)
+                text, engine, bboxes = self._run_ocr_with_boxes(
+                    enhanced, page=1, already_enhanced=True
+                )
                 cat = classify_document_category(
                     text, fmt=fmt, domain=domain, ocr_engine=engine
                 )
@@ -2260,14 +2331,7 @@ class DocumentAIProcessor:
         redacted_count = 0
         if redact_pii:
             raw_text, redacted_count = redact_document_pii(raw_text)
-            for box in bounding_boxes:
-                btxt = str(box.get("text", ""))
-                clean_btxt, _ = redact_document_pii(btxt)
-                box["text"] = normalize_redacted_placeholders(clean_btxt)
-                fkey = str(box.get("field_key", ""))
-                if fkey:
-                    clean_fk, _ = redact_document_pii(fkey)
-                    box["field_key"] = normalize_redacted_placeholders(clean_fk)
+            bounding_boxes = redact_boxes_inplace(bounding_boxes)
             if scene_details:
                 scrubbed_scene: dict[str, Any] = {}
                 for sk, sv in scene_details.items():

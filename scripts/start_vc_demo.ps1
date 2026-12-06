@@ -149,6 +149,22 @@ try {
     function Wait-TunnelHealthy {
         param([string]$HttpsBase, [int]$MaxAttempts = 30)
         $cleanBase = $HttpsBase.TrimEnd("/")
+        $targetHost = ([Uri]$cleanBase).Host
+        # Poll Cloudflare DoH first so Windows OS resolver never caches an early NXDOMAIN
+        $dnsReady = $false
+        for ($d = 0; $d -lt 20; $d++) {
+            try {
+                $doh = Invoke-RestMethod -Uri "https://cloudflare-dns.com/dns-query?name=$targetHost&type=A" -Headers @{ "Accept" = "application/dns-json" } -TimeoutSec 3
+                if ($doh.Answer -and $doh.Answer.Count -gt 0) {
+                    $dnsReady = $true
+                    break
+                }
+            } catch {
+                # Retry cleanly until edge DNS record replicates
+            }
+            Start-Sleep -Seconds 1
+        }
+        if (-not $dnsReady) { Start-Sleep -Seconds 3 }
         for ($j = 0; $j -lt $MaxAttempts; $j++) {
             try {
                 $th = Invoke-RestMethod -Uri "$cleanBase/health" -TimeoutSec 4

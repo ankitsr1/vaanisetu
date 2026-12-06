@@ -28,6 +28,9 @@ from backend.pipeline.document_ai import (
     detect_document_format,
     extract_structured_schema,
     get_document_workflow_templates,
+    normalize_redacted_placeholders,
+    redact_boxes_inplace,
+    redact_document_pii,
     resolve_schema_mode,
     safe_extract_zip_entries,
     split_document_bundle,
@@ -281,6 +284,10 @@ def create_document_ai_router(
         }
 
     def _merge_zip_results(fname: str, batch_items: list[dict[str, Any]]) -> dict[str, Any]:
+        if not batch_items:
+            raise DocumentValidationError(
+                "ZIP archive contains no readable document entries.", status_code=400
+            )
         first = dict(batch_items[0])
         first["filename"] = fname[:160]
         first["detected_format"] = "zip"
@@ -455,6 +462,12 @@ def create_document_ai_router(
                                 elif not used_ocr and rec.get("engine_used") == "pypdf_native":
                                     engine_used = "pypdf_native"
                                 records.append(rec)
+                                stream_text = str(rec.get("text", ""))
+                                stream_boxes = list(rec.get("boxes", [])[:24])
+                                if redact_pii:
+                                    stream_text, _ = redact_document_pii(stream_text)
+                                    stream_text = normalize_redacted_placeholders(stream_text)
+                                    stream_boxes = redact_boxes_inplace(stream_boxes)
                                 loop.call_soon_threadsafe(
                                     queue.put_nowait,
                                     (
@@ -463,9 +476,9 @@ def create_document_ai_router(
                                             "page": rec["page"],
                                             "total_pages": tot,
                                             "ocr_engine": rec.get("engine_used", engine_used),
-                                            "text": rec["text"],
+                                            "text": stream_text,
                                             "preview": rec.get("preview"),
-                                            "boxes": rec.get("boxes", [])[:24],
+                                            "boxes": stream_boxes,
                                             "image_quality": rec.get("quality", {}),
                                             "elapsed_ms": round(
                                                 (time.perf_counter() - t0) * 1000.0, 2

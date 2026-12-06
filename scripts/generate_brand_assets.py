@@ -32,7 +32,7 @@ ANDROID_MIPMAPS: dict[str, int] = {
     "mipmap-xxxhdpi": 192,
 }
 
-# (filename, pixel_size, idiom, size_pt, scale)
+"""App icon spec tuple: filename, pixel_size, idiom, size_pt, scale."""
 IOS_ICON_SPECS: list[tuple[str, int, str, str, str]] = [
     ("Icon-App-20x20@1x.png", 20, "ipad", "20x20", "1x"),
     ("Icon-App-20x20@2x.png", 40, "iphone", "20x20", "2x"),

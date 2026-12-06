@@ -271,10 +271,8 @@ class SecurityPolicy:
             else float(raw_max_session)
         )
 
-    def is_origin_allowed(self, origin: str | None) -> bool:
-        """Validate Origin against allowlist, preview Pages subdomains, and localhost ports."""
-        if not origin:
-            return not self.require_origin
+    def _is_explicitly_trusted_origin(self, origin: str) -> bool:
+        """Check HTTP Origin against allowlist, Cloudflare Pages previews, or localhost."""
         norm = origin.strip().rstrip("/")
         if norm in self.allowed_origins or norm == "https://quantummindnetwork.com":
             return True
@@ -282,9 +280,15 @@ class SecurityPolicy:
         host = (parsed.hostname or "").lower()
         if parsed.scheme in {"http", "https"} and host in {"localhost", "127.0.0.1"}:
             return True
-        return parsed.scheme == "https" and (
-            host.endswith(".vaanisetu.pages.dev") or host.endswith(".bhashasetu-s2s.pages.dev")
+        return parsed.scheme == "https" and host.endswith(
+            (".vaanisetu.pages.dev", ".bhashasetu-s2s.pages.dev")
         )
+
+    def is_origin_allowed(self, origin: str | None) -> bool:
+        """Validate Origin against allowlist, preview Pages subdomains, and localhost ports."""
+        if not origin:
+            return not self.require_origin
+        return self._is_explicitly_trusted_origin(origin)
 
     def is_api_key_valid(self, provided_key: str | None) -> bool:
         """Verify S2S_API_KEY in constant time when configured (open if unset)."""
@@ -338,17 +342,8 @@ class SecurityPolicy:
         origin = request.headers.get("origin")
         if not origin or not origin.strip():
             return False, "Forbidden: missing Origin header on GPU warmup"
-        norm = origin.strip().rstrip("/")
         # Explicitly check non-empty origin allowlist regardless of require_origin flag.
-        if norm in self.allowed_origins or norm == "https://quantummindnetwork.com":
-            return True, ""
-        parsed = urlparse(norm)
-        host = (parsed.hostname or "").lower()
-        if parsed.scheme in {"http", "https"} and host in {"localhost", "127.0.0.1"}:
-            return True, ""
-        if parsed.scheme == "https" and (
-            host.endswith(".vaanisetu.pages.dev") or host.endswith(".bhashasetu-s2s.pages.dev")
-        ):
+        if self._is_explicitly_trusted_origin(origin):
             return True, ""
         return False, f"Forbidden HTTP Origin for GPU warmup: {origin!r}"
 

@@ -181,7 +181,7 @@ def _decode_ffmpeg_pipe(raw_bytes: bytes, container: str) -> bytes:
     if os.name == "nt":
         kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
 
-    proc = subprocess.run(cmd, **kwargs)  # noqa: S603
+    proc = subprocess.run(cmd, check=False, **kwargs)  # noqa: S603
     if proc.returncode != 0 or not proc.stdout:
         stderr = proc.stderr.decode("utf-8", errors="ignore").strip()[:200]
         raise AudioIngestError(

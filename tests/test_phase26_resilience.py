@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import json
 import wave
+import zipfile
 from typing import Any
 
 import fitz
@@ -22,6 +23,7 @@ from backend.pipeline.document_ai import (
     _route_openai_vlm_endpoint,
     _should_invoke_vlm,
 )
+from backend.pipeline.image_enhancer import enhance_document_image
 from backend.pipeline.interfaces import BaseTTS, TTSChunk, synthesize_stream_resilient
 from backend.pipeline.local_rtx_profile import (
     MITHI_SUPPORTED_LANGS,
@@ -501,3 +503,101 @@ def test_unified_id_taxonomy_auto_extract_template_and_shared_ocr() -> None:
     assert warm["loaded"] is True
     assert warm["warmed"] is True
     assert warm["execution_provider"] in {"CUDAExecutionProvider", "CPUExecutionProvider"}
+
+
+def test_sse_stream_redacts_page_pii_and_rejects_corrupt_or_encrypted_docs_cleanly(
+    monkeypatch,
+) -> None:
+    app = create_app(runtime=build_mock_runtime())
+    hdrs = {"Origin": "https://vaanisetu.pages.dev"}
+
+    pdf = fitz.open()
+    pg = pdf.new_page()
+    pg.insert_text((40, 60), "TAX INVOICE\nPhone: +91-9830010099\nGrand Total: Rs. 500")
+    plain_pdf = pdf.tobytes()
+    pdf.close()
+
+    enc = fitz.open()
+    epg = enc.new_page()
+    epg.insert_text((40, 60), "Secret")
+    ebuf = io.BytesIO()
+    enc.save(ebuf, encryption=fitz.PDF_ENCRYPT_AES_256, user_pw="pw", owner_pw="pw2")
+    enc.close()
+
+    bad_xlsx = io.BytesIO()
+    with zipfile.ZipFile(bad_xlsx, "w") as zf:
+        zf.writestr("[Content_Types].xml", "<Types/>")
+        zf.writestr("xl/workbook.xml", "<broken")
+
+    empty_zip = io.BytesIO()
+    with zipfile.ZipFile(empty_zip, "w") as zf:
+        zf.writestr("empty_dir/", b"")
+
+    with TestClient(app, raise_server_exceptions=False) as client:
+        # 1. SSE event: page MUST redact PII BEFORE reaching wire
+        sse = client.post(
+            "/v1/documents/process-stream",
+            files={"file": ("stream.pdf", plain_pdf, "application/pdf")},
+            data={"target_lang": "hi", "translate": "false", "redact_pii": "true"},
+            headers=hdrs,
+        )
+        assert sse.status_code == 200
+        assert "9830010099" not in sse.text
+        assert "[REDACTED_PHONE]" in sse.text
+
+        # 2. Corrupt PDF, encrypted PDF, corrupt XLSX, empty ZIP fail gracefully (400/422, not 500)
+        assert (
+            client.post(
+                "/v1/documents/process",
+                files={"file": ("bad.pdf", b"%PDF-1.7\nbad_stream", "application/pdf")},
+                headers=hdrs,
+            ).status_code
+            == 400
+        )
+        assert (
+            client.post(
+                "/v1/documents/process",
+                files={"file": ("locked.pdf", ebuf.getvalue(), "application/pdf")},
+                headers=hdrs,
+            ).status_code
+            == 422
+        )
+        assert (
+            client.post(
+                "/v1/documents/process",
+                files={"file": ("bad.xlsx", bad_xlsx.getvalue(), "application/octet-stream")},
+                headers=hdrs,
+            ).status_code
+            == 400
+        )
+        assert (
+            client.post(
+                "/v1/documents/process",
+                files={"file": ("dir.zip", empty_zip.getvalue(), "application/zip")},
+                headers=hdrs,
+            ).status_code
+            == 400
+        )
+
+    # 3. Stage 0.5 downscales >2400px inputs & DocumentAIProcessor calls enhancer ONCE per image
+    from PIL import Image  # noqa: PLC0415
+
+    huge_img = Image.new("RGB", (3200, 2200), (255, 255, 255))
+    scaled_img, q_rep = enhance_document_image(huge_img)
+    assert max(scaled_img.size) <= 2400
+    assert "downscale_2400px" in q_rep.enhancements_applied
+
+    enhance_calls = 0
+    real_enhancer = enhance_document_image
+
+    def _counting_enhancer(im: Image.Image) -> Any:
+        nonlocal enhance_calls
+        enhance_calls += 1
+        return real_enhancer(im)
+
+    monkeypatch.setattr("backend.pipeline.document_ai.enhance_document_image", _counting_enhancer)
+    buf = io.BytesIO()
+    Image.new("RGB", (800, 500), (245, 245, 245)).save(buf, format="PNG")
+    proc = DocumentAIProcessor()
+    proc.process_document(data=buf.getvalue(), filename="once.png", translate=False)
+    assert enhance_calls == 1
