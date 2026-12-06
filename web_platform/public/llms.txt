@@ -23,6 +23,6 @@
 - `/products/smart-frame` — Smart AI Frame™ (`Q-Translate AI™`, `Q-Vision AI™`, `Q-AR Nexus™`) Interactive AR HUD
 - `/use-cases` — High-Impact Indian Industry Playbooks
 - `/pricing` — Zero-COGS Sovereign & Enterprise Deployment Tiers
-- `/developers` — REST / WebSocket API, 11-Tool `vaanisetu-mcp` & 22-Gate Eval Harness
+- `/developers` — REST / WebSocket API, 11-Tool `vaanisetu-mcp` & 23-Gate Eval Harness
 - `/security` — Sovereign Privacy, Zero-Disk Audio & ISO 27001 / NIST AI RMF Posture
 - `/llms.txt` — Machine-readable platform summary

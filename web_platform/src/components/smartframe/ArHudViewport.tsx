@@ -14,6 +14,7 @@ interface ArHudViewportProps {
   analyzing: boolean;
   onAnalysisResult: (res: SmartFrameAnalysisResponse) => void;
   onPushSyncLog: (tag: string, msg: string) => void;
+  showDevControls?: boolean;
 }
 
 export const ArHudViewport: React.FC<ArHudViewportProps> = ({
@@ -25,6 +26,7 @@ export const ArHudViewport: React.FC<ArHudViewportProps> = ({
   analyzing,
   onAnalysisResult,
   onPushSyncLog,
+  showDevControls = false,
 }) => {
   const [layers, setLayers] = useState({
     subtitles: true,
@@ -78,14 +80,16 @@ export const ArHudViewport: React.FC<ArHudViewportProps> = ({
         <div className="flex flex-wrap items-center gap-2 text-xs font-bold">
           <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-emerald-500" />
           <span className="font-mono-tabular tracking-wider" style={{ color: 'var(--brand-emerald)' }}>
-            NEURAL LINK: ACTIVE
+            {showDevControls ? 'NEURAL LINK: ACTIVE' : 'SMART AR VIEW'}
           </span>
-          <span
-            className="font-mono-tabular hidden rounded-md px-2 py-0.5 text-[11px] sm:inline"
-            style={{ backgroundColor: 'var(--bg-subtle)', color: 'var(--ink-secondary)' }}
-          >
-            SECURE_VOX_V2 · 0 B DISK
-          </span>
+          {showDevControls && (
+            <span
+              className="font-mono-tabular hidden rounded-md px-2 py-0.5 text-[11px] sm:inline"
+              style={{ backgroundColor: 'var(--bg-subtle)', color: 'var(--ink-secondary)' }}
+            >
+              SECURE_VOX_V2 · 0 B DISK
+            </span>
+          )}
           {bridgeRoomCode && (
             <span
               className="font-mono-tabular rounded-md px-2 py-0.5 text-[11px]"
@@ -107,26 +111,24 @@ export const ArHudViewport: React.FC<ArHudViewportProps> = ({
               color: 'var(--ink-primary)',
             }}
           >
-            {cameraActive ? (
-              <CameraOff className="h-3.5 w-3.5 text-rose-500" />
-            ) : (
-              <Camera className="h-3.5 w-3.5" style={{ color: 'var(--brand-blue)' }} />
-            )}
-            {cameraActive ? 'Pause Camera' : 'Enable Live Camera'}
+            {cameraActive ? <CameraOff className="h-3.5 w-3.5 text-rose-500" /> : <Camera className="h-3.5 w-3.5" style={{ color: 'var(--brand-blue)' }} />}
+            {cameraActive ? 'Pause Camera' : 'Enable Camera'}
           </button>
-          <button
-            type="button"
-            onClick={toggleHudSocket}
-            className="inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-bold transition-[transform,border-color,box-shadow,opacity] hover:opacity-90"
-            style={{
-              backgroundColor: wsConnected ? 'var(--brand-emerald-soft)' : 'var(--bg-subtle)',
-              borderColor: wsConnected ? 'var(--brand-emerald)' : 'var(--border-strong)',
-              color: wsConnected ? 'var(--brand-emerald)' : 'var(--ink-primary)',
-            }}
-          >
-            <Radio className="h-3.5 w-3.5" style={{ color: wsConnected ? 'var(--brand-emerald)' : 'var(--ink-muted)' }} />
-            {wsConnected ? 'WS HUD Connected' : 'Connect WS HUD'}
-          </button>
+          {showDevControls && (
+            <button
+              type="button"
+              onClick={toggleHudSocket}
+              className="inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-bold transition-[transform,border-color,box-shadow,opacity] hover:opacity-90"
+              style={{
+                backgroundColor: wsConnected ? 'var(--brand-emerald-soft)' : 'var(--bg-subtle)',
+                borderColor: wsConnected ? 'var(--brand-emerald)' : 'var(--border-strong)',
+                color: wsConnected ? 'var(--brand-emerald)' : 'var(--ink-primary)',
+              }}
+            >
+              <Radio className="h-3.5 w-3.5" style={{ color: wsConnected ? 'var(--brand-emerald)' : 'var(--ink-muted)' }} />
+              {wsConnected ? 'WS HUD Connected' : 'Connect WS HUD'}
+            </button>
+          )}
           <button
             type="button"
             onClick={() => void handleScanFrame()}
@@ -136,12 +138,12 @@ export const ArHudViewport: React.FC<ArHudViewportProps> = ({
             style={{ backgroundColor: 'var(--brand-saffron)' }}
           >
             <ScanLine className="h-3.5 w-3.5" />
-            {analyzing || localScanning ? 'Fusing Frame...' : 'Analyze Frame (RAM)'}
+            {analyzing || localScanning ? 'Scanning View...' : "Scan What's In View"}
           </button>
         </div>
       </div>
 
-      {/* Balanced 6-Scenario Switcher Grid (no lone orphan row-2 pill) */}
+      {/* Balanced 6-Scenario Switcher Grid — non-truncated <=14-char labels */}
       <div className="mb-3 grid grid-cols-2 gap-1.5 sm:grid-cols-3 lg:grid-cols-6">
         {SMART_FRAME_SCENARIOS.map((sc) => {
           const active = sc.id === scenario.id;
@@ -150,13 +152,12 @@ export const ArHudViewport: React.FC<ArHudViewportProps> = ({
               key={sc.id}
               type="button"
               onClick={() => onSelectScenario(sc.id)}
-              className="truncate rounded-xl border px-2.5 py-1.5 text-center text-[11px] font-bold transition-[transform,border-color,box-shadow,opacity]"
+              className="whitespace-nowrap rounded-xl border px-2 py-1.5 text-center text-[11px] font-bold transition-[transform,border-color,box-shadow,opacity]"
               style={{
                 backgroundColor: active ? 'var(--brand-saffron)' : 'var(--bg-subtle)',
                 borderColor: active ? 'var(--brand-saffron)' : 'var(--border-hairline)',
                 color: active ? '#FFFFFF' : 'var(--ink-secondary)',
               }}
-              title={sc.shortLabel}
             >
               {sc.shortLabel}
             </button>
@@ -247,46 +248,46 @@ export const ArHudViewport: React.FC<ArHudViewportProps> = ({
                 onClick={triggerSubtitleTurn}
                 className="inline-flex items-center gap-1 rounded bg-emerald-500/20 px-2 py-0.5 text-emerald-300 hover:bg-emerald-500/30"
               >
-                <Mic className="h-3 w-3" /> Push Subtitle Turn
+                <Mic className="h-3 w-3" /> Test Live Subtitle
               </button>
             </div>
-            <p className="mt-0.5 text-xs text-slate-400">{liveSubtitle.src}</p>
+            <p className="mt-0.5 text-xs text-slate-300">
+              <span className="mr-1.5 font-semibold text-cyan-300">{liveSubtitle.srcTag}:</span>
+              {liveSubtitle.src}
+            </p>
             <p className="indic-safe text-xs font-extrabold text-white sm:text-sm">{liveSubtitle.tx}</p>
           </div>
         )}
       </div>
 
-      {/* Theme-Cohesive Layer Toggle Footer */}
+      {/* Layer Controls (Progressive Disclosure) + Always-On Privacy Badge */}
       <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <span className="inline-flex items-center gap-1 font-bold" style={{ color: 'var(--ink-muted)' }}>
-            <Layers className="h-3.5 w-3.5" /> HUD Layers:
+        {showDevControls ? (
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="inline-flex items-center gap-1 font-bold" style={{ color: 'var(--ink-muted)' }}>
+              <Layers className="h-3.5 w-3.5" /> HUD Layers:
+            </span>
+            {([['subtitles', 'Subtitles'], ['signage', 'Signage Translation'], ['objects', 'Object Anchors'], ['cues', 'Spatial Cues'], ['piiMask', 'DPDP PII Mask']] as const).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => setLayers((prev) => ({ ...prev, [key]: !prev[key] }))}
+                className="rounded-lg border px-2.5 py-1 text-[11px] font-bold"
+                style={{
+                  backgroundColor: layers[key] ? 'var(--brand-blue-soft)' : 'var(--bg-subtle)',
+                  borderColor: layers[key] ? 'rgba(37, 99, 235, 0.35)' : 'var(--border-hairline)',
+                  color: layers[key] ? 'var(--brand-blue)' : 'var(--ink-muted)',
+                }}
+              >
+                {layers[key] ? '✓ ' : ''}{label}
+              </button>
+            ))}
+          </div>
+        ) : (
+          <span className="text-[11px] font-semibold" style={{ color: 'var(--ink-muted)' }}>
+            All overlays active (subtitles, signage, spatial alerts, PII privacy shield)
           </span>
-          {(
-            [
-              ['subtitles', 'Subtitles'],
-              ['signage', 'Signage Translation'],
-              ['objects', 'Object Anchors'],
-              ['cues', 'Spatial Cues'],
-              ['piiMask', 'DPDP PII Mask'],
-            ] as const
-          ).map(([key, label]) => (
-            <button
-              key={key}
-              type="button"
-              onClick={() => setLayers((prev) => ({ ...prev, [key]: !prev[key] }))}
-              className="rounded-lg border px-2.5 py-1 text-[11px] font-bold transition-[transform,border-color,box-shadow,opacity]"
-              style={{
-                backgroundColor: layers[key] ? 'var(--brand-blue-soft)' : 'var(--bg-subtle)',
-                borderColor: layers[key] ? 'rgba(37, 99, 235, 0.35)' : 'var(--border-hairline)',
-                color: layers[key] ? 'var(--brand-blue)' : 'var(--ink-muted)',
-              }}
-            >
-              {layers[key] ? '✓ ' : ''}
-              {label}
-            </button>
-          ))}
-        </div>
+        )}
         <span className="font-mono-tabular inline-flex items-center gap-1 text-[11px] font-bold" style={{ color: 'var(--brand-emerald)' }}>
           <ShieldCheck className="h-3.5 w-3.5" /> <Eye className="h-3.5 w-3.5" /> RAM-Only 0 B Disk
         </span>

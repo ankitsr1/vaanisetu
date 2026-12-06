@@ -5,6 +5,7 @@ import { usePlatform } from '../context/usePlatform';
 import { SavingsCalculator } from '../components/SavingsCalculator';
 import { SdkQuickstart } from '../components/SdkQuickstart';
 import { SovereignHeroExperience } from '../components/home/SovereignHeroExperience';
+import { HomeQuickLauncher } from '../components/home/HomeQuickLauncher';
 import { InteractiveShowcaseBento } from '../components/home/InteractiveShowcaseBento';
 import { VerticalStoriesShowcase } from '../components/home/VerticalStoriesShowcase';
 import { HomeLowerShowcases } from '../components/home/HomeLowerShowcases';
@@ -214,6 +215,7 @@ export const HomePage: React.FC = () => {
         </div>
       )}
 
+      <HomeQuickLauncher />
       <InteractiveShowcaseBento onNavigate={(path) => navigate(path)} />
       <VerticalStoriesShowcase onNavigate={(path) => navigate(path)} />
       <HomeLowerShowcases onPlayDemoSample={playDemoSample} />

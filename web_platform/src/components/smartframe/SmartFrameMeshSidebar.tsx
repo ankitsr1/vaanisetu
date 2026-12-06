@@ -3,6 +3,7 @@ import { Bot, Cpu, Send, ShieldCheck, Terminal, Volume2 } from 'lucide-react';
 import { SmartFrameAnalysisResponse, SmartFrameMeshResponse } from '../../lib/apiClient';
 import {
   SmartFrameScenarioSpec,
+  WEARABLE_QUICK_CHIPS,
   resolveScenarioAnchorTranslation,
 } from '../../data/smartFrameScenarios';
 import { formatLanguageDisplayName, getLanguageMeta } from '../../data/languages';
@@ -14,6 +15,7 @@ interface SmartFrameMeshSidebarProps {
   analysis: SmartFrameAnalysisResponse | null;
   syncLogs: Array<{ id: string; tag: string; msg: string }>;
   onPushSyncLog: (tag: string, msg: string) => void;
+  showDevControls?: boolean;
 }
 
 export const SmartFrameMeshSidebar: React.FC<SmartFrameMeshSidebarProps> = ({
@@ -22,6 +24,7 @@ export const SmartFrameMeshSidebar: React.FC<SmartFrameMeshSidebarProps> = ({
   analysis,
   syncLogs,
   onPushSyncLog,
+  showDevControls = false,
 }) => {
   const { api, audio, backendStatus, toast } = usePlatform();
   const [questionState, setQuestionState] = useState<{ scenarioId: string; text: string }>({
@@ -100,42 +103,33 @@ export const SmartFrameMeshSidebar: React.FC<SmartFrameMeshSidebarProps> = ({
 
   return (
     <div className="flex flex-col gap-4">
-      {/* Dual-Theme Harmonized AR_COG_SYNC_LOG Console */}
-      <div className="vs-card p-4 text-xs">
-        <div
-          className="mb-2.5 flex items-center justify-between border-b pb-2"
-          style={{ borderColor: 'var(--border-hairline)' }}
-        >
-          <span className="font-mono-tabular flex items-center gap-1.5 font-bold" style={{ color: 'var(--brand-blue)' }}>
-            <Terminal className="h-3.5 w-3.5" /> AR_COG_SYNC_LOG
-          </span>
-          <span className="font-mono-tabular text-[10px] font-bold" style={{ color: 'var(--brand-emerald)' }}>
-            {analysis ? 'LIVE RTX TELEMETRY' : 'INTERACTIVE HUD'}
-          </span>
+      {showDevControls && (
+        <div className="vs-card p-4 text-xs">
+          <div className="mb-2.5 flex items-center justify-between border-b pb-2" style={{ borderColor: 'var(--border-hairline)' }}>
+            <span className="font-mono-tabular flex items-center gap-1.5 font-bold" style={{ color: 'var(--brand-blue)' }}>
+              <Terminal className="h-3.5 w-3.5" /> AR_COG_SYNC_LOG
+            </span>
+            <span className="font-mono-tabular text-[10px] font-bold" style={{ color: 'var(--brand-emerald)' }}>
+              {analysis ? 'LIVE RTX TELEMETRY' : 'INTERACTIVE HUD'}
+            </span>
+          </div>
+          <div data-testid="ar-cog-sync-log" className="font-mono-tabular max-h-40 space-y-1.5 overflow-y-auto rounded-xl border p-3 text-[11px]" style={{ backgroundColor: 'var(--bg-subtle)', borderColor: 'var(--border-hairline)' }}>
+            {syncLogs.map((entry) => (
+              <div key={entry.id} className="leading-snug">
+                <span className="font-bold" style={{ color: 'var(--brand-saffron)' }}>[{entry.tag}]</span>{' '}
+                <span style={{ color: 'var(--ink-secondary)' }}>{entry.msg}</span>
+              </div>
+            ))}
+          </div>
         </div>
-        <div
-          data-testid="ar-cog-sync-log"
-          className="font-mono-tabular max-h-40 space-y-1.5 overflow-y-auto rounded-xl border p-3 text-[11px]"
-          style={{
-            backgroundColor: 'var(--bg-subtle)',
-            borderColor: 'var(--border-hairline)',
-          }}
-        >
-          {syncLogs.map((entry) => (
-            <div key={entry.id} className="leading-snug">
-              <span className="font-bold" style={{ color: 'var(--brand-saffron)' }}>[{entry.tag}]</span>{' '}
-              <span style={{ color: 'var(--ink-secondary)' }}>{entry.msg}</span>
-            </div>
-          ))}
-        </div>
-      </div>
+      )}
 
-      {/* Wearable AI Agent Mesh Assistant — Unclipped Input + Single-Line Voice Pill */}
+      {/* Wearable AI Agent Mesh Assistant — Unclipped Quick Chips + Plain CTA */}
       <div className="vs-card p-5">
         <div className="mb-3 flex items-center justify-between gap-2">
           <h3 className="flex items-center gap-2 text-sm font-extrabold" style={{ color: 'var(--ink-primary)' }}>
             <Bot className="h-4 w-4 shrink-0" style={{ color: 'var(--brand-saffron)' }} />
-            <span>Wearable AI Agent Mesh</span>
+            <span>Wearable AI Assistant</span>
           </h3>
           <button
             type="button"
@@ -158,46 +152,45 @@ export const SmartFrameMeshSidebar: React.FC<SmartFrameMeshSidebarProps> = ({
           onKeyDown={(e) => {
             if (e.key === 'Enter') void runMeshQuery();
           }}
-          placeholder="Ask hands-free question about active FOV..."
+          placeholder="Ask hands-free about what is in view..."
           aria-label="Wearable Agent Mesh question"
           className="vs-input w-full text-xs"
         />
 
-        <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
-          <button
-            type="button"
-            onClick={() => {
-              setQuestionState({ scenarioId: scenario.id, text: scenario.quickQuestion });
-              void runMeshQuery(scenario.quickQuestion);
-            }}
-            className="min-w-0 flex-1 truncate rounded-xl border px-2.5 py-1.5 text-left text-[11px] font-semibold transition-[transform,border-color,box-shadow,opacity] hover:opacity-90"
-            style={{
-              backgroundColor: 'var(--bg-subtle)',
-              borderColor: 'var(--border-hairline)',
-              color: 'var(--brand-saffron)',
-            }}
-            title={scenario.quickQuestion}
-          >
-            Quick Ask: “{scenario.quickQuestion}”
-          </button>
-          <button
-            type="button"
-            onClick={() => void runMeshQuery()}
-            disabled={asking}
-            data-testid="smart-frame-mesh-ask-btn"
-            className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl px-4 py-1.5 text-xs font-bold text-white"
-            style={{ backgroundColor: 'var(--brand-saffron)' }}
-          >
-            <Send className="h-3.5 w-3.5" /> {asking ? 'Thinking...' : 'Ask Mesh'}
-          </button>
+        <div className="mt-2.5 flex flex-wrap gap-1.5">
+          {WEARABLE_QUICK_CHIPS.map((chip) => (
+            <button
+              key={chip.label}
+              type="button"
+              onClick={() => {
+                setQuestionState({ scenarioId: scenario.id, text: chip.question });
+                void runMeshQuery(chip.question);
+              }}
+              className="whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-[border-color] hover:border-[#F26419]"
+              style={{
+                backgroundColor: 'var(--bg-subtle)',
+                borderColor: 'var(--border-hairline)',
+                color: 'var(--brand-saffron)',
+              }}
+            >
+              {chip.label}
+            </button>
+          ))}
         </div>
 
+        <button
+          type="button"
+          onClick={() => void runMeshQuery()}
+          disabled={asking}
+          data-testid="smart-frame-mesh-ask-btn"
+          className="mt-3 inline-flex w-full items-center justify-center gap-1.5 whitespace-nowrap rounded-xl px-4 py-2 text-xs font-bold text-white"
+          style={{ backgroundColor: 'var(--brand-saffron)' }}
+        >
+          <Send className="h-3.5 w-3.5" /> {asking ? 'Thinking...' : 'Ask AI'}
+        </button>
+
         {meshResult && (
-          <div
-            data-testid="smart-frame-mesh-answer"
-            className="mt-3 rounded-xl border p-3 text-xs"
-            style={{ backgroundColor: 'var(--bg-subtle)', borderColor: 'var(--border-hairline)' }}
-          >
+          <div data-testid="smart-frame-mesh-answer" className="mt-3 rounded-xl border p-3 text-xs" style={{ backgroundColor: 'var(--bg-subtle)', borderColor: 'var(--border-hairline)' }}>
             <div className="mb-1 flex items-center justify-between text-[10px] font-bold">
               <span className="font-mono-tabular" style={{ color: 'var(--brand-emerald)' }}>
                 {meshResult.action_badge} · 0 B DISK
@@ -206,48 +199,47 @@ export const SmartFrameMeshSidebar: React.FC<SmartFrameMeshSidebarProps> = ({
                 {meshResult.processing_ms} ms
               </span>
             </div>
-            <p className="indic-safe font-semibold" style={{ color: 'var(--ink-primary)' }}>
-              {meshResult.answer}
-            </p>
+            <p className="indic-safe font-semibold" style={{ color: 'var(--ink-primary)' }}>{meshResult.answer}</p>
           </div>
         )}
       </div>
 
-      {/* Measured Live Latency vs Edge NPU Hardware Spec */}
-      <div className="vs-card p-5 text-xs">
-        <div className="mb-2 flex items-center gap-1.5 font-extrabold" style={{ color: 'var(--ink-primary)' }}>
-          <Cpu className="h-4 w-4" style={{ color: 'var(--brand-blue)' }} />
-          Measured Session vs Target Edge Spec
-        </div>
-        <div className="grid grid-cols-2 gap-2">
-          <div className="rounded-xl p-2.5" style={{ backgroundColor: 'var(--bg-subtle)' }}>
-            <div className="text-[10px] font-bold uppercase" style={{ color: 'var(--ink-muted)' }}>
-              Measured ({analysis ? 'Live RTX' : 'Preview'})
+      {showDevControls && (
+        <div className="vs-card p-5 text-xs">
+          <div className="mb-2 flex items-center gap-1.5 font-extrabold" style={{ color: 'var(--ink-primary)' }}>
+            <Cpu className="h-4 w-4" style={{ color: 'var(--brand-blue)' }} />
+            Measured Session vs Target Edge Spec
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            <div className="rounded-xl p-2.5" style={{ backgroundColor: 'var(--bg-subtle)' }}>
+              <div className="text-[10px] font-bold uppercase" style={{ color: 'var(--ink-muted)' }}>
+                Measured ({analysis ? 'Live RTX' : 'Preview'})
+              </div>
+              <div className="font-mono-tabular mt-1 text-base font-extrabold" style={{ color: 'var(--brand-saffron)' }}>
+                {stages.total_ms} ms
+              </div>
+              <div className="font-mono-tabular text-[10px]" style={{ color: 'var(--ink-muted)' }}>
+                OCR {stages.ocr_ms} · MT {stages.mt_ms} ms
+              </div>
             </div>
-            <div className="font-mono-tabular mt-1 text-base font-extrabold" style={{ color: 'var(--brand-saffron)' }}>
-              {stages.total_ms} ms
-            </div>
-            <div className="font-mono-tabular text-[10px]" style={{ color: 'var(--ink-muted)' }}>
-              OCR {stages.ocr_ms} · MT {stages.mt_ms} ms
+            <div className="rounded-xl p-2.5" style={{ backgroundColor: 'var(--bg-subtle)' }}>
+              <div className="text-[10px] font-bold uppercase" style={{ color: 'var(--ink-muted)' }}>
+                Edge Target (Orin / NX)
+              </div>
+              <div className="font-mono-tabular mt-1 text-base font-extrabold" style={{ color: 'var(--brand-emerald)' }}>
+                &lt; 100 ms
+              </div>
+              <div className="font-mono-tabular text-[10px]" style={{ color: 'var(--ink-muted)' }}>
+                Apache-2.0 · 0 AGPL Code
+              </div>
             </div>
           </div>
-          <div className="rounded-xl p-2.5" style={{ backgroundColor: 'var(--bg-subtle)' }}>
-            <div className="text-[10px] font-bold uppercase" style={{ color: 'var(--ink-muted)' }}>
-              Edge Target (Orin / NX)
-            </div>
-            <div className="font-mono-tabular mt-1 text-base font-extrabold" style={{ color: 'var(--brand-emerald)' }}>
-              &lt; 100 ms
-            </div>
-            <div className="font-mono-tabular text-[10px]" style={{ color: 'var(--ink-muted)' }}>
-              Apache-2.0 · 0 AGPL Code
-            </div>
+          <div className="mt-2.5 flex items-center gap-1.5 text-[11px]" style={{ color: 'var(--ink-muted)' }}>
+            <ShieldCheck className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--brand-emerald)' }} />
+            Measured latencies reflect active session; Orin/Xavier NX figures denote hardware architecture targets.
           </div>
         </div>
-        <div className="mt-2.5 flex items-center gap-1.5 text-[11px]" style={{ color: 'var(--ink-muted)' }}>
-          <ShieldCheck className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--brand-emerald)' }} />
-          Measured latencies reflect active session; Orin/Xavier NX figures denote hardware architecture targets.
-        </div>
-      </div>
+      )}
     </div>
   );
 };

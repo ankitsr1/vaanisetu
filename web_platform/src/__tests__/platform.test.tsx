@@ -212,10 +212,19 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.2.0-web)', () => {
     unmount();
   });
 
-  it('verifies v2.4 release badge in footer and navbar banner', async () => {
+  it('verifies v2.5 release badge in footer, navbar banner & 4-Task Home Quick Launcher', async () => {
     const { unmount } = renderAt('/');
-    expect(screen.getByText(/VaaniSetu Sovereign Stack v2\.4/i)).toBeInTheDocument();
-    expect(screen.getByText(/v2\.4\.0-web/i)).toBeInTheDocument();
+    expect(screen.getByText(/VaaniSetu Sovereign Stack v2\.5/i)).toBeInTheDocument();
+    expect(screen.getByText(/v2\.5\.0-web/i)).toBeInTheDocument();
+    const launcher = screen.getByTestId('home-quick-launcher');
+    expect(launcher.textContent).toContain('What Would You Like To Do?');
+    expect(launcher.textContent).toContain('Translate Live Speech');
+    expect(launcher.textContent).toContain('Scan & Read a Document');
+    expect(launcher.textContent).toContain('Try Smart AI Frame™ (AR)');
+    expect(launcher.textContent).toContain('Build a Voice Calling Agent');
+    expect(screen.getByRole('link', { name: 'Q-Vision AI™' }).getAttribute('href')).toBe(
+      '/products/smart-frame?pillar=q-vision',
+    );
     unmount();
   });
 
@@ -829,7 +838,7 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.2.0-web)', () => {
     fireEvent.click(screen.getByRole('button', { name: /Address Confirmation/i }));
     expect(screen.getByTestId('agent-node-inspector')).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: /Auto-Build & Blueprints/i }));
+    fireEvent.click(screen.getByRole('button', { name: /1\. Create Agent/i }));
     const domainSelect = screen.getByLabelText(/Agent Domain/i) as HTMLSelectElement;
     fireEvent.change(domainSelect, { target: { value: 'banking' } });
     fireEvent.click(screen.getByRole('button', { name: /Auto-Build Agent/i }));
@@ -917,7 +926,7 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.2.0-web)', () => {
     await waitFor(() => {
       expect(screen.getByText(/Live AI Ready/i)).toBeInTheDocument();
     });
-    fireEvent.click(screen.getByRole('button', { name: /3\. Web Call & Campaigns/i }));
+    fireEvent.click(screen.getByRole('button', { name: /3\. Test Call & Campaigns/i }));
     expect(await screen.findByRole('button', { name: /Exotel India PSTN Bridge/i })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Browser Web Call/i })).toBeInTheDocument();
 
@@ -962,27 +971,53 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.2.0-web)', () => {
     unmount();
   });
 
-  it('renders Smart AI Frame route, legacy /smart-glass.html redirect, 6 POV scenarios & Wearable Agent Mesh', async () => {
+  it('renders 3 interactive Smart AI Frame Pillar tabs, progressive disclosure & zero English echo', async () => {
     const { unmount: uRedirect } = renderAt('/smart-glass.html');
     expect(await screen.findByText(/Q-Translate AI™ · Q-Vision AI™ · Q-AR Nexus™/i)).toBeInTheDocument();
     uRedirect();
 
+    const { unmount: uDeepLink } = renderAt('/products/smart-frame?pillar=q-vision');
+    expect(await screen.findByTestId('qvision-pillar-panel')).toBeInTheDocument();
+    uDeepLink();
+
     const { unmount } = renderAt('/products/smart-frame');
-    expect(await screen.findByTestId('ar-cog-sync-log')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Hospital OPD Rounds/i })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Logistics GST Picking/i })).toBeInTheDocument();
+    expect(await screen.findByTestId('qtranslate-pillar-panel')).toBeInTheDocument();
+    expect(screen.getByTestId('pillar-tab-q-translate')).toBeInTheDocument();
+    expect(screen.getByTestId('pillar-tab-q-vision')).toBeInTheDocument();
+    expect(screen.getByTestId('pillar-tab-q-ar-nexus')).toBeInTheDocument();
+
+    // Progressive disclosure hides Pro telemetry by default
+    expect(screen.queryByTestId('ar-cog-sync-log')).not.toBeInTheDocument();
+
+    // Pillar 2 (Q-Vision AI™): non-truncated <=16 char pills + live/preview scan
+    fireEvent.click(screen.getByTestId('pillar-tab-q-vision'));
+    expect(await screen.findByTestId('qvision-pillar-panel')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Hospital OPD' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'GST Logistics' })).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('qvision-scan-btn'));
+
+    // Pillar 3 (Q-AR Nexus™): cross-language English subtitles (Hindi -> English, never echoed English)
+    fireEvent.click(screen.getByTestId('pillar-tab-q-ar-nexus'));
+    expect(await screen.findByTestId('ar-optical-viewfinder')).toBeInTheDocument();
+    expect(screen.queryByTestId('ar-cog-sync-log')).not.toBeInTheDocument();
     expect(screen.getByTestId('smart-frame-city-presets').textContent).toContain('Kanpur');
     expect(document.body.textContent).not.toContain('`VS-XXXX`');
     expect(document.body.textContent).not.toContain('English (India) (English)');
 
     const langSelect = screen.getByLabelText('Smart Frame target language') as HTMLSelectElement;
     fireEvent.change(langSelect, { target: { value: 'en' } });
-    expect(screen.getByText(/AR Output Language · English \(India\)/i)).toBeInTheDocument();
-    expect(screen.getByTestId('ar-optical-viewfinder').textContent).toContain('Caution: 415V 3-phase main breaker');
-    expect(screen.getByTestId('ar-optical-viewfinder').textContent).not.toContain('सावधानी');
-    expect(screen.getByTestId('ar-optical-viewfinder').textContent).toContain('Q-TRANSLATE AI™ LIVE SUBTITLES · ENGLISH (INDIA)');
+    expect(screen.getByText(/Step 1B · Output Language · English \(India\)/i)).toBeInTheDocument();
+    const hudText = screen.getByTestId('ar-optical-viewfinder').textContent ?? '';
+    expect(hudText).toContain('Hindi · Auto-LID');
+    expect(hudText).toContain('मेन ब्रेकर बंद कर दिया गया है');
+    expect(hudText).toContain('Main breaker isolated; wait thirty seconds before resetting relay B2.');
+    expect(hudText).toContain('Q-TRANSLATE AI™ LIVE SUBTITLES · ENGLISH (INDIA)');
 
-    fireEvent.click(screen.getByRole('button', { name: /Hospital OPD Rounds/i }));
+    // Revealing Pro / Dev Telemetry mounts AR_COG_SYNC_LOG
+    fireEvent.click(screen.getByTestId('smart-frame-dev-toggle'));
+    expect(await screen.findByTestId('ar-cog-sync-log')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Hospital OPD' }));
     fireEvent.click(screen.getByTestId('smart-frame-scan-btn'));
     await waitFor(() => {
       expect(screen.getByTestId('ar-cog-sync-log').textContent).toContain('POV simulation locked');

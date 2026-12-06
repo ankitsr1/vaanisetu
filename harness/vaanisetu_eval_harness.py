@@ -1,4 +1,4 @@
-"""VaaniSetu 22-Gate Autonomous Evaluation, Security & Release Readiness Harness.
+"""VaaniSetu 23-Gate Autonomous Evaluation, Security & Release Readiness Harness.
 
 Gates:
   1. Static analysis (`ruff`), zero-warning `pytest`, and repo footprint (< 20 MB tracked source).
@@ -640,6 +640,7 @@ class VaaniSetuEvalHarness:
             self.gate_20_mobile_parity_and_daemon_resilience(),
             self.gate_21_edge_seo_and_bridge_rooms(),
             self.gate_22_smart_ai_frame_multimodal_and_ar_hud(),
+            self.gate_23_guided_ux_and_3_pillar_smart_frame(),
         ]
         final_report = HarnessReport(
             mode=self.mode,
@@ -2634,7 +2635,7 @@ class VaaniSetuEvalHarness:
             "DEFAULT_PUBLIC_API_HTTP" in origin_ts
             and "DEFAULT_PUBLIC_API_ORIGIN" in mcp_js
             and "112+ Widget/Unit Tests" in ci_yml
-            and ("21-Gate" in ci_yml or "22-Gate" in ci_yml)
+            and ("21-Gate" in ci_yml or "22-Gate" in ci_yml or "23-Gate" in ci_yml)
             and qr_ts.is_file()
             and bridge_tsx.is_file()
             and len(bridge_tsx.read_text(encoding="utf-8").splitlines()) < 300
@@ -2993,10 +2994,157 @@ class VaaniSetuEvalHarness:
             },
         )
 
+    def gate_23_guided_ux_and_3_pillar_smart_frame(self) -> GateResult:
+        """Gate 23: 3 Interactive Smart Frame Pillars & Guided UX."""
+        t0 = time.perf_counter()
+        web_src = self.repo_root / "web_platform" / "src"
+        sf_dir = web_src / "components" / "smartframe"
+        sf_page = web_src / "pages" / "SmartFramePage.tsx"
+        pillar_tabs = sf_dir / "SmartFramePillarTabs.tsx"
+        q_tx_panel = sf_dir / "QTranslatePillarPanel.tsx"
+        q_vis_panel = sf_dir / "QVisionPillarPanel.tsx"
+        hud_vp = sf_dir / "ArHudViewport.tsx"
+        mesh_sb = sf_dir / "SmartFrameMeshSidebar.tsx"
+        sf_data = web_src / "data" / "smartFrameScenarios.ts"
+        launcher = web_src / "components" / "home" / "HomeQuickLauncher.tsx"
+        home_page = web_src / "pages" / "HomePage.tsx"
+        s2s_page = web_src / "pages" / "SpeechToSpeechPage.tsx"
+        doc_page = web_src / "pages" / "DocumentAiPage.tsx"
+        studio_page = web_src / "pages" / "ContentStudioPage.tsx"
+        agents_page = web_src / "pages" / "VoiceAgentsPage.tsx"
+
+        sf_page_txt = sf_page.read_text(encoding="utf-8") if sf_page.is_file() else ""
+        tabs_txt = pillar_tabs.read_text(encoding="utf-8") if pillar_tabs.is_file() else ""
+        q_tx_txt = q_tx_panel.read_text(encoding="utf-8") if q_tx_panel.is_file() else ""
+        q_vis_txt = q_vis_panel.read_text(encoding="utf-8") if q_vis_panel.is_file() else ""
+        hud_txt = hud_vp.read_text(encoding="utf-8") if hud_vp.is_file() else ""
+        mesh_txt = mesh_sb.read_text(encoding="utf-8") if mesh_sb.is_file() else ""
+        sf_data_txt = sf_data.read_text(encoding="utf-8") if sf_data.is_file() else ""
+        launcher_txt = launcher.read_text(encoding="utf-8") if launcher.is_file() else ""
+        home_txt = home_page.read_text(encoding="utf-8") if home_page.is_file() else ""
+        s2s_txt = s2s_page.read_text(encoding="utf-8") if s2s_page.is_file() else ""
+        doc_txt = doc_page.read_text(encoding="utf-8") if doc_page.is_file() else ""
+        studio_txt = studio_page.read_text(encoding="utf-8") if studio_page.is_file() else ""
+        agents_txt = agents_page.read_text(encoding="utf-8") if agents_page.is_file() else ""
+
+        pillars_interactive_ok = (
+            pillar_tabs.is_file()
+            and q_tx_panel.is_file()
+            and q_vis_panel.is_file()
+            and 'role="tablist"' in tabs_txt
+            and 'role="tab"' in tabs_txt
+            and "useSearchParams" in sf_page_txt
+            and "pillar" in sf_page_txt
+            and all(pid in tabs_txt for pid in ("q-translate", "q-vision", "q-ar-nexus"))
+            and "qtranslate-pillar-panel" in q_tx_txt
+            and "qvision-pillar-panel" in q_vis_txt
+        )
+
+        progressive_disclosure_ok = (
+            'data-testid="smart-frame-dev-toggle"' in tabs_txt
+            and "useState(false)" in sf_page_txt
+            and "showDevControls &&" in sf_page_txt
+            and "showDevControls &&" in mesh_txt
+            and "AR_COG_SYNC_LOG" in mesh_txt
+            and "Connect WS HUD" in hud_txt
+            and "HUD Layers:" in hud_txt
+        )
+
+        short_labels = re.findall(r"shortLabel:\s*'([^']+)'", sf_data_txt)
+        jsx_bt_re = re.compile(rf">[^<>\n{{}}]*{chr(96)}[^<>\n{{}}]*<")
+        ui_props = "placeholder|label|title|shortLabel|subtitle|summary|desc|cta"
+        prop_bt_re = re.compile(
+            rf'({ui_props})\s*[:=]\s*("[^"\n]*{chr(96)}[^"\n]*"|\'[^\'\n]*{chr(96)}[^\'\n]*\')'
+        )
+        ui_sources = [
+            p for p in web_src.rglob("*.ts*") if p.is_file() and "__tests__" not in p.parts
+        ]
+        zero_literal_backticks_ok = all(
+            not jsx_bt_re.search(line) and not prop_bt_re.search(line)
+            for src in ui_sources
+            for line in src.read_text(encoding="utf-8").splitlines()
+        ) and all(
+            f"\\{chr(96)}" not in txt
+            for txt in (
+                sf_page_txt,
+                tabs_txt,
+                q_tx_txt,
+                q_vis_txt,
+                hud_txt,
+                mesh_txt,
+                sf_data_txt,
+                launcher_txt,
+            )
+        )
+        zero_truncation_and_cross_lang_ok = (
+            len(short_labels) == 6
+            and all(len(lbl) <= 16 for lbl in short_labels)
+            and "resolveScenarioSubtitlePair" in sf_data_txt
+            and "spokenIndicSourceForEn" in sf_data_txt
+            and "WEARABLE_QUICK_CHIPS" in sf_data_txt
+            and "WEARABLE_QUICK_CHIPS" in mesh_txt
+            and "DEMO_TURNS_FOR_ENGLISH" in q_tx_txt
+            and zero_literal_backticks_ok
+        )
+
+        sf_files = [sf_page, *sorted(sf_dir.glob("*.ts*"))]
+        smartframe_modularity_ok = len(sf_files) >= 7 and all(
+            len(p.read_text(encoding="utf-8").splitlines()) < 300 for p in sf_files
+        )
+
+        mobile_ci = (
+            self.repo_root / ".github" / "workflows" / "build_mobile.yml"
+        ).read_text(encoding="utf-8")
+        guided_home_and_studios_ok = (
+            launcher.is_file()
+            and len(launcher_txt.splitlines()) < 120
+            and "What Would You Like To Do?" in launcher_txt
+            and "/products/smart-frame?pillar=q-vision" in launcher_txt
+            and "<HomeQuickLauncher" in home_txt
+            and "const [showWaterfall, setShowWaterfall] = useState(false)" in s2s_txt
+            and "showBridgeRoom" in s2s_txt
+            and "Quick Flow:" in s2s_txt
+            and "Quick Flow:" in doc_txt
+            and "Quick Flow:" in studio_txt
+            and "1. Create Agent" in agents_txt
+            and "3. Test Call & Campaigns" in agents_txt
+            and "branches:" not in mobile_ci
+            and "tags:" in mobile_ci
+        )
+
+        passed = all(
+            (
+                pillars_interactive_ok,
+                progressive_disclosure_ok,
+                zero_truncation_and_cross_lang_ok,
+                smartframe_modularity_ok,
+                guided_home_and_studios_ok,
+            )
+        )
+        return GateResult(
+            gate_id="gate_23",
+            name="Guided UX Flow, 3 Interactive Smart Frame Pillars & Zero Truncation",
+            passed=passed,
+            duration_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+            summary=(
+                f"pillars={pillars_interactive_ok}, disclosure={progressive_disclosure_ok}, "
+                f"no_clip={zero_truncation_and_cross_lang_ok}, mod={smartframe_modularity_ok}, "
+                f"guided={guided_home_and_studios_ok}"
+            ),
+            details={
+                "pillars_interactive_ok": pillars_interactive_ok,
+                "progressive_disclosure_ok": progressive_disclosure_ok,
+                "zero_truncation_and_cross_lang_ok": zero_truncation_and_cross_lang_ok,
+                "smartframe_modularity_ok": smartframe_modularity_ok,
+                "guided_home_and_studios_ok": guided_home_and_studios_ok,
+                "short_label_count": len(short_labels),
+            },
+        )
+
 
 def build_cli_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Run VaaniSetu Google-grade 22-gate evaluation & security harness."
+        description="Run VaaniSetu Google-grade 23-gate evaluation & security harness."
     )
     parser.add_argument("--mode", choices=["local", "live"], default="local")
     parser.add_argument("--backend-url", default="")

@@ -1,4 +1,4 @@
-"""Pytest coverage for the 22-gate VaaniSetu evaluation, security, and release harness."""
+"""Pytest coverage for the 23-gate VaaniSetu evaluation, security, and release harness."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ def test_eval_harness_local_gates_pass_with_scorecards(tmp_path: Path) -> None:
     )
     report = harness.run()
     assert report.overall_passed is True
-    assert len(report.gates) == 22
+    assert len(report.gates) == 23
     assert [g.gate_id for g in report.gates] == [
         "gate_1",
         "gate_2",
@@ -41,6 +41,7 @@ def test_eval_harness_local_gates_pass_with_scorecards(tmp_path: Path) -> None:
         "gate_20",
         "gate_21",
         "gate_22",
+        "gate_23",
     ]
     assert all(g.passed for g in report.gates)
     gate2 = report.gates[1]
@@ -110,6 +111,12 @@ def test_eval_harness_local_gates_pass_with_scorecards(tmp_path: Path) -> None:
     assert gate22.details["hud_ws_ok"] is True
     assert gate22.details["seo_11_ok"] is True
     assert gate22.details["mcp_11_ok"] is True
+    gate23 = report.gates[22]
+    assert gate23.details["pillars_interactive_ok"] is True
+    assert gate23.details["progressive_disclosure_ok"] is True
+    assert gate23.details["zero_truncation_and_cross_lang_ok"] is True
+    assert gate23.details["smartframe_modularity_ok"] is True
+    assert gate23.details["guided_home_and_studios_ok"] is True
 
     json_card = tmp_path / "harness_scorecard.json"
     md_card = tmp_path / "HARNESS_SCORECARD.md"

@@ -55,7 +55,8 @@ export const SpeechToSpeechPage: React.FC = () => {
   const initialRoomCode = (searchParams.get('room') || '').trim().toUpperCase();
   const [pinQuery, setPinQuery] = useState(hometownLabel || 'Kanpur');
   const [faceToFace, setFaceToFace] = useState(false);
-  const [showWaterfall, setShowWaterfall] = useState(true);
+  const [showWaterfall, setShowWaterfall] = useState(false);
+  const [showBridgeRoom, setShowBridgeRoom] = useState(() => Boolean(initialRoomCode));
   const [listening, setListening] = useState(false);
   const [stageStats, setStageStats] = useState({ asr: '248 ms', mt: '198 ms', tts: '468 ms', e2e: '916 ms' });
   const [feed, setFeed] = useState<TurnEntry[]>([
@@ -399,30 +400,68 @@ export const SpeechToSpeechPage: React.FC = () => {
         </div>
       </div>
 
-      {/* 4-Stage Live Telemetry Stepper */}
-      <div className="mb-6 grid grid-cols-2 gap-3 sm:grid-cols-4">
-        {[
-          ['1. Silero VAD', 'Ready'],
-          ['2. Auto-LID + ASR', stageStats.asr],
-          ['3. CT2 22×22 MT', stageStats.mt],
-          ['4. 24 kHz TTS', stageStats.tts],
-        ].map(([label, val], idx) => (
-          <div
-            key={label}
-            className="flex items-center justify-between rounded-xl border px-3.5 py-2.5 text-xs font-semibold"
+      {/* 1-2-3 Guided Workflow Strip + Optional Telemetry / Bridge Room Toggles */}
+      <div
+        className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-2xl border px-4 py-2.5 text-xs"
+        style={{ background: 'var(--bg-surface)', borderColor: 'var(--border-hairline)', color: 'var(--ink-secondary)' }}
+      >
+        <span className="font-semibold">
+          <strong style={{ color: 'var(--brand-saffron)' }}>Quick Flow:</strong> 1. Pick Output Language → 2. Tap Speak → 3. Hear Translated Voice
+        </span>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setShowWaterfall((w) => !w)}
+            className="rounded-full border px-3 py-1 text-[11px] font-bold"
             style={{
-              background: idx === 0 || waveState === 'speaking' ? 'var(--brand-emerald-soft)' : 'var(--bg-surface)',
-              borderColor: 'var(--border-hairline)',
-              color: 'var(--ink-primary)',
+              background: showWaterfall ? 'var(--brand-saffron-soft)' : 'var(--bg-subtle)',
+              borderColor: showWaterfall ? 'var(--brand-saffron)' : 'var(--border-hairline)',
+              color: showWaterfall ? 'var(--brand-saffron)' : 'var(--ink-secondary)',
             }}
           >
-            <span>{label}</span>
-            <span className="font-mono-tabular" style={{ color: 'var(--brand-emerald)' }}>
-              {val}
-            </span>
-          </div>
-        ))}
+            {showWaterfall ? 'Hide Latency Metrics' : 'Live Latency Metrics'}
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowBridgeRoom((b) => !b)}
+            className="rounded-full border px-3 py-1 text-[11px] font-bold"
+            style={{
+              background: showBridgeRoom ? 'var(--brand-emerald-soft)' : 'var(--bg-subtle)',
+              borderColor: showBridgeRoom ? 'var(--brand-emerald)' : 'var(--border-hairline)',
+              color: showBridgeRoom ? 'var(--brand-emerald)' : 'var(--ink-secondary)',
+            }}
+          >
+            {showBridgeRoom ? 'Hide Group Bridge Room' : 'Group Bridge Room (QR)'}
+          </button>
+        </div>
       </div>
+
+      {/* 4-Stage Live Telemetry Stepper */}
+      {showWaterfall && (
+        <div className="mb-6 grid grid-cols-2 gap-3 sm:grid-cols-4">
+          {[
+            ['1. Silero VAD', 'Ready'],
+            ['2. Auto-LID + ASR', stageStats.asr],
+            ['3. CT2 22×22 MT', stageStats.mt],
+            ['4. 24 kHz TTS', stageStats.tts],
+          ].map(([label, val], idx) => (
+            <div
+              key={label}
+              className="flex items-center justify-between rounded-xl border px-3.5 py-2.5 text-xs font-semibold"
+              style={{
+                background: idx === 0 || waveState === 'speaking' ? 'var(--brand-emerald-soft)' : 'var(--bg-surface)',
+                borderColor: 'var(--border-hairline)',
+                color: 'var(--ink-primary)',
+              }}
+            >
+              <span>{label}</span>
+              <span className="font-mono-tabular" style={{ color: 'var(--brand-emerald)' }}>
+                {val}
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
 
       {/* Two-Column Workbench */}
       <div className="grid gap-6 lg:grid-cols-2">
@@ -591,7 +630,7 @@ export const SpeechToSpeechPage: React.FC = () => {
         />
       </div>
 
-      <BridgeRoomPanel initialRoomCode={initialRoomCode} />
+      {showBridgeRoom && <BridgeRoomPanel initialRoomCode={initialRoomCode} />}
     </div>
   );
 };

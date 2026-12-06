@@ -287,6 +287,14 @@ export const ContentStudioPage: React.FC = () => {
         </div>
       </div>
 
+      {/* 1-2-3 Guided Strip */}
+      <div
+        className="mb-5 rounded-2xl border px-4 py-2.5 text-xs font-semibold"
+        style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-hairline)', color: 'var(--ink-secondary)' }}
+      >
+        <strong style={{ color: 'var(--brand-saffron)' }}>Quick Flow:</strong> 1. Pick Language &amp; Voice → 2. Type or Pick Script → 3. Play or Download WAV
+      </div>
+
       {/* Voices & TTS Workbench */}
       <div className="mb-6 grid gap-6 lg:grid-cols-2">
         <div className="vs-card p-6">

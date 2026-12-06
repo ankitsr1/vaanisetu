@@ -815,6 +815,14 @@ export const DocumentAiPage: React.FC = () => {
         </div>
       </div>
 
+      {/* 1-2-3 Guided Strip */}
+      <div
+        className="mb-4 rounded-2xl border px-4 py-2.5 text-xs font-semibold"
+        style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-hairline)', color: 'var(--ink-secondary)' }}
+      >
+        <strong style={{ color: 'var(--brand-saffron)' }}>Quick Flow:</strong> 1. Upload File or Pick Demo → 2. Choose Task → 3. Copy, Ask, or Listen
+      </div>
+
       {/* 5-Pillar Mode Selector — Actually runs live/preview execution on click */}
       <div className="mb-5 flex flex-wrap gap-2">
         {(

@@ -22,43 +22,43 @@ const PRODUCT_MENU = [
   {
     to: '/products/speech-to-speech',
     title: 'Real-Time Speech-to-Speech',
-    desc: '22 Indian languages + EN · Auto-LID · 180° Counter Mode · <750ms TTFA',
+    desc: 'Speak any language & hear it live · Auto language detection · Group QR rooms',
     Icon: Mic,
   },
   {
     to: '/products/document-ai',
     title: '5-Pillar Document AI',
-    desc: 'Parse, Extract, Classify, Split & Translate + BBox + 24 kHz Read-Aloud',
+    desc: 'Upload IDs, bills, or PDFs · Extract fields, translate & 24 kHz read-aloud',
     Icon: FileText,
   },
   {
     to: '/products/voice-agents',
     title: 'Voice Agent Studio',
-    desc: 'Visual Graph Canvas · TRAI 09:00–21:00 IST DND · Live Calls & Insights',
+    desc: 'Create & test phone calling agents · Visual flow · TRAI 09:00–21:00 IST DND',
     Icon: Headphones,
   },
   {
     to: '/products/content-studio',
     title: 'Content Studio & Dubbing',
-    desc: '23-Lang Voices · Line-by-Line Dubbing · DPDP Consent Cloning & Dictate',
+    desc: 'Generate natural 24 kHz voices · Line-by-line dubbing · Consent cloning',
     Icon: Volume2,
   },
   {
     to: '/products/smart-frame',
     title: 'Smart AI Frame™ (AR HUD)',
-    desc: 'Q-Translate AI · Q-Vision AI · Q-AR Nexus · 6 POV Scenarios (0 AGPL)',
+    desc: '3 interactive pillars: Q-Translate AI, Q-Vision camera & Q-AR Nexus HUD',
     Icon: Glasses,
   },
   {
     to: '/products/edge',
     title: 'Offline Edge & Mobile Packs',
-    desc: '17 SHA-256 Verified INT8 Packs · Airplane Mode · Android & iOS',
+    desc: '17 SHA-256 verified offline packs · Airplane Mode AI · Android & iOS',
     Icon: Cpu,
   },
   {
     to: '/developers',
     title: 'Own-Model Hub & MCP',
-    desc: 'Live Model Registry · 11-Tool npx vaanisetu-mcp · 22-Gate Harness',
+    desc: 'Live Model Registry · 11-Tool npx vaanisetu-mcp · 23-Gate Harness',
     Icon: Sparkles,
   },
 ];
@@ -92,7 +92,7 @@ export const Navbar: React.FC = () => {
         }}
       >
         <span>
-          ✦ VaaniSetu Sovereign Stack v2.4 · Built by{' '}
+          ✦ VaaniSetu Sovereign Stack v2.5 · Built by{' '}
           <a
             href="https://www.quantummindnetwork.com"
             target="_blank"

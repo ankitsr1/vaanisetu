@@ -133,7 +133,7 @@ export const Footer: React.FC = () => {
           style={{ borderColor: 'var(--border-hairline)', color: 'var(--ink-muted)' }}
         >
           <span>© 2026 Quantum Mind Network · Principal Architect: Ankit Srivastava · ISO 27001 &amp; NIST AI RMF Aligned</span>
-          <span className="font-mono-tabular">100% Own Models · MIT &amp; Apache-2.0 Commercial Track · v2.4.0-web</span>
+          <span className="font-mono-tabular">100% Own Models · MIT &amp; Apache-2.0 Commercial Track · v2.5.0-web</span>
         </div>
       </div>
     </footer>

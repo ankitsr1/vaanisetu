@@ -4,7 +4,7 @@ import {
   SmartFrameScenarioSpec,
   drawScenarioCanvas,
   resolveScenarioAnchorTranslation,
-  resolveScenarioSubtitleTranslation,
+  resolveScenarioSubtitlePair,
 } from '../../data/smartFrameScenarios';
 import { usePlatform } from '../../context/usePlatform';
 import { SmartFrameAnalysisResponse, SmartFrameAnchor } from '../../lib/apiClient';
@@ -47,6 +47,7 @@ export function useSmartFrameHudController({
   const [pushedSubtitle, setPushedSubtitle] = useState<{
     scenarioId: string;
     lang: string;
+    srcTag: string;
     src: string;
     tx: string;
   } | null>(null);
@@ -67,48 +68,22 @@ export function useSmartFrameHudController({
     const timer = window.setTimeout(() => {
       const translateItems = async () => {
         try {
-          const pairs = await Promise.all(
-            scenario.anchors.map(async (anc) => {
-              if (anc.translations[code]) return [anc.anchor_id, anc.translations[code] as string] as const;
-              const res = await api.translateStudioText(
-                {
-                  text: anc.source_text,
-                  src_lang: 'en',
-                  target_lang: code,
-                  mode: 'translate',
-                  domain: 'general',
-                  tone: 'neutral',
-                },
-                controller.signal,
-              );
-              return [anc.anchor_id, res.output_text || anc.source_text] as const;
-            }),
-          );
-          const subRes = scenario.subtitleTranslations[code]
-            ? scenario.subtitleTranslations[code]
-            : (
-                await api.translateStudioText(
-                  {
-                    text: scenario.subtitleTurnSample,
-                    src_lang: 'en',
-                    target_lang: code,
-                    mode: 'translate',
-                    domain: 'general',
-                    tone: 'neutral',
-                  },
-                  controller.signal,
-                )
-              ).output_text;
-          if (!controller.signal.aborted) {
-            setLiveTranslatedPreview({
-              key: `${scenario.id}:${code}`,
-              anchors: Object.fromEntries(pairs),
-              subtitle: subRes || scenario.subtitleTurnSample,
-            });
-          }
-        } catch {
-          // Fallback remains clean scenario translation lookup
+        const pairs = await Promise.all(
+          scenario.anchors.map(async (anc) => {
+            if (anc.translations[code]) return [anc.anchor_id, anc.translations[code] as string] as const;
+            const res = await api.translateStudioText({ text: anc.source_text, src_lang: 'en', target_lang: code, mode: 'translate', domain: 'general', tone: 'neutral' }, controller.signal);
+            return [anc.anchor_id, res.output_text || anc.source_text] as const;
+          }),
+        );
+        const subRes =
+          scenario.subtitleTranslations[code] ||
+          (await api.translateStudioText({ text: scenario.subtitleTurnSample, src_lang: 'en', target_lang: code, mode: 'translate', domain: 'general', tone: 'neutral' }, controller.signal)).output_text;
+        if (!controller.signal.aborted) {
+          setLiveTranslatedPreview({ key: `${scenario.id}:${code}`, anchors: Object.fromEntries(pairs), subtitle: subRes || scenario.subtitleTurnSample });
         }
+      } catch {
+        // Fallback remains clean scenario translation lookup
+      }
       };
       void translateItems();
     }, 120);
@@ -118,14 +93,15 @@ export function useSmartFrameHudController({
     };
   }, [api, backendStatus, scenario, targetLang]);
 
+  const subtitlePair = resolveScenarioSubtitlePair(scenario, targetLang, langMeta);
   const defaultSubtitleTx =
     (liveTranslatedPreview?.key === previewKey && liveTranslatedPreview.subtitle) ||
-    resolveScenarioSubtitleTranslation(scenario, targetLang, langMeta);
+    subtitlePair.translatedText;
 
   const liveSubtitle =
     pushedSubtitle && pushedSubtitle.scenarioId === scenario.id && pushedSubtitle.lang === targetLang
-      ? { src: pushedSubtitle.src, tx: pushedSubtitle.tx }
-      : { src: scenario.subtitleTurnSample, tx: defaultSubtitleTx };
+      ? { srcTag: pushedSubtitle.srcTag, src: pushedSubtitle.src, tx: pushedSubtitle.tx }
+      : { srcTag: subtitlePair.sourceLangLabel, src: subtitlePair.sourceText, tx: defaultSubtitleTx };
 
   const previewAnchors: SmartFrameAnchor[] = scenario.anchors.map((a) => ({
     anchor_id: a.anchor_id,
@@ -251,6 +227,7 @@ export function useSmartFrameHudController({
           setPushedSubtitle({
             scenarioId: scenario.id,
             lang: targetLang,
+            srcTag: subtitlePair.sourceLangLabel,
             src: String(msg.src_text || ''),
             tx: String(msg.translated_text || ''),
           });
@@ -266,19 +243,33 @@ export function useSmartFrameHudController({
   };
 
   const triggerSubtitleTurn = () => {
+    const srcLangForWs =
+      targetLang.trim().toLowerCase() === 'en'
+        ? scenario.spokenIndicSourceForEn.langTag.startsWith('Telugu')
+          ? 'te'
+          : scenario.spokenIndicSourceForEn.langTag.startsWith('Tamil')
+            ? 'ta'
+            : 'hi'
+        : 'en';
     if (wsConnected && hudWsRef.current?.readyState === WebSocket.OPEN) {
       hudWsRef.current.send(
         JSON.stringify({
           type: 'subtitle_turn',
-          text: scenario.subtitleTurnSample,
-          src_lang: 'en',
+          text: subtitlePair.sourceText,
+          src_lang: srcLangForWs,
           speaker_label: bridgeRoomCode ? `Room ${bridgeRoomCode}` : 'Wearer Mic',
           speak: false,
         }),
       );
       return;
     }
-    setPushedSubtitle({ scenarioId: scenario.id, lang: targetLang, src: scenario.subtitleTurnSample, tx: defaultSubtitleTx });
+    setPushedSubtitle({
+      scenarioId: scenario.id,
+      lang: targetLang,
+      srcTag: subtitlePair.sourceLangLabel,
+      src: subtitlePair.sourceText,
+      tx: defaultSubtitleTx,
+    });
     onPushSyncLog('Q-Translate AI', `Simulated Q-Translate turn -> ${langLabel}`);
   };
 

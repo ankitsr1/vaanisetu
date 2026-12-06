@@ -404,10 +404,10 @@ export const VoiceAgentsPage: React.FC = () => {
       <div className="mb-6 flex flex-wrap gap-2">
         {(
           [
-            ['builder', '1. Auto-Build & Blueprints'],
-            ['graph', '2. Visual Graph Canvas'],
-            ['calls', '3. Web Call & Campaigns'],
-            ['insights', '4. Self-Improving Insights'],
+            ['builder', '1. Create Agent'],
+            ['graph', '2. Conversation Flow'],
+            ['calls', '3. Test Call & Campaigns'],
+            ['insights', '4. Call Analytics'],
           ] as Array<[AgentTab, string]>
         ).map(([id, label]) => (
           <button
@@ -429,9 +429,12 @@ export const VoiceAgentsPage: React.FC = () => {
       {tab === 'builder' && (
         <div className="grid gap-6 lg:grid-cols-2">
           <div className="vs-card p-6">
-            <h2 className="mb-3 text-lg font-extrabold" style={{ color: 'var(--ink-primary)' }}>
+            <h2 className="text-lg font-extrabold" style={{ color: 'var(--ink-primary)' }}>
               No-Code Auto-Build Voice Agent
             </h2>
+            <p className="mb-3 mt-1 text-xs" style={{ color: 'var(--ink-muted)' }}>
+              Describe what your agent should handle (e.g., booking OPD visits or checking loan KYC) and pick its primary language.
+            </p>
             <label htmlFor="agent-desc" className="mb-1.5 block text-xs font-bold" style={{ color: 'var(--ink-secondary)' }}>
               Describe Agent Behavior in Plain Language
             </label>
@@ -641,9 +644,14 @@ export const VoiceAgentsPage: React.FC = () => {
       {tab === 'graph' && (
         <div className="vs-card p-6">
           <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-lg font-extrabold" style={{ color: 'var(--ink-primary)' }}>
-              Visual Graph Flow ({selectedAgent?.name})
-            </h2>
+            <div>
+              <h2 className="text-lg font-extrabold" style={{ color: 'var(--ink-primary)' }}>
+                Visual Graph Flow ({selectedAgent?.name})
+              </h2>
+              <p className="mt-0.5 text-xs" style={{ color: 'var(--ink-muted)' }}>
+                Click any conversation state card below to inspect prompts and guardrails, or step through transitions.
+              </p>
+            </div>
             <button
               type="button"
               onClick={() => graphNodes.length > 0 && setActiveNodeIdx((i) => (i + 1) % graphNodes.length)}
@@ -703,9 +711,12 @@ export const VoiceAgentsPage: React.FC = () => {
       {tab === 'calls' && (
         <div className="grid gap-6 lg:grid-cols-2">
           <div className="vs-card p-6">
-            <h2 className="mb-3 text-lg font-extrabold" style={{ color: 'var(--ink-primary)' }}>
+            <h2 className="text-lg font-extrabold" style={{ color: 'var(--ink-primary)' }}>
               Live Interactive Browser Call &amp; Barge-In
             </h2>
+            <p className="mb-3 mt-1 text-xs" style={{ color: 'var(--ink-muted)' }}>
+              Place a test voice call directly from your browser or dispatch a TRAI-compliant CSV campaign.
+            </p>
             <div className="mb-4 flex flex-wrap gap-2">
               <button
                 type="button"
@@ -854,6 +865,9 @@ export const VoiceAgentsPage: React.FC = () => {
 
       {tab === 'insights' && (
         <div className="space-y-5">
+          <p className="text-xs font-medium" style={{ color: 'var(--ink-muted)' }}>
+            Track completed calls, uncached latency, and TRAI DND compliance across every live voice agent run.
+          </p>
           <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
             {[
               ['Tracked Calls', liveInsights.totalExecutions, 'var(--ink-primary)'],

@@ -26,6 +26,7 @@ export interface SmartFrameScenarioSpec {
   hometownHint: string;
   quickQuestion: string;
   subtitleTurnSample: string;
+  spokenIndicSourceForEn: { langTag: string; text: string };
   subtitleTranslations: Partial<Record<string, string>>;
   detectedObjects: Array<{ object_id: string; label: string; confidence: number; bbox: [number, number, number, number] }>;
   anchors: PreviewAnchorItem[];
@@ -33,18 +34,28 @@ export interface SmartFrameScenarioSpec {
   lensTint: string;
 }
 
+export const WEARABLE_QUICK_CHIPS: Array<{ label: string; question: string }> = [
+  { label: 'Is this panel safe?', question: 'Is this 415V panel safe to reset right now?' },
+  { label: 'Read dosage & expiry', question: 'What tablet dosage and expiry is shown?' },
+  { label: 'Which platform?', question: 'Which platform and gate route is displayed?' },
+];
+
 export const SMART_FRAME_SCENARIOS: SmartFrameScenarioSpec[] = [
   {
     id: 'industrial',
-    shortLabel: 'Industrial Panel v4',
+    shortLabel: 'Industrial',
     badge: 'INDUSTRIAL · SAFETY SOP',
     title: 'Industrial Maintenance & Safety Copilot',
     subtitle:
       'Q-Vision locks onto breaker panels & pressure gauges while Q-AR Nexus overlays safety SOP warnings and spoken instructions in Gujarati, Hindi, Marathi, or Tamil.',
     defaultLang: 'gu',
     hometownHint: 'Ahmedabad',
-    quickQuestion: 'Is this 415V panel safe to reset right now?',
+    quickQuestion: 'Is this panel safe?',
     subtitleTurnSample: 'Main breaker isolated; wait thirty seconds before resetting relay B2.',
+    spokenIndicSourceForEn: {
+      langTag: 'Hindi · Auto-LID',
+      text: 'मेन ब्रेकर बंद कर दिया गया है; रिले B2 रीसेट करने से पहले तीस सेकंड रुकें।',
+    },
     subtitleTranslations: {
       en: 'Main breaker isolated; wait thirty seconds before resetting relay B2.',
       hi: 'मेन ब्रेकर अलग है; रिले B2 रीसेट करने से पहले तीस सेकंड रुकें।',
@@ -72,7 +83,7 @@ export const SMART_FRAME_SCENARIOS: SmartFrameScenarioSpec[] = [
           hi: 'सावधानी: 415V 3-फ़ेज़ मेन ब्रेकर · लॉकआउट अलग करें',
           gu: 'સાવચેતી: 415V 3-ફેઝ મેઈન બ્રેકર · લોકઆઉટ અલગ કરો',
           ta: 'எச்சரிக்கை: 415V 3-கட்ட பிரேக்கர் · லாக்அவுட் செய்யவும்',
-          te: 'జాగ్రత్త: 415V 3-ఫేజ్ మెయిన్ బ్రేకర్ · లాకౌట్ వేరు చేయండి',
+          te: 'జాగ్రత్త: 415V 3-ఫేజ్ మెయిన్ బ్రೇಕర్ · లాకౌట్ వేరు చేయండి',
           mr: 'सावधान: 415V 3-फेज मेन ब्रेकर · लॉकआउट वेगळे करा',
           bn: 'সতর্কতা: 415V 3-ফেজ মেইন ব্রেকার · লকআউট আলাদা করুন',
           kn: 'ಎಚ್ಚರಿಕೆ: 415V 3-ಫೇಸ್ ಮೇನ್ ಬ್ರೇಕರ್ · ಲಾಕ್‌ಔಟ್ ಬೇರ್ಪಡಿಸಿ',
@@ -99,15 +110,19 @@ export const SMART_FRAME_SCENARIOS: SmartFrameScenarioSpec[] = [
   },
   {
     id: 'medical_opd',
-    shortLabel: 'Hospital OPD Rounds',
+    shortLabel: 'Hospital OPD',
     badge: 'HEALTHCARE · 0 B DPDP',
     title: 'Hands-Free Hospital OPD & Surgical Rounds',
     subtitle:
       'Projects live subtitles across regional patient dialects while masking Aadhaar/phone numbers BEFORE scanning Rx slips & medication bottles in the doctor’s FOV.',
     defaultLang: 'ta',
     hometownHint: 'Madurai',
-    quickQuestion: 'What tablet dosage and frequency is prescribed on this slip?',
+    quickQuestion: 'Read dosage & expiry',
     subtitleTurnSample: 'Take Paracetamol 650 mg twice daily after meals for three days.',
+    spokenIndicSourceForEn: {
+      langTag: 'Tamil · Auto-LID',
+      text: 'மூன்று நாட்களுக்கு உணவுக்குப் பிறகு தினமும் இருமுறை பாராசிட்டமால் 650 மி.கி சாப்பிடுங்கள்.',
+    },
     subtitleTranslations: {
       en: 'Take Paracetamol 650 mg twice daily after meals for three days.',
       hi: 'तीन दिनों तक भोजन के बाद दिन में दो बार पैरासिटामोल 650 मिग्रा लें।',
@@ -154,15 +169,19 @@ export const SMART_FRAME_SCENARIOS: SmartFrameScenarioSpec[] = [
   },
   {
     id: 'railway_signage',
-    shortLabel: 'Railway & Highway Sign',
+    shortLabel: 'Railway Sign',
     badge: 'WAYFINDING · 22 LANGS',
     title: 'Smart Railway, Airport & Highway Signage Translator',
     subtitle:
       'Translates station boards, toll gantries, and metro directions inline over real geometry into the traveler’s hometown script with spoken turn-by-turn cues.',
     defaultLang: 'te',
     hometownHint: 'Hyderabad',
-    quickQuestion: 'Which platform is Chennai Express departing from?',
+    quickQuestion: 'Which platform?',
     subtitleTurnSample: 'Proceed to Platform 4 via the northern foot overbridge toward coach B3.',
+    spokenIndicSourceForEn: {
+      langTag: 'Telugu · Auto-LID',
+      text: 'కోచ్ B3 కోసం ఉత్తర ఫుట్ ఓవర్‌బ్రిడ్జ్ మీదుగా ప్లాట్‌ఫారమ్ 4 కి వెళ్లండి.',
+    },
     subtitleTranslations: {
       en: 'Proceed to Platform 4 via the northern foot overbridge toward coach B3.',
       hi: 'कोच B3 के लिए उत्तरी फुट ओवरब्रिज से प्लेटफ़ॉर्म 4 पर जाएं।',
@@ -206,15 +225,19 @@ export const SMART_FRAME_SCENARIOS: SmartFrameScenarioSpec[] = [
   },
   {
     id: 'retail_accessibility',
-    shortLabel: 'Medicine / Price Strip',
+    shortLabel: 'Medicine Strip',
     badge: 'ACCESSIBILITY · RPWD VOICE',
     title: 'Live Counter, Medicine Strip & Expiry Inspector',
     subtitle:
       'Instant edge OCR + MRP/expiry verification + 24 kHz voice read-aloud built for low-vision citizens, pharmacies, and village banking counters.',
     defaultLang: 'hi',
     hometownHint: 'Kanpur',
-    quickQuestion: 'What is the expiry date and MRP on this medicine strip?',
+    quickQuestion: 'Read dosage & expiry',
     subtitleTurnSample: 'Amoxicillin 500 mg strip costs 148 rupees and expires November 2027.',
+    spokenIndicSourceForEn: {
+      langTag: 'Hindi · Auto-LID',
+      text: 'एमोक्सिसिलिन 500 मिग्रा स्ट्रिप 148 रुपये की है और नवंबर 2027 में समाप्त होती है।',
+    },
     subtitleTranslations: {
       en: 'Amoxicillin 500 mg strip costs 148 rupees and expires November 2027.',
       hi: 'एमोक्सिसिलिन 500 मिग्रा स्ट्रिप की कीमत 148 रुपये है और समाप्ति नवंबर 2027 है।',
@@ -255,15 +278,19 @@ export const SMART_FRAME_SCENARIOS: SmartFrameScenarioSpec[] = [
   },
   {
     id: 'logistics_warehouse',
-    shortLabel: 'Logistics GST Picking',
+    shortLabel: 'GST Logistics',
     badge: 'WAREHOUSE · GSTIN CHECK',
     title: 'Wearable AI Agent Mesh for Field Logistics',
     subtitle:
       'Hands-free GST invoice & lorry receipt (LR) verification with automatic Mod-36 GSTIN validation and regional voice dispatch confirmation.',
     defaultLang: 'mr',
     hometownHint: 'Pune',
-    quickQuestion: 'Validate the GSTIN and dispatch bay on this waybill.',
+    quickQuestion: 'Check GSTIN & dispatch bay',
     subtitleTurnSample: 'Supplier GSTIN verified; move pallet 88412 to Pune dispatch bay B7.',
+    spokenIndicSourceForEn: {
+      langTag: 'Marathi · Auto-LID',
+      text: 'पुरवठादार GSTIN तपासले आहे; पॅलेट 88412 पुणे रवानगी बे B7 वर हलवा.',
+    },
     subtitleTranslations: {
       en: 'Supplier GSTIN verified; move pallet 88412 to Pune dispatch bay B7.',
       hi: 'आपूर्तिकर्ता GSTIN सत्यापित; पैलेट 88412 को पुणे डिस्पैच बे B7 पर भेजें।',
@@ -303,15 +330,19 @@ export const SMART_FRAME_SCENARIOS: SmartFrameScenarioSpec[] = [
   },
   {
     id: 'conference_captions',
-    shortLabel: 'Conference AR Captions',
+    shortLabel: 'Conference',
     badge: 'BRIDGE ROOM · 8 SPEAKERS',
     title: 'Multilingual Diplomatic & Conference Glass Captioning',
     subtitle:
       'Pairs Smart AI Frame with VaaniSetu QR Bridge Rooms (VS-XXXX) to render speaker-diarized live HUD subtitles for up to 8 speakers with O(1) language dedup.',
     defaultLang: 'hi',
     hometownHint: 'New Delhi',
-    quickQuestion: 'Summarize the active speaker action items in Hindi.',
+    quickQuestion: 'Summarize action items',
     subtitleTurnSample: 'Ministry delegates approved open-weights sovereign edge deployment for Q3.',
+    spokenIndicSourceForEn: {
+      langTag: 'Hindi · Auto-LID',
+      text: 'मंत्रालय के प्रतिनिधियों ने तीसरी तिमाही के लिए स्वदेशी एज परिनियोजन को स्वीकृति दी है।',
+    },
     subtitleTranslations: {
       en: 'Ministry delegates approved open-weights sovereign edge deployment for Q3.',
       hi: 'मंत्रालय के प्रतिनिधियों ने तीसरी तिमाही के लिए ओपन-वेट्स एज परिनियोजन को मंजूरी दी।',
@@ -362,15 +393,27 @@ export function resolveScenarioAnchorTranslation(
   return `${formatLanguageDisplayName(langMeta)}: ${anchor.source_text}`;
 }
 
-export function resolveScenarioSubtitleTranslation(
+export function resolveScenarioSubtitlePair(
   scenario: SmartFrameScenarioSpec,
   targetLang: string,
   langMeta: LanguageMeta,
-): string {
+): { sourceLangLabel: string; sourceText: string; translatedText: string } {
   const code = targetLang.trim().toLowerCase();
-  if (scenario.subtitleTranslations[code]) return scenario.subtitleTranslations[code] as string;
-  if (code === 'en') return scenario.subtitleTurnSample;
-  return `${formatLanguageDisplayName(langMeta)}: ${scenario.subtitleTurnSample}`;
+  if (code === 'en') {
+    return {
+      sourceLangLabel: scenario.spokenIndicSourceForEn.langTag,
+      sourceText: scenario.spokenIndicSourceForEn.text,
+      translatedText: scenario.subtitleTranslations.en || scenario.subtitleTurnSample,
+    };
+  }
+  const translatedText =
+    scenario.subtitleTranslations[code] ||
+    `${formatLanguageDisplayName(langMeta)}: ${scenario.subtitleTurnSample}`;
+  return {
+    sourceLangLabel: 'English · Auto-LID',
+    sourceText: scenario.subtitleTurnSample,
+    translatedText,
+  };
 }
 
 export function getSmartFrameScenario(id: string): SmartFrameScenarioSpec {
@@ -399,7 +442,6 @@ export function drawScenarioCanvas(canvas: HTMLCanvasElement, scenario: SmartFra
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, w, h);
 
-  // Subtle calibration grid
   ctx.strokeStyle = 'rgba(148, 163, 184, 0.11)';
   ctx.lineWidth = 1;
   for (let gx = 48; gx < w; gx += 64) {
@@ -415,7 +457,6 @@ export function drawScenarioCanvas(canvas: HTMLCanvasElement, scenario: SmartFra
     ctx.stroke();
   }
 
-  // Cohesive brushed dark-steel optical signboard panel (zero blinding white slab, 12.5:1 OCR contrast)
   const cardX = Math.round(w * 0.08);
   const cardY = Math.round(h * 0.14);
   const cardW = Math.round(w * 0.80);
