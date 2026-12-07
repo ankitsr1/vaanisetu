@@ -18,6 +18,10 @@ import {
 } from './smartFrameHudHelpers';
 import { SmartFrameScenarioStrip } from './SmartFramePillarTabs';
 import { SmartGlasses3DFrame } from './SmartGlasses3DFrame';
+import { DocProcessingProgressBar, DocProgressStage } from '../doc/DocProcessingProgressBar';
+import { DocStructuredExtractCard } from '../doc/DocStructuredExtractCard';
+
+type QVisionAnalysis = SmartFrameAnalysisResponse & Record<string, any>;
 
 interface QVisionPillarPanelProps {
   scenario: SmartFrameScenarioSpec;
@@ -44,11 +48,16 @@ export const QVisionPillarPanel: React.FC<QVisionPillarPanelProps> = ({
   const streamRef = useRef<MediaStream | null>(null);
 
   const [cameraActive, setCameraActive] = useState(false);
-  const [redactPii, setRedactPii] = useState(true);
+  const [redactPii, setRedactPii] = useState(false);
+  const [translateEnabled, setTranslateEnabled] = useState(false);
   const [scanning, setScanning] = useState(false);
+  const [progressStage, setProgressStage] = useState<DocProgressStage>('uploading');
+  const [progressPct, setProgressPct] = useState<number>(0);
+  const [progressCompleted, setProgressCompleted] = useState(false);
   const [selectedObjId, setSelectedObjId] = useState<string>('');
   const [uploadedPreviewUrl, setUploadedPreviewUrl] = useState<string>('');
   const [uploadedFile, setUploadedFile] = useState<File | null>(null);
+  const qAnalysis = analysis as QVisionAnalysis | null;
 
   const langMeta = getLanguageMeta(targetLang);
   const langName = formatLanguageDisplayName(langMeta);
@@ -133,8 +142,10 @@ export const QVisionPillarPanel: React.FC<QVisionPillarPanelProps> = ({
     void runScan(file);
   };
 
-  const activeAnchors = analysis?.ocr_anchors ?? previewAnchors;
-  const activeObjects = analysis?.objects ?? scenario.detectedObjects;
+  const activeAnchors = qAnalysis?.text_anchors ?? qAnalysis?.ocr_anchors ?? previewAnchors;
+  const activeObjects = qAnalysis?.detected_objects ?? qAnalysis?.objects ?? scenario.detectedObjects;
+  const previewSrc = qAnalysis?.cropped_preview_b64 || uploadedPreviewUrl;
+  const groundingText = qAnalysis?.contextual_grounding?.safety_summary || localizedInsight;
 
   return (
     <div data-testid="qvision-pillar-panel" className="vs-card p-6">
@@ -156,8 +167,11 @@ export const QVisionPillarPanel: React.FC<QVisionPillarPanelProps> = ({
             <Upload className="h-3.5 w-3.5" /> Upload Photo
             <input type="file" accept="image/*" className="hidden" onChange={handleUploadChange} />
           </label>
-          <button type="button" onClick={() => setRedactPii((v) => !v)} className="inline-flex items-center gap-1 rounded-full border px-3 py-1.5 text-xs font-bold" style={{ backgroundColor: redactPii ? 'var(--brand-emerald-soft)' : 'var(--bg-subtle)', borderColor: redactPii ? 'var(--brand-emerald)' : 'var(--border-hairline)', color: redactPii ? 'var(--brand-emerald)' : 'var(--ink-muted)' }}>
-            <ShieldCheck className="h-3.5 w-3.5" /> Privacy: Mask PII
+          <button type="button" data-testid="qvision-pii-toggle" onClick={() => setRedactPii((v) => !v)} className="inline-flex items-center gap-1 rounded-full border px-3 py-1.5 text-xs font-bold" style={{ backgroundColor: redactPii ? 'var(--brand-emerald-soft)' : 'var(--bg-subtle)', borderColor: redactPii ? 'var(--brand-emerald)' : 'var(--border-hairline)', color: redactPii ? 'var(--brand-emerald)' : 'var(--ink-muted)' }}>
+            <ShieldCheck className="h-3.5 w-3.5" /> Mask PII: {redactPii ? 'ON' : 'OFF'}
+          </button>
+          <button type="button" data-testid="qvision-translate-toggle" onClick={() => setTranslateEnabled((v) => !v)} className="inline-flex items-center gap-1 rounded-full border px-3 py-1.5 text-xs font-bold" style={{ backgroundColor: translateEnabled ? 'var(--brand-blue-soft)' : 'var(--bg-subtle)', borderColor: translateEnabled ? 'var(--brand-blue)' : 'var(--border-hairline)', color: translateEnabled ? 'var(--brand-blue)' : 'var(--ink-muted)' }}>
+            Translate: {translateEnabled ? `ON (${langName})` : 'OFF (English)'}
           </button>
           <button type="button" data-testid="qvision-scan-btn" onClick={() => void runScan()} disabled={scanning} className="inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-bold text-white" style={{ backgroundColor: 'var(--brand-saffron)' }}>
             <ScanLine className="h-3.5 w-3.5" /> {scanning ? 'Scanning...' : 'Scan & Translate Scene'}
@@ -175,6 +189,19 @@ export const QVisionPillarPanel: React.FC<QVisionPillarPanelProps> = ({
         }}
       />
 
+      {(scanning || progressCompleted) && (
+        <div className="mb-4">
+          <DocProcessingProgressBar
+            active={scanning}
+            completed={progressCompleted}
+            fileName={uploadedFile?.name || 'scene.jpg'}
+            stage={progressStage}
+            serverPercent={progressPct}
+            onDismiss={() => setProgressCompleted(false)}
+          />
+        </div>
+      )}
+
       <div className="grid gap-5 lg:grid-cols-[1.2fr_0.8fr]">
         <SmartGlasses3DFrame
           pillar="q-vision"
@@ -182,11 +209,11 @@ export const QVisionPillarPanel: React.FC<QVisionPillarPanelProps> = ({
           enable3D={use3D}
           isLiveCamera={cameraActive}
           isActiveStream={scanning}
-          statusBadge={analysis ? `${analysis.ocr_engine} · ${Math.round(analysis.stage_ms.total_ms)} ms` : '0 AGPL · RAM-Only'}
+          statusBadge={qAnalysis ? `${qAnalysis.ocr_engine ?? 'unified_doc_ai'} · ${Math.round(qAnalysis.stage_ms?.total_ms ?? 0)} ms` : '0 AGPL · RAM-Only'}
         >
           <div className="relative aspect-[16/9] overflow-hidden rounded-xl bg-[#091122]">
-            {uploadedPreviewUrl ? (
-              <img src={uploadedPreviewUrl} alt="Uploaded scene preview" className="h-full w-full object-contain" />
+            {previewSrc ? (
+              <img src={previewSrc} alt="Uploaded scene preview" className="h-full w-full object-contain" />
             ) : (
               <>
                 <video ref={videoRef} muted playsInline className={`h-full w-full object-cover ${cameraActive ? 'block' : 'hidden'}`} />
@@ -237,12 +264,26 @@ export const QVisionPillarPanel: React.FC<QVisionPillarPanelProps> = ({
           <div data-testid="qvision-contextual-insight" className="rounded-xl border p-3.5 text-xs" style={{ backgroundColor: 'var(--brand-saffron-soft)', borderColor: 'var(--brand-saffron)' }}>
             <div className="mb-1 flex items-center justify-between gap-2 text-[11px] font-extrabold uppercase tracking-wider" style={{ color: 'var(--brand-saffron)' }}>
               <span className="inline-flex items-center gap-1.5"><Sparkles className="h-3.5 w-3.5" /> Contextual Grounding</span>
-              <button type="button" onClick={() => void hearSignAloud(localizedInsight)} className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold" style={{ backgroundColor: 'var(--bg-surface)', color: 'var(--brand-saffron)' }}>
+              <button type="button" onClick={() => void hearSignAloud(groundingText)} className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold" style={{ backgroundColor: 'var(--bg-surface)', color: 'var(--brand-saffron)' }}>
                 <Volume2 className="h-3 w-3" /> Read Insight
               </button>
             </div>
-            <p className="indic-safe leading-relaxed font-semibold" style={{ color: 'var(--ink-primary)' }}>{localizedInsight}</p>
+            <p className="indic-safe leading-relaxed font-semibold" style={{ color: 'var(--ink-primary)' }}>{groundingText}</p>
           </div>
+
+          {qAnalysis?.extracted_data && (
+            <DocStructuredExtractCard
+              gpuOnline={backendStatus === 'live'}
+              onRetryGpu={() => void runScan()}
+              documentType={qAnalysis.document_type || 'document'}
+              extractedData={qAnalysis.extracted_data}
+              missingFields={qAnalysis.missing_fields || []}
+              cleanPlainText={qAnalysis.clean_plain_text}
+              droppedGarbageCount={qAnalysis.dropped_garbage_count || 0}
+              lowDpiNote={qAnalysis.low_dpi_note}
+              redacted={redactPii}
+            />
+          )}
 
           {showDevControls && analysis && (
             <div className="font-mono-tabular rounded-xl border p-3 text-[11px]" style={{ borderColor: 'var(--border-hairline)', color: 'var(--ink-muted)' }}>

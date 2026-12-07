@@ -163,6 +163,75 @@ def create_smart_frame_router(
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
 
+    @router.post("/analyze-frame-stream")
+    async def analyze_smart_frame_stream_endpoint(
+        request: Request,
+        image: UploadFile = File(...),  # noqa: B008
+        scenario_id: str = Form(default="industrial"),
+        target_lang: str = Form(default="en"),
+        translate_enabled: str = Form(default="false"),
+        pii_mask: str = Form(default="false"),
+    ) -> Any:
+        from fastapi.responses import StreamingResponse
+
+        from backend.pipeline.smart_frame_vision_bridge import (
+            MAX_QVISION_IMAGE_PIXELS,
+            run_unified_qvision_extraction,
+        )
+
+        _guard_http(request)
+        raw_bytes = await image.read()
+        if not raw_bytes:
+            raise HTTPException(status_code=400, detail="Empty image upload")
+
+        # Validate image dimensions upfront so 24MP+ bombs return 413/415 before streaming
+        import io as _io
+
+        from PIL import Image as _Image
+
+        try:
+            with _Image.open(_io.BytesIO(raw_bytes)) as opened:
+                w, h = opened.size
+                if w * h > MAX_QVISION_IMAGE_PIXELS:
+                    raise HTTPException(status_code=413, detail="Image exceeds 24 MP safety limit")
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise HTTPException(status_code=415, detail="Unsupported or corrupted image") from exc
+
+        tx_on = translate_enabled.strip().lower() in ("1", "true", "yes", "on")
+        mask_on = pii_mask.strip().lower() in ("1", "true", "yes", "on")
+        fname = image.filename or "frame.jpg"
+
+        async def _event_gen():
+            events: list[str] = []
+
+            def _cb(stage: str, pct: int, msg: str, extra: dict[str, Any] | None) -> None:
+                payload: dict[str, Any] = {
+                    "stage": stage,
+                    "percent": pct,
+                    "message": msg,
+                }
+                if extra is not None:
+                    payload["result"] = extra
+                events.append(f"data: {json.dumps(payload, ensure_ascii=False)}\n\n")
+
+            async with shared_gpu_sem:
+                await asyncio.to_thread(
+                    run_unified_qvision_extraction,
+                    image_bytes=raw_bytes,
+                    filename=fname,
+                    scenario_id=scenario_id,
+                    target_lang=target_lang,
+                    translate_enabled=tx_on,
+                    pii_mask=mask_on,
+                    progress_cb=_cb,
+                )
+            for ev in events:
+                yield ev
+
+        return StreamingResponse(_event_gen(), media_type="text/event-stream")
+
     @router.post("/agent-mesh")
     async def wearable_agent_mesh_endpoint(
         payload: WearableMeshRequest, request: Request

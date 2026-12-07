@@ -1638,4 +1638,54 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.2.0-web)', () => {
     expect(onDismiss).toHaveBeenCalledTimes(1);
     unmount();
   });
+
+  it('QVisionPillarPanel defaults Mask PII OFF, Translate OFF (English), and renders DocStructuredExtractCard', async () => {
+    const { QVisionPillarPanel } = await import('../components/smartframe/QVisionPillarPanel');
+    const { SMART_FRAME_SCENARIOS } = await import('../data/smartFrameScenarios');
+    const { PlatformProvider } = await import('../context/PlatformContext');
+    const mockAnalysis = {
+      status: 'ok',
+      scenario_id: 'industrial',
+      engine: 'glm_ocr_http',
+      latency_ms: 48,
+      document_type: 'pan_card',
+      extracted_data: {
+        pan_number: 'GKEPD5429N',
+        holder_name: 'SURUCHI DAS',
+        father_name: 'NANPI DAS',
+        date_of_birth: '01/02/1960',
+      },
+      missing_fields: [],
+      clean_plain_text: 'Document Category: ID PAN\nPan Number: GKEPD5429N\nHolder Name: SURUCHI DAS',
+      dropped_garbage_count: 5,
+      auto_cropped: true,
+      detected_objects: [{ object_id: 'pan-1', label: 'PAN Card', confidence: 0.96, bbox: [0.1, 0.1, 0.9, 0.9] }],
+      text_anchors: [],
+      contextual_grounding: {
+        safety_summary: 'PAN Card verified for SURUCHI DAS (GKEPD5429N).',
+        workflow_tip: 'Verify DOB 01/02/1960 against KYC record.',
+      },
+    } as unknown as import('../lib/apiClient').SmartFrameAnalysisResponse;
+
+    const { unmount } = render(
+      <PlatformProvider>
+        <QVisionPillarPanel
+          scenario={SMART_FRAME_SCENARIOS[0]}
+          onSelectScenario={vi.fn()}
+          targetLang="ta"
+          analysis={mockAnalysis}
+          onAnalysisResult={vi.fn()}
+          onPushSyncLog={vi.fn()}
+          showDevControls={false}
+        />
+      </PlatformProvider>,
+    );
+
+    const translateBtn = screen.getByTestId('qvision-translate-toggle');
+    expect(translateBtn.textContent).toContain('OFF');
+    expect(screen.getByTestId('qvision-pii-toggle').textContent).toContain('OFF');
+    expect(screen.getAllByText(/GKEPD5429N/).length).toBeGreaterThanOrEqual(2);
+    expect(screen.queryByText(/415V/i)).not.toBeInTheDocument();
+    unmount();
+  });
 });
