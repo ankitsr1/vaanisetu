@@ -570,6 +570,12 @@ export class VaaniApiClient {
       translate: boolean;
       forceAutoCrop?: boolean;
       signal?: AbortSignal;
+      onStage?: (stageEv: {
+        stage?: string;
+        percent?: number;
+        message?: string;
+        elapsed_ms?: number;
+      }) => void;
     },
     onPage?: (pageEv: {
       page: number;
@@ -648,7 +654,16 @@ export class VaaniApiClient {
           for (const block of parts) {
             const parsed = parseSseBlock(block);
             if (!parsed) continue;
-            if (parsed.eventName === 'page') {
+            if (parsed.eventName === 'stage') {
+              opts.onStage?.(
+                parsed.dataObj as {
+                  stage?: string;
+                  percent?: number;
+                  message?: string;
+                  elapsed_ms?: number;
+                },
+              );
+            } else if (parsed.eventName === 'page') {
               onPage?.(parsed.dataObj as Parameters<NonNullable<typeof onPage>>[0]);
             } else if (parsed.eventName === 'error') {
               throw new Error(String(parsed.dataObj.detail || 'Streaming document error'));
@@ -660,7 +675,16 @@ export class VaaniApiClient {
         }
         if (buffer.trim()) {
           const tail = parseSseBlock(buffer);
-          if (tail?.eventName === 'complete') finalResult = tail.dataObj;
+          if (tail?.eventName === 'stage') {
+            opts.onStage?.(
+              tail.dataObj as {
+                stage?: string;
+                percent?: number;
+                message?: string;
+                elapsed_ms?: number;
+              },
+            );
+          } else if (tail?.eventName === 'complete') finalResult = tail.dataObj;
           else if (tail?.eventName === 'error') {
             throw new Error(String(tail.dataObj.detail || 'Streaming document error'));
           }

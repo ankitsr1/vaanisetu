@@ -5,6 +5,10 @@ import { usePlatform } from '../context/usePlatform';
 import { isAbortError } from '../lib/apiClient';
 import { preprocessImageForOcr } from '../lib/imagePreprocess';
 import { DocBBoxField, DocResultAndExportPanel } from '../components/doc/DocResultAndExportPanel';
+import {
+  DocProcessingProgressBar,
+  DocProgressStage,
+} from '../components/doc/DocProcessingProgressBar';
 import { MissingFieldDetail } from '../components/doc/DocStructuredExtractCard';
 import { DocumentCategoryItem, DynamicCategoryBar } from '../components/doc/DynamicCategoryBar';
 import {
@@ -148,13 +152,43 @@ export const DocumentAiPage: React.FC = () => {
   const activeDocReqRef = useRef<AbortController | null>(null);
   const speakAbortRef = useRef<AbortController | null>(null);
   const fileDropTokenRef = useRef(0);
+  const progressRunSeqRef = useRef(0);
+  const progressTimersRef = useRef<number[]>([]);
+  const [progressState, setProgressState] = useState<{
+    runKey: number;
+    stage: DocProgressStage;
+    message: string;
+    serverPercent: number | null;
+  }>({
+    runKey: 0,
+    stage: 'uploading',
+    message: 'Uploading & validating in RAM...',
+    serverPercent: null,
+  });
+
+  const clearProgressTimers = useCallback(() => {
+    for (const id of progressTimersRef.current) {
+      window.clearTimeout(id);
+    }
+    progressTimersRef.current = [];
+  }, []);
+
+  const handleCancelProcessing = useCallback(() => {
+    clearProgressTimers();
+    activeDocReqRef.current?.abort();
+    activeDocReqRef.current = null;
+    setLoading(false);
+    setPillarBanner('Extraction cancelled cleanly.');
+    toast('Document extraction cancelled.');
+  }, [clearProgressTimers, toast]);
 
   useEffect(() => {
     return () => {
+      clearProgressTimers();
       activeDocReqRef.current?.abort();
       speakAbortRef.current?.abort();
     };
-  }, []);
+  }, [clearProgressTimers]);
 
   useEffect(() => {
     return () => {
@@ -172,12 +206,18 @@ export const DocumentAiPage: React.FC = () => {
       .then((res) => {
         if (!ctrl.signal.aborted && Array.isArray(res.categories) && res.categories.length > 0) {
           setCategories(
-            res.categories.map((c) => ({
-              slug: String(c.slug || ''),
-              label: String(c.label || ''),
-              is_builtin: Boolean(c.is_builtin),
-              usage_count: Number(c.usage_count ?? 0),
-            })),
+            res.categories
+              .filter(
+                (c) =>
+                  String(c.slug || '').toLowerCase() !== 'general_document' &&
+                  String(c.label || '').trim().toLowerCase() !== 'general document',
+              )
+              .map((c) => ({
+                slug: String(c.slug || ''),
+                label: String(c.label || ''),
+                is_builtin: Boolean(c.is_builtin),
+                usage_count: Number(c.usage_count ?? 0),
+              })),
           );
         }
       })
@@ -376,26 +416,32 @@ export const DocumentAiPage: React.FC = () => {
               : TEMPLATES_12.some((t) => t.toLowerCase() === chosenCategory.toLowerCase());
           const usageCount = Number(resolvedCatRaw?.usage_count ?? 1);
 
-          setCategories((prev) => {
-            const existsIdx = prev.findIndex(
-              (c) =>
-                c.slug === catSlug ||
-                c.label.toLowerCase() === chosenCategory.toLowerCase(),
-            );
-            const item: DocumentCategoryItem = {
-              slug: catSlug,
-              label: chosenCategory,
-              is_builtin: isBuiltin,
-              usage_count: usageCount,
-              is_newly_created: isNew,
-            };
-            if (existsIdx >= 0) {
-              return prev.map((c, idx) => (idx === existsIdx ? { ...c, ...item } : c));
-            }
-            return [...prev, item];
-          });
-          setAutoCreatedCategory(isNew ? chosenCategory : null);
-          setSelectedTemplate(chosenCategory);
+          const isGenericFallback =
+            catSlug === 'general_document' || chosenCategory.toLowerCase() === 'general document';
+          if (!isGenericFallback) {
+            setCategories((prev) => {
+              const existsIdx = prev.findIndex(
+                (c) =>
+                  c.slug === catSlug ||
+                  c.label.toLowerCase() === chosenCategory.toLowerCase(),
+              );
+              const item: DocumentCategoryItem = {
+                slug: catSlug,
+                label: chosenCategory,
+                is_builtin: isBuiltin,
+                usage_count: usageCount,
+                is_newly_created: isNew,
+              };
+              if (existsIdx >= 0) {
+                return prev.map((c, idx) => (idx === existsIdx ? { ...c, ...item } : c));
+              }
+              return [...prev, item];
+            });
+            setAutoCreatedCategory(isNew ? chosenCategory : null);
+            setSelectedTemplate(chosenCategory);
+          } else {
+            setAutoCreatedCategory(null);
+          }
         }
       }
       const croppedPreview =
@@ -660,16 +706,47 @@ export const DocumentAiPage: React.FC = () => {
     const textPayload = fileToSend ? mdStateRef.current.extracted : activeSourceText;
 
     if (backendStatus === 'live') {
+      clearProgressTimers();
+      const nextRunKey = ++progressRunSeqRef.current;
+      const lowerName = fileToSend?.name.toLowerCase() ?? '';
+      const useSse =
+        nextPillar === 'parse' &&
+        Boolean(fileToSend) &&
+        (lowerName.endsWith('.pdf') ||
+          lowerName.endsWith('.zip') ||
+          /\.(png|jpe?g|webp|bmp|tiff?|gif)$/i.test(lowerName)) &&
+        typeof api.processDocumentStream === 'function';
+
+      setProgressState({
+        runKey: nextRunKey,
+        stage: 'uploading',
+        message: fileToSend
+          ? `Uploading & validating ${fileToSend.name} in RAM...`
+          : `Running ${nextPillar.toUpperCase()} pipeline on Live AI...`,
+        serverPercent: useSse ? 16 : null,
+      });
       setLoading(true);
       setPillarBanner(`Running ${nextPillar.toUpperCase()} pipeline on Live AI...`);
-      try {
-        const lowerName = fileToSend?.name.toLowerCase() ?? '';
-        const useSse =
-          nextPillar === 'parse' &&
-          Boolean(fileToSend) &&
-          (lowerName.endsWith('.pdf') || lowerName.endsWith('.zip')) &&
-          typeof api.processDocumentStream === 'function';
 
+      if (!useSse) {
+        const stageSteps: Array<[number, DocProgressStage, string]> = [
+          [220, 'enhancing', 'Auto-cropping borders & enhancing 15-30 DPI clarity...'],
+          [750, 'ocr', 'Running GPU RapidOCR & spatial BBox anchor binding...'],
+          [1450, 'vlm_verify', 'Running glm-ocr:q8_0 consensus verification...'],
+          [2600, 'finalizing', 'Finalizing Clean Text, JSON & missing-field checks...'],
+        ];
+        for (const [delayMs, st, msg] of stageSteps) {
+          const tid = window.setTimeout(() => {
+            if (reqCtrl.signal.aborted || activeDocReqRef.current !== reqCtrl) return;
+            setProgressState((prev) =>
+              prev.runKey === nextRunKey ? { ...prev, stage: st, message: msg } : prev,
+            );
+          }, delayMs);
+          progressTimersRef.current.push(tid);
+        }
+      }
+
+      try {
         const res = useSse && fileToSend
           ? await api.processDocumentStream(
               fileToSend,
@@ -680,6 +757,31 @@ export const DocumentAiPage: React.FC = () => {
                 translate: translateDoc,
                 forceAutoCrop,
                 signal: reqCtrl.signal,
+                onStage: (stageEv) => {
+                  if (reqCtrl.signal.aborted || activeDocReqRef.current !== reqCtrl) return;
+                  const s = stageEv.stage;
+                  const validStage: DocProgressStage =
+                    s === 'uploading' ||
+                    s === 'enhancing' ||
+                    s === 'ocr' ||
+                    s === 'vlm_verify' ||
+                    s === 'finalizing'
+                      ? s
+                      : 'ocr';
+                  setProgressState((prev) =>
+                    prev.runKey === nextRunKey
+                      ? {
+                          ...prev,
+                          stage: validStage,
+                          message: String(stageEv.message || prev.message),
+                          serverPercent:
+                            typeof stageEv.percent === 'number'
+                              ? stageEv.percent
+                              : prev.serverPercent,
+                        }
+                      : prev,
+                  );
+                },
               },
               (pageEv) => {
                 if (reqCtrl.signal.aborted) return;
@@ -726,6 +828,7 @@ export const DocumentAiPage: React.FC = () => {
               },
             );
         if (reqCtrl.signal.aborted || activeDocReqRef.current !== reqCtrl) return;
+        clearProgressTimers();
         const banner = applyBackendPillarResult(nextPillar, res, sample, Boolean(fileToSend), targetFileSig);
         toast(banner);
         if (activeDocReqRef.current === reqCtrl) {
@@ -733,6 +836,7 @@ export const DocumentAiPage: React.FC = () => {
         }
         return;
       } catch (err) {
+        clearProgressTimers();
         if (reqCtrl.signal.aborted || activeDocReqRef.current !== reqCtrl || isAbortError(err)) {
           return;
         }
@@ -752,6 +856,7 @@ export const DocumentAiPage: React.FC = () => {
         }
       }
       if (reqCtrl.signal.aborted || activeDocReqRef.current !== reqCtrl) return;
+      clearProgressTimers();
       setLoading(false);
     }
 
@@ -1090,6 +1195,17 @@ export const DocumentAiPage: React.FC = () => {
           setAutoCreatedCategory(null);
           loadSample(lbl);
         }}
+      />
+
+      {/* Interactive 5-Stage Live Progress Bar */}
+      <DocProcessingProgressBar
+        active={loading}
+        runKey={progressState.runKey}
+        fileName={lastFile?.name}
+        stage={progressState.stage}
+        statusMessage={progressState.message}
+        serverPercent={progressState.serverPercent}
+        onCancel={handleCancelProcessing}
       />
 
       <div className="grid gap-6 lg:grid-cols-2">

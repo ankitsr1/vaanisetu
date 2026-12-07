@@ -54,6 +54,12 @@ from backend.pipeline.doc_id_name_recovery import (
     encode_cropped_preview_data_url,
     recover_multi_id_names_and_fields,
 )
+from backend.pipeline.doc_spatial_verifier import (
+    is_valid_person_name,
+    reconcile_ocr_and_vlm_names,
+    resolve_pan_names_spatially,
+    should_force_vlm_verification,
+)
 from backend.pipeline.image_enhancer import enhance_document_image
 from backend.pipeline.indian_validators import run_indian_validation_suite
 from backend.pipeline.interfaces import BaseMT, BaseTTS
@@ -1550,7 +1556,7 @@ def _route_openai_vlm_endpoint(
     *,
     image: Image.Image,
     category: str,
-    timeout_s: float = 20.0,
+    timeout_s: float = 28.0,
     deadline: float | None = None,
 ) -> dict[str, Any] | None:
     """Stage 2 pluggable structured-JSON HTTP VLM caller with bounded GPU concurrency."""
@@ -1605,7 +1611,7 @@ def _route_openai_vlm_endpoint(
         return None
 
     prepped = image.copy()
-    prepped.thumbnail((896, 896), Image.Resampling.LANCZOS)
+    prepped.thumbnail((768, 768), Image.Resampling.LANCZOS)
     buf = io.BytesIO()
     prepped.save(buf, format="JPEG", quality=88)
     b64_img = base64.b64encode(buf.getvalue()).decode("ascii")
@@ -1988,6 +1994,7 @@ class DocumentAIProcessor:
         quality: dict[str, Any],
         vlm_deadline: float | None = None,
         low_dpi_prep: Any | None = None,
+        progress_callback: Callable[[str, int, str], None] | None = None,
     ) -> tuple[
         str,
         str,
@@ -2006,10 +2013,15 @@ class DocumentAIProcessor:
             else [{"text": ln, "confidence": 0.9} for ln in ocr_txt.splitlines() if ln.strip()]
         )
         clean_res = extract_clean_key_values(ocr_items)
+        ocr_extracted_snapshot = dict(clean_res.extracted_data)
         clean_text = "\n".join(
             str(ln["text"]) for ln in clean_res.clean_lines if str(ln.get("text", "")).strip()
         ).strip()
         clean_boxes = clean_res.clean_lines
+        if progress_callback is not None:
+            progress_callback(
+                "ocr", 64, "Ran GPU RapidOCR & spatial BBox anchor binding..."
+            )
         cat = classify_document_category(
             clean_text or ocr_txt, fmt=fmt, domain=domain, ocr_engine=ocr_eng
         )
@@ -2021,6 +2033,13 @@ class DocumentAIProcessor:
             and not clean_res.extracted_data
         )
         force_low_dpi_vlm = bool(getattr(low_dpi_prep, "force_vlm_fusion", False))
+        force_id_vlm = should_force_vlm_verification(
+            clean_res.document_type,
+            clean_res.extracted_data,
+            clean_res.missing_fields,
+            bool(getattr(low_dpi_prep, "low_dpi_detected", False)),
+            bool(getattr(low_dpi_prep, "was_auto_cropped", False)),
+        )
         want_vlm = (
             vlm_mode != "off"
             and not unrecoverable_tiny
@@ -2030,8 +2049,13 @@ class DocumentAIProcessor:
                 )
                 or clean_res.needs_vlm_refinement
                 or force_low_dpi_vlm
+                or force_id_vlm
             )
         )
+        if progress_callback is not None and (want_vlm or self._vlm_caller is not None):
+            progress_callback(
+                "vlm_verify", 88, "Running glm-ocr:q8_0 consensus verification..."
+            )
         vlm_out = (
             self._vlm_caller(enhanced, cat)
             if self._vlm_caller is not None
@@ -2051,6 +2075,8 @@ class DocumentAIProcessor:
         if vlm_out and (str(vlm_out.get("text", "")).strip() or vlm_out.get("vlm_fields")):
             vlm_used = True
             vlm_raw = str(vlm_out.get("text", "")).strip()
+            raw_vlm_fields = dict(vlm_out.get("vlm_fields") or {})
+            vlm_merged_candidates: dict[str, Any] = dict(raw_vlm_fields)
             if vlm_raw:
                 vlm_clean_lines = [
                     {"text": ln, "confidence": 0.92}
@@ -2064,13 +2090,45 @@ class DocumentAIProcessor:
                     final_text = "\n".join(
                         str(ln["text"]) for ln in vlm_clean.clean_lines
                     ).strip()
-                    clean_res = merge_vlm_extracted_fields(
-                        clean_res, {**vlm_clean.extracted_data, **(vlm_out.get("vlm_fields") or {})}
+                    vlm_spatial = resolve_pan_names_spatially(
+                        vlm_clean.clean_lines,
+                        str(
+                            vlm_clean.extracted_data.get("pan_entity_type")
+                            or ocr_extracted_snapshot.get("pan_entity_type")
+                            or ""
+                        )
+                        or None,
                     )
-                else:
-                    clean_res = merge_vlm_extracted_fields(clean_res, vlm_out.get("vlm_fields"))
-            else:
-                clean_res = merge_vlm_extracted_fields(clean_res, vlm_out.get("vlm_fields"))
+                    vlm_merged_candidates = {
+                        **vlm_spatial,
+                        **vlm_clean.extracted_data,
+                        **raw_vlm_fields,
+                    }
+            clean_res = merge_vlm_extracted_fields(clean_res, vlm_merged_candidates)
+            vlm_name_pair: dict[str, Any] = {}
+            for src_key in ("holder_name", "full_name", "name", "holder"):
+                if vlm_merged_candidates.get(src_key):
+                    vlm_name_pair["holder_name"] = vlm_merged_candidates[src_key]
+                    break
+            for src_key in ("father_name", "fathers_name", "father_s_name", "father"):
+                if vlm_merged_candidates.get(src_key):
+                    vlm_name_pair["father_name"] = vlm_merged_candidates[src_key]
+                    break
+            if clean_res.extracted_data.get("pan_entity_type") != "Company" and vlm_name_pair:
+                reconciled = reconcile_ocr_and_vlm_names(
+                    ocr_extracted_snapshot, vlm_name_pair
+                )
+                clean_res = merge_vlm_extracted_fields(
+                    clean_res,
+                    {
+                        k: reconciled[k]
+                        for k in ("holder_name", "father_name")
+                        if reconciled.get(k)
+                    },
+                )
+                for fld in ("holder_name", "father_name"):
+                    if reconciled.get(fld):
+                        clean_res.extracted_data[fld] = reconciled[fld]
             engine_used = str(vlm_out.get("engine_used", engine_used))
             raw_scene = vlm_out.get("scene_details")
             if isinstance(raw_scene, dict) and raw_scene:
@@ -2143,8 +2201,22 @@ class DocumentAIProcessor:
         }
         if is_legacy_schema_doc:
             out_data = recovered_multi
-            out_missing = clean_res.missing_fields
-            out_missing_details = clean_res.missing_details
+            out_missing = list(clean_res.missing_fields)
+            out_missing_details = list(clean_res.missing_details)
+            if out_data.get("pan_entity_type") != "Company":
+                for fld in ("holder_name", "father_name"):
+                    fval = out_data.get(fld)
+                    if fval and not is_valid_person_name(str(fval)):
+                        out_data.pop(fld, None)
+                        if fld not in out_missing:
+                            out_missing.append(fld)
+                            out_missing_details.append(
+                                {
+                                    "field": fld,
+                                    "label": fld.replace("_", " ").title(),
+                                    "reason": f"{fld.replace('_', ' ').title()} was illegible.",
+                                }
+                            )
             out_plain = clean_res.clean_plain_text
             if out_data != clean_res.extracted_data:
                 for req_k in list(out_missing):
@@ -2830,6 +2902,7 @@ class DocumentAIProcessor:
         domain: str,
         vlm_deadline: float | None = None,
         force_auto_crop: bool = True,
+        progress_callback: Callable[[str, int, str], None] | None = None,
     ) -> tuple[
         str,
         int,
@@ -2860,6 +2933,12 @@ class DocumentAIProcessor:
                         declared_dpi=declared_dpi,
                         enable_auto_crop=force_auto_crop,
                     )
+                    if progress_callback is not None:
+                        progress_callback(
+                            "enhancing",
+                            38,
+                            "Auto-cropped card & enhanced low-DPI clarity in RAM...",
+                        )
                     if (
                         low_dpi_prep.low_dpi_detected
                         or low_dpi_prep.was_auto_cropped
@@ -2897,6 +2976,7 @@ class DocumentAIProcessor:
                             quality=q_dict,
                             vlm_deadline=vlm_deadline,
                             low_dpi_prep=low_dpi_prep,
+                            progress_callback=progress_callback,
                         )
                     )
                     cat = classify_document_category(
@@ -2985,6 +3065,7 @@ class DocumentAIProcessor:
         page_range: str | None = None,
         vlm_deadline: float | None = None,
         force_auto_crop: bool = True,
+        progress_callback: Callable[[str, int, str], None] | None = None,
     ) -> tuple[
         str,
         int,
@@ -3051,6 +3132,7 @@ class DocumentAIProcessor:
             domain=domain,
             vlm_deadline=vlm_deadline,
             force_auto_crop=force_auto_crop,
+            progress_callback=progress_callback,
         )
 
     @staticmethod
@@ -3581,6 +3663,7 @@ class DocumentAIProcessor:
         tts_stage: BaseTTS | None = None,
         vlm_deadline: float | None = None,
         force_auto_crop: bool = True,
+        progress_callback: Callable[[str, int, str], None] | None = None,
     ) -> DocumentAnalysisResult:
         """Ingest, enhance, classify, OCR/VLM, validate checksums, redact PII & translate."""
         t0 = time.perf_counter()
@@ -3600,7 +3683,12 @@ class DocumentAIProcessor:
             page_range=page_range,
             vlm_deadline=vlm_deadline,
             force_auto_crop=force_auto_crop,
+            progress_callback=progress_callback,
         )
+        if progress_callback is not None:
+            progress_callback(
+                "finalizing", 98, "Finalizing Clean Text, JSON & missing-field checks..."
+            )
         return self._finalize_extracted_to_result(
             t0=t0,
             fmt=fmt,

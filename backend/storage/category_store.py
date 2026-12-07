@@ -228,6 +228,7 @@ class DocumentCategoryStore:
                 )
                 """
             )
+            conn.execute("DELETE FROM document_categories WHERE slug = 'general_document'")
             conn.commit()
 
     def _seed_builtins(self) -> None:
@@ -286,6 +287,25 @@ class DocumentCategoryStore:
         raw = (label_or_slug or "").strip()
         slug = normalize_category_slug(raw)
         pretty_label = format_category_label(raw)
+
+        # Never pollute dynamic category bar or SQLite with fallback "General Document"
+        if slug == "general_document" or pretty_label.lower() == "general document":
+            schema = [
+                normalize_category_slug(f)
+                for f in (inferred_fields or ["title", "date", "reference_number", "summary_text"])
+                if f and normalize_category_slug(f)
+            ] or ["title", "date", "reference_number", "summary_text"]
+            return (
+                DocumentCategoryRecord(
+                    slug="general_document",
+                    label="General Document",
+                    schema_fields=schema,
+                    is_builtin=False,
+                    usage_count=0,
+                    created_at=time.time(),
+                ),
+                False,
+            )
 
         with self._lock:
             existing = self._by_slug.get(slug) or self._by_label_lower.get(pretty_label.lower())

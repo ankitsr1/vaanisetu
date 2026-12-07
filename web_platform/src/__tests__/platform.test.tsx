@@ -1385,4 +1385,132 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.2.0-web)', () => {
     expect(screen.getByTestId('smart-frame-mesh-answer').innerHTML).toContain('whitespace-nowrap');
     unmount();
   });
+
+  it('renders interactive 5-stage progress bar with SSE stage updates, Cancel abort & filters General Document', async () => {
+    localStorage.setItem(STORAGE_KEYS.backendWsOverride, 'wss://mock-rtx.trycloudflare.com');
+    let extractAbortObserved = false;
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const url = String(input);
+      if (url.includes('/runtime-config.json')) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ backend_ws_url: 'wss://mock-rtx.trycloudflare.com' }), {
+            status: 200,
+          }),
+        );
+      }
+      if (url.includes('/health')) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ status: 'ok', platform_version: '2.2.0' }), { status: 200 }),
+        );
+      }
+      if (url.includes('/api/v1/user/speech-preferences')) {
+        return Promise.resolve(new Response(JSON.stringify({ target_lang: 'hi' }), { status: 200 }));
+      }
+      if (url.includes('/v1/documents/categories')) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              categories: [
+                ...TEMPLATES_12.map((label) => ({
+                  slug: label.toLowerCase().replace(/[^a-z0-9]+/g, '_'),
+                  label,
+                  is_builtin: true,
+                  usage_count: 0,
+                })),
+                {
+                  slug: 'general_document',
+                  label: 'General Document',
+                  is_builtin: false,
+                  usage_count: 2,
+                },
+              ],
+            }),
+            { status: 200 },
+          ),
+        );
+      }
+      if (url.includes('/v1/documents/extract')) {
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener(
+            'abort',
+            () => {
+              extractAbortObserved = true;
+              reject(new DOMException('Aborted', 'AbortError'));
+            },
+            { once: true },
+          );
+        });
+      }
+      if (url.includes('/v1/documents/process-stream')) {
+        const ssePayload = [
+          'event: stage\ndata: {"stage":"uploading","percent":16,"message":"Validated image in RAM"}\n\n',
+          'event: stage\ndata: {"stage":"vlm_verify","percent":88,"message":"Running glm-ocr consensus"}\n\n',
+          'event: complete\ndata: {"doc_category":"ID_PAN","extracted_data":{"document_type":"e-PAN Card","pan_number":"GKEPD5429N","holder_name":"SURUCHI DAS","father_name":"NANPI DAS","date_of_birth":"01/02/1960"},"missing_fields":[],"clean_plain_text":"Holder Name: SURUCHI DAS\\nFather Name: NANPI DAS","markdown":"SURUCHI DAS"}\n\n',
+        ].join('');
+        const enc = new TextEncoder().encode(ssePayload);
+        let sent = false;
+        const stream = new ReadableStream<Uint8Array>({
+          pull(controller) {
+            if (!sent) {
+              sent = true;
+              controller.enqueue(enc);
+            } else {
+              controller.close();
+            }
+          },
+        });
+        return Promise.resolve(
+          new Response(stream, {
+            status: 200,
+            headers: { 'Content-Type': 'text/event-stream' },
+          }),
+        );
+      }
+      return Promise.resolve(new Response('{}', { status: 200 }));
+    });
+
+    const { container, unmount } = renderAt('/products/document-ai');
+    await waitFor(() => {
+      expect(screen.getByText(/Live AI Ready/i)).toBeInTheDocument();
+    });
+
+    // General Document fallback must never pollute the dynamic category bar
+    expect(screen.queryByRole('button', { name: /General Document/i })).not.toBeInTheDocument();
+
+    const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement;
+    const phoneShot = new File([new Uint8Array([137, 80, 78, 71])], '1000533904.png', {
+      type: 'image/png',
+    });
+    fireEvent.change(fileInput, { target: { files: [phoneShot] } });
+
+    // Interactive 5-stage progress bar mounts with percentage, stages, and working Cancel button
+    const bar = await screen.findByTestId('doc-interactive-progress-bar');
+    expect(bar).toBeInTheDocument();
+    expect(bar.textContent).toContain('1000533904.png');
+    expect(bar.textContent).toContain('Upload & Validate');
+    expect(bar.textContent).toContain('Auto-Crop & DPI Enhance');
+    expect(bar.textContent).toContain('GPU OCR & Anchors');
+    expect(bar.textContent).toContain('VLM Smart Verify');
+    expect(bar.textContent).toContain('Clean Output Ready');
+
+    fireEvent.click(screen.getByTestId('doc-progress-cancel-btn'));
+    await waitFor(() => {
+      expect(screen.queryByTestId('doc-interactive-progress-bar')).not.toBeInTheDocument();
+    });
+    expect(extractAbortObserved).toBe(true);
+    expect(screen.getByText(/Extraction cancelled cleanly/i)).toBeInTheDocument();
+
+    // Switching to Parse uses /v1/documents/process-stream SSE stages and disappears cleanly on complete
+    fireEvent.click(screen.getByRole('button', { name: 'Parse' }));
+    await waitFor(() => {
+      expect(screen.queryByTestId('doc-interactive-progress-bar')).not.toBeInTheDocument();
+    });
+    expect((screen.getByTestId('doc-output-editor') as HTMLTextAreaElement).value).toContain(
+      'SURUCHI DAS',
+    );
+
+    fetchSpy.mockRestore();
+    localStorage.clear();
+    unmount();
+  });
 });

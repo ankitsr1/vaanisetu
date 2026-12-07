@@ -272,16 +272,25 @@ def classify_dynamic_category(
     return "General Document", ["title", "date", "reference_number", "summary_text"]
 
 
+_LEAD_LABEL_PREFIX_RE = re.compile(
+    r"^(?:Holder\s*Name|Full\s*Name|Elector'?s?\s*Name|Employee\s*Name|"
+    r"Owner\s*Name|Father'?s?\s*Name|Husband'?s?\s*Name|Name|S/O|D/O|W/O|C/O)\s*[:.\-]\s*",
+    re.IGNORECASE,
+)
+
+
 def _prefer_spaced_name(
     current: Any,
     candidate: str,
     field_name: str = "holder_name",
 ) -> str:
     """Keep candidate when current is absent or when candidate restores missing spaces."""
-    cand = normalize_ocr_line(candidate).strip(" :-.")
+    cand = normalize_ocr_line(_LEAD_LABEL_PREFIX_RE.sub("", candidate)).strip(" :-.")
     if not cand or is_field_label_echo(field_name, cand):
-        return str(current or "").strip()
-    cur = str(current or "").strip()
+        return _LEAD_LABEL_PREFIX_RE.sub("", str(current or "").strip()).strip(" :-.")
+    cur = normalize_ocr_line(_LEAD_LABEL_PREFIX_RE.sub("", str(current or "").strip())).strip(
+        " :-."
+    )
     if not cur or is_field_label_echo(field_name, cur):
         return cand
     if " " not in cur and " " in cand:

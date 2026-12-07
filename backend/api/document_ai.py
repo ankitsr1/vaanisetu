@@ -503,12 +503,38 @@ def create_document_ai_router(
             queue: asyncio.Queue[tuple[str, dict[str, Any]] | None] = asyncio.Queue()
             cancel_event = threading.Event()
 
+            def _emit_stage(stage_name: str, percent: int, message: str) -> None:
+                if cancel_event.is_set():
+                    return
+                loop.call_soon_threadsafe(
+                    queue.put_nowait,
+                    (
+                        "stage",
+                        {
+                            "stage": stage_name,
+                            "percent": int(percent),
+                            "message": message,
+                            "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+                        },
+                    ),
+                )
+
             async with doc_sem:
                 rt = await asyncio.to_thread(runtime_getter)
 
                 def _produce_events() -> None:
                     try:
+                        _emit_stage(
+                            "uploading",
+                            16,
+                            f"Validated {fname} in RAM (0 B disk)...",
+                        )
                         if fmt == "pdf":
+                            _emit_stage(
+                                "enhancing",
+                                38,
+                                "Preparing PDF pages & auto-crop enhancements...",
+                            )
                             records: list[dict[str, Any]] = []
                             total_pages = 1
                             engine_used = "pdf_native"
@@ -528,6 +554,13 @@ def create_document_ai_router(
                                 elif not used_ocr and rec.get("engine_used") == "pypdf_native":
                                     engine_used = "pypdf_native"
                                 records.append(rec)
+                                page_pct = min(86, 44 + int((len(records) / max(1, tot)) * 40))
+                                pg_eng = rec.get("engine_used", engine_used)
+                                _emit_stage(
+                                    "vlm_verify" if used_ocr else "ocr",
+                                    page_pct,
+                                    f"Processed page {rec['page']}/{tot} ({pg_eng})...",
+                                )
                                 stream_text = str(rec.get("text", ""))
                                 stream_boxes = list(rec.get("boxes", [])[:24])
                                 if redact_pii:
@@ -558,6 +591,11 @@ def create_document_ai_router(
                                 )
                             if cancel_event.is_set():
                                 return
+                            _emit_stage(
+                                "finalizing",
+                                98,
+                                "Finalizing Clean Text, JSON & missing-field checks...",
+                            )
                             extracted = shared_proc._assemble_pdf_records(
                                 records,
                                 total_pages=total_pages,
@@ -586,6 +624,11 @@ def create_document_ai_router(
                                 ),
                             )
                         elif fmt == "zip":
+                            _emit_stage(
+                                "enhancing",
+                                38,
+                                "Extracting ZIP bundle entries safely in RAM...",
+                            )
                             entries = safe_extract_zip_entries(raw_bytes)
                             total_entries = len(entries)
                             zip_vlm_deadline = compute_batch_vlm_deadline(total_entries)
@@ -609,6 +652,14 @@ def create_document_ai_router(
                                 )
                                 sub_dict = sub_res.to_dict(output_format=fmt_norm)
                                 previews = sub_dict.get("page_previews") or []
+                                entry_pct = min(
+                                    90, 46 + int((idx / max(1, total_entries)) * 42)
+                                )
+                                _emit_stage(
+                                    "ocr",
+                                    entry_pct,
+                                    f"Extracted {entry_name} ({idx}/{total_entries})...",
+                                )
                                 loop.call_soon_threadsafe(
                                     queue.put_nowait,
                                     (
@@ -639,6 +690,7 @@ def create_document_ai_router(
                                     batch_items = list(
                                         pool.map(_run_entry, enumerate(entries, start=1))
                                     )
+                            _emit_stage("finalizing", 98, "Finalizing bundle Clean Output...")
                             merged = _attach_resolved_category(
                                 _merge_zip_results(fname, batch_items)
                             )
@@ -657,6 +709,12 @@ def create_document_ai_router(
                                 mt_stage=rt.mt,
                                 tts_stage=rt.tts,
                                 force_auto_crop=force_auto_crop,
+                                progress_callback=_emit_stage,
+                            )
+                            _emit_stage(
+                                "finalizing",
+                                98,
+                                "Finalizing Clean Text, JSON & category persistence...",
                             )
                             res_dict = _attach_resolved_category(
                                 res.to_dict(output_format=fmt_norm)

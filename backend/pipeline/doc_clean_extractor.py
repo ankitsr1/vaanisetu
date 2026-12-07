@@ -8,6 +8,13 @@ from typing import Any
 
 import numpy as np
 
+from backend.pipeline.doc_spatial_verifier import (
+    is_garbled_mixed_case_token,
+    is_valid_person_name,
+    resolve_pan_names_spatially,
+    tighten_colored_card_crop,
+)
+
 try:
     import cv2
 
@@ -285,27 +292,34 @@ def auto_crop_document_card(image: np.ndarray) -> AutoCropResult:
             cropped = cropped[: int(ch * 0.90), :]
             ch, cw = cropped.shape[:2]
 
-    # Step 3: Optional inner card-contour crop if card sits on a uniform background
+    # Step 3: HSV color-chroma card isolation first, then proportional Canny contour crop
     card_cropped = False
     if ch > 160 and cw > 160:
-        sub_gray = cv2.cvtColor(cropped, cv2.COLOR_BGR2GRAY) if cropped.ndim == 3 else cropped
-        blurred = cv2.GaussianBlur(sub_gray, (5, 5), 0)
-        edges = cv2.Canny(blurred, 40, 140)
-        kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (9, 9))
-        closed = cv2.morphologyEx(edges, cv2.MORPH_CLOSE, kernel)
-        contours, _ = cv2.findContours(closed, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-        if contours:
-            largest = max(contours, key=cv2.contourArea)
-            bx, by, bw, bh = cv2.boundingRect(largest)
-            area_ratio = (bw * bh) / float(cw * ch)
-            if 0.30 <= area_ratio <= 0.86 and bw >= 160 and bh >= 100:
-                pad_x = max(8, int(bw * 0.025))
-                pad_y = max(8, int(bh * 0.025))
-                nx0, ny0 = max(0, bx - pad_x), max(0, by - pad_y)
-                nx1, ny1 = min(cw, bx + bw + pad_x), min(ch, by + bh + pad_y)
-                cropped = cropped[ny0:ny1, nx0:nx1]
-                ch, cw = cropped.shape[:2]
-                card_cropped = True
+        hsv_cropped, did_hsv = tighten_colored_card_crop(cropped)
+        if did_hsv:
+            cropped = hsv_cropped
+            ch, cw = cropped.shape[:2]
+            card_cropped = True
+        else:
+            sub_gray = cv2.cvtColor(cropped, cv2.COLOR_BGR2GRAY) if cropped.ndim == 3 else cropped
+            blurred = cv2.GaussianBlur(sub_gray, (5, 5), 0)
+            edges = cv2.Canny(blurred, 40, 140)
+            k_sz = max(9, min(23, (min(cw, ch) // 60) | 1))
+            kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (k_sz, k_sz))
+            closed = cv2.morphologyEx(edges, cv2.MORPH_CLOSE, kernel)
+            contours, _ = cv2.findContours(closed, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+            if contours:
+                largest = max(contours, key=cv2.contourArea)
+                bx, by, bw, bh = cv2.boundingRect(largest)
+                area_ratio = (bw * bh) / float(cw * ch)
+                if 0.30 <= area_ratio <= 0.86 and bw >= 160 and bh >= 100:
+                    pad_x = max(8, int(bw * 0.025))
+                    pad_y = max(8, int(bh * 0.025))
+                    nx0, ny0 = max(0, bx - pad_x), max(0, by - pad_y)
+                    nx1, ny1 = min(cw, bx + bw + pad_x), min(ch, by + bh + pad_y)
+                    cropped = cropped[ny0:ny1, nx0:nx1]
+                    ch, cw = cropped.shape[:2]
+                    card_cropped = True
 
     was_cropped = letterbox_trimmed or card_cropped
     note = (
@@ -553,6 +567,9 @@ def is_garbled_ocr_token(text: str, confidence: float | None = None) -> bool:
     if _NOISE_EXACT_RE.match(s):
         return True
     if len(s) <= 2 and not s.isdigit():
+        return True
+
+    if is_garbled_mixed_case_token(s):
         return True
 
     conf = 1.0 if confidence is None else float(confidence)
@@ -839,11 +856,15 @@ def _extract_pan_fields(clean_lines: list[dict[str, Any]], upper_joined: str) ->
             "father" in k_low
             and not out.get("father_name")
             and not is_field_label_echo("father_name", val)
+            and is_valid_person_name(val)
         ):
             out["father_name"] = val
         elif (
-            "holder" in k_low or "company" in k_low or k_low in {"name", "full name"}
-        ) and not out.get("holder_name") and not is_field_label_echo("holder_name", val):
+            ("holder" in k_low or "company" in k_low or k_low in {"name", "full name"})
+            and not out.get("holder_name")
+            and not is_field_label_echo("holder_name", val)
+            and (out.get("pan_entity_type") == "Company" or is_valid_person_name(val))
+        ):
             out["holder_name"] = val
         elif (
             ("birth" in k_low or "dob" in k_low)
@@ -852,47 +873,17 @@ def _extract_pan_fields(clean_lines: list[dict[str, Any]], upper_joined: str) ->
         ):
             out["date_of_birth"] = dm.group(1)
 
-    skip_tokens = (
-        "INCOME TAX",
-        "INCOMETAX",
-        "DEPARTMENT",
-        "GOVT",
-        "INDIA",
-        "INDLA",
-        "PERMANENT ACCOUNT",
-        "DATE OF BIRTH",
-        "FATHER",
-        "NAME",
-        "SIGNATURE",
-        "ACCOUNT NUMBER",
-        "DIGITAL",
-        "VERIFIED",
-        "E-PAN",
-        "PAN CARD",
-    )
-    name_candidates: list[str] = []
-    for line in clean_lines:
-        txt = line["text"].strip()
-        if _KV_RE.match(txt):
-            continue
-        u = txt.upper()
-        if _PAN_RE.search(u) or _DATE_RE.search(u):
-            continue
-        if any(tok in u for tok in skip_tokens) or is_field_label_echo("holder_name", txt):
-            continue
-        if re.fullmatch(r"[A-Za-z][A-Za-z .'-]{2,56}", txt):
-            name_candidates.append(txt)
-
-    if not out.get("holder_name") and name_candidates:
-        out["holder_name"] = name_candidates[0]
+    spatial_lines = [ln for ln in clean_lines if not _KV_RE.match(ln["text"].strip())]
+    spatial_names = resolve_pan_names_spatially(spatial_lines, out.get("pan_entity_type"))
+    if not out.get("holder_name") and spatial_names.get("holder_name"):
+        out["holder_name"] = spatial_names["holder_name"]
     if (
         not out.get("father_name")
-        and len(name_candidates) >= 2
+        and spatial_names.get("father_name")
         and out.get("pan_entity_type") != "Company"
+        and spatial_names["father_name"] != out.get("holder_name")
     ):
-        cand = name_candidates[1]
-        if cand != out.get("holder_name"):
-            out["father_name"] = cand
+        out["father_name"] = spatial_names["father_name"]
 
     return out
 
