@@ -152,6 +152,13 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.2.0-web)', () => {
     expect(validateBackendUrl('https://169.254.169.254/latest/meta-data')).toBeNull();
     expect(validateBackendUrl('https://10.0.0.5:8000')).toBeNull();
     expect(validateBackendUrl('https://user:pass@evil.example.com')).toBeNull();
+    expect(validateBackendUrl('https://[::ffff:127.0.0.1]')).toBeNull();
+    expect(validateBackendUrl('https://[::ffff:169.254.169.254]/latest/meta-data')).toBeNull();
+    expect(validateBackendUrl('https://[::ffff:7f00:1]/admin')).toBeNull();
+    expect(validateBackendUrl('https://[::ffff:a9fe:a9fe]/latest')).toBeNull();
+    expect(validateBackendUrl('https://localhost./')).toBeNull();
+    expect(validateBackendUrl('https://sub.localhost/')).toBeNull();
+    expect(validateBackendUrl('https://metadata.google.internal./computeMetadata')).toBeNull();
     expect(validateBackendUrl('wss://valid-tunnel.trycloudflare.com/')).toBe('wss://valid-tunnel.trycloudflare.com');
   });
 

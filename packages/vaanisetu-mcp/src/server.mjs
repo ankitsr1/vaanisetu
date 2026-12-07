@@ -385,7 +385,28 @@ export function resolveApiUrl(env = process.env) {
     env.VAANISETU_DEFAULT_API_ORIGIN ||
     DEFAULT_LOCAL_API_URL
   ).trim();
-  return raw.replace(/\/+$/, "");
+  const cleaned = raw.replace(/\/+$/, "");
+  let parsed;
+  try {
+    parsed = new URL(cleaned);
+  } catch {
+    throw new Error(`Invalid VAANISETU_API_URL: ${cleaned}`);
+  }
+  const proto = parsed.protocol.toLowerCase();
+  if (proto !== "http:" && proto !== "https:") {
+    throw new Error(`Unsupported VAANISETU_API_URL scheme: ${proto}`);
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error("VAANISETU_API_URL must not embed URL credentials.");
+  }
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  const isLoopback = host === "127.0.0.1" || host === "localhost" || host === "::1";
+  if (proto === "http:" && !isLoopback) {
+    throw new Error(
+      `Refusing insecure plaintext http:// backend URL (${host}); require https:// for remote servers.`
+    );
+  }
+  return cleaned;
 }
 
 function buildHeaders(env = process.env, extra = {}) {
@@ -426,6 +447,60 @@ async function fetchJson(url, options = {}, env = process.env) {
   }
 }
 
+const ALLOWED_LOCAL_MEDIA_EXTENSIONS = new Set([
+  ".wav",
+  ".mp3",
+  ".ogg",
+  ".flac",
+  ".m4a",
+  ".aac",
+  ".webm",
+  ".opus",
+  ".pdf",
+  ".txt",
+  ".md",
+  ".markdown",
+  ".csv",
+  ".tsv",
+  ".html",
+  ".htm",
+  ".docx",
+  ".xlsx",
+  ".pptx",
+  ".odt",
+  ".ods",
+  ".zip",
+  ".png",
+  ".jpg",
+  ".jpeg",
+  ".webp",
+  ".bmp",
+  ".tif",
+  ".tiff",
+  ".gif",
+]);
+
+const BLOCKED_SECRET_SEGMENT_RE = /^(?:\.env(?:\..*)?|\.git|\.ssh|\.aws|\.gnupg|id_rsa|id_ed25519)$/i;
+
+function assertSafeInputFilePath(resolvedPath) {
+  const parts = resolvedPath.split(/[\\/]+/).filter(Boolean);
+  for (const part of parts) {
+    if (BLOCKED_SECRET_SEGMENT_RE.test(part)) {
+      throw new Error(`Blocked hidden or secret path segment in file_path: ${part}`);
+    }
+  }
+  const base = path.basename(resolvedPath);
+  if (base.startsWith(".") || /^(?:\.env|credentials(?:\.|$)|secrets(?:\.|$)|id_rsa|id_ed25519)/i.test(base)) {
+    throw new Error(`Blocked hidden or secret file in file_path: ${base}`);
+  }
+  const ext = path.extname(base).toLowerCase();
+  if (!ext || !ALLOWED_LOCAL_MEDIA_EXTENSIONS.has(ext)) {
+    throw new Error(
+      `Blocked unsupported or sensitive file extension (${ext || "none"}); only media/document inputs are permitted.`
+    );
+  }
+}
+
 async function loadBinaryInput({ b64Value, filePathValue, fallbackName, maxBytes }) {
   if (typeof b64Value === "string" && b64Value.trim().length > 0) {
     const clean = b64Value.replace(/^data:[^;]+;base64,/, "").trim();
@@ -441,13 +516,17 @@ async function loadBinaryInput({ b64Value, filePathValue, fallbackName, maxBytes
 
   if (typeof filePathValue === "string" && filePathValue.trim().length > 0) {
     const resolved = path.resolve(filePathValue.trim());
-    const stat = await fs.stat(resolved);
-    if (!stat.isFile()) {
+    const lstat = await fs.lstat(resolved);
+    if (lstat.isSymbolicLink()) {
+      throw new Error(`Symlink inputs are blocked for security: ${resolved}`);
+    }
+    assertSafeInputFilePath(resolved);
+    if (!lstat.isFile()) {
       throw new Error(`Path is not a regular file: ${resolved}`);
     }
-    if (stat.size <= 0 || stat.size > maxBytes) {
+    if (lstat.size <= 0 || lstat.size > maxBytes) {
       throw new Error(
-        `File size (${stat.size} bytes) must be within 1..${maxBytes} bytes.`
+        `File size (${lstat.size} bytes) must be within 1..${maxBytes} bytes.`
       );
     }
     const buf = await fs.readFile(resolved);

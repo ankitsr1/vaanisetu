@@ -161,25 +161,12 @@ def create_document_ai_router(
     )
 
     def _guard_http(request: Request, *, route_class: str = "heavy_doc") -> None:
-        origin = request.headers.get("origin")
-        if origin and not shared_sec.is_origin_allowed(origin):
-            raise HTTPException(status_code=403, detail=f"Forbidden HTTP Origin: {origin!r}")
-        if not shared_sec.validate_http_key(request):
-            raise HTTPException(status_code=401, detail="Invalid or missing S2S API key")
-        client_ip = shared_sec.extract_client_ip(request)
-        if isinstance(doc_rl, AdaptiveTokenBucketRateLimiter):
-            decision = doc_rl.check(client_ip, route_class=route_class)
-            if not decision.allowed:
-                raise HTTPException(
-                    status_code=429,
-                    detail=f"Document AI rate limit exceeded for route class {route_class}",
-                    headers={"Retry-After": str(max(1, round(decision.retry_after_sec)))},
-                )
-        elif not doc_rl.allow(client_ip):
-            raise HTTPException(
-                status_code=429,
-                detail="Document AI rate limit exceeded (max requests/min)",
-            )
+        shared_sec.enforce_http_guard(
+            request,
+            rate_limiter=doc_rl,
+            route_class=route_class,
+            rate_detail=f"Document AI rate limit exceeded for route class {route_class}",
+        )
 
     @router.get("/capabilities")
     async def capabilities() -> dict[str, Any]:

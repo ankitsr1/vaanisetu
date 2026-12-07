@@ -22,7 +22,12 @@ from backend.core.hometown_resolver import HometownMatch, HometownResolver
 from backend.core.model_gateway import InferenceGateway
 from backend.pipeline.audio_ingest import encode_pcm16_to_wav_bytes
 from backend.pipeline.register_agent import normalize_indian_asr_text
-from backend.security.guard import MAX_WS_TEXT_FRAME_BYTES, SecurityPolicy, SlidingWindowRateLimiter
+from backend.security.guard import (
+    MAX_WS_TEXT_FRAME_BYTES,
+    SecurityPolicy,
+    SessionAdmissionGuard,
+    SlidingWindowRateLimiter,
+)
 
 ROOM_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 ROOM_CODE_RE = re.compile(r"^VS-[A-Z2-9]{4}$")
@@ -203,11 +208,15 @@ def create_bridge_rooms_router(
     gpu_semaphore: asyncio.Semaphore | None = None,
     rate_limiter: SlidingWindowRateLimiter | None = None,
     registry: BridgeRoomRegistry | None = None,
+    session_guard: SessionAdmissionGuard | None = None,
 ) -> APIRouter:
     """Build RAM-only Multi-Speaker QR Bridge Room REST + WebSocket router."""
     router = APIRouter(tags=["bridge-rooms"])
     room_registry = registry or BridgeRoomRegistry()
     room_rl = rate_limiter or SlidingWindowRateLimiter(max_requests=60, window_seconds=60.0)
+    room_ws_guard = session_guard or SessionAdmissionGuard(
+        max_sessions=128, max_per_ip=MAX_ROOM_SEATS
+    )
     shared_gpu_sem = gpu_semaphore or asyncio.Semaphore(1)
     bridge_tts_concurrency = max(
         1, min(4, int(os.environ.get("VAANISETU_BRIDGE_TTS_CONCURRENCY", "2")))
@@ -216,14 +225,12 @@ def create_bridge_rooms_router(
 
     @router.post("/api/v1/rooms")
     async def create_room(payload: CreateRoomRequest, request: Request) -> dict[str, Any]:
-        if not security_policy.validate_http_key(request):
-            raise HTTPException(status_code=401, detail="Unauthorized: invalid S2S API key")
-        origin = request.headers.get("origin")
-        if not security_policy.is_origin_allowed(origin):
-            raise HTTPException(status_code=403, detail=f"Forbidden origin: {origin!r}")
-        client_ip = security_policy.extract_client_ip(request)
-        if not room_rl.allow(f"room-create:{client_ip}"):
-            raise HTTPException(status_code=429, detail="Room creation rate limit exceeded")
+        security_policy.enforce_http_guard(
+            request,
+            rate_limiter=room_rl,
+            key_prefix="room-create",
+            rate_detail="Room creation rate limit exceeded",
+        )
 
         try:
             host_match = _resolve_participant_match(
@@ -244,7 +251,13 @@ def create_bridge_rooms_router(
         }
 
     @router.get("/api/v1/rooms/{room_code}")
-    async def get_room_status(room_code: str) -> dict[str, Any]:
+    async def get_room_status(room_code: str, request: Request) -> dict[str, Any]:
+        security_policy.enforce_http_guard(
+            request,
+            rate_limiter=room_rl,
+            key_prefix="room-status",
+            rate_detail="Room status rate limit exceeded",
+        )
         room = room_registry.get_room(room_code)
         if room is None:
             raise HTTPException(status_code=404, detail="Bridge room not found or expired")
@@ -401,6 +414,39 @@ def create_bridge_rooms_router(
         if not ok:
             await websocket.close(code=1008, reason=sec_err[:120])
             return
+        room = room_registry.get_room(room_code)
+        if room is not None:
+            async with room.lock:
+                is_full = len(room.participants) >= room_registry.max_seats
+            if is_full:
+                await websocket.accept()
+                await websocket.send_text(
+                    json.dumps(
+                        {
+                            "type": "error",
+                            "detail": f"Room full: maximum {room_registry.max_seats} seats reached",
+                        }
+                    )
+                )
+                await websocket.close(code=4008, reason="Room full (max 8 participants)")
+                return
+        client_ip = security_policy.extract_client_ip(websocket)
+        if not room_ws_guard.try_acquire(client_ip):
+            await websocket.close(code=1008, reason="Max concurrent room sessions per IP reached")
+            return
+        try:
+            await _run_bridge_room_ws(websocket, room_code, name, lang, hometown, speaker)
+        finally:
+            room_ws_guard.release(client_ip)
+
+    async def _run_bridge_room_ws(
+        websocket: WebSocket,
+        room_code: str,
+        name: str,
+        lang: str | None,
+        hometown: str | None,
+        speaker: str,
+    ) -> None:
 
         room = room_registry.get_room(room_code)
         if room is None:

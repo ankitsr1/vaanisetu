@@ -80,14 +80,12 @@ def create_smart_frame_router(
     shared_gpu_sem = gpu_semaphore or asyncio.Semaphore(1)
 
     def _guard_http(request: Request) -> None:
-        origin = request.headers.get("origin")
-        if origin and not security_policy.is_origin_allowed(origin):
-            raise HTTPException(status_code=403, detail=f"Forbidden HTTP Origin: {origin!r}")
-        if not security_policy.validate_http_key(request):
-            raise HTTPException(status_code=401, detail="Unauthorized: invalid S2S API key")
-        client_ip = security_policy.extract_client_ip(request)
-        if not sf_rl.allow(f"sf:{client_ip}"):
-            raise HTTPException(status_code=429, detail="Smart Frame rate limit exceeded")
+        security_policy.enforce_http_guard(
+            request,
+            rate_limiter=sf_rl,
+            key_prefix="sf",
+            rate_detail="Smart Frame rate limit exceeded",
+        )
 
     @router.get("/capabilities")
     async def smart_frame_capabilities() -> dict[str, Any]:

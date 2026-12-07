@@ -11,7 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from backend.core.hometown_resolver import HometownResolver
 from backend.edge.hardware_router import DeviceTelemetry, HardwareRouter
-from backend.security.guard import SlidingWindowRateLimiter, assert_https_url
+from backend.security.guard import SecurityPolicy, SlidingWindowRateLimiter, assert_https_url
 from backend.storage.r2_store import resolve_pack_store
 from edge_export.build_pack_manifest import build_default_manifest, validate_manifest_document
 
@@ -135,7 +135,7 @@ def create_edge_router(
 
     @router.post("/route")
     async def post_edge_route(req: EdgeRouteRequest, request: Request) -> dict[str, Any]:
-        client_ip = request.client.host if request.client else "unknown"
+        client_ip = SecurityPolicy.extract_client_ip(request)
         if not shared_rl.allow(client_ip):
             raise HTTPException(status_code=429, detail="Routing rate limit exceeded")
         resolved_lang = "hi"

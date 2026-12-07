@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 import threading
 import time
 import uuid
@@ -26,7 +27,11 @@ from backend.agents.telephony import CampaignManager, list_telephony_providers
 from backend.core.hometown_resolver import HometownResolver
 from backend.core.model_gateway import InferenceGateway
 from backend.security.guard import (
+    MAX_WS_BINARY_FRAME_BYTES,
+    MAX_WS_PER_IP_DEFAULT,
+    MAX_WS_TEXT_FRAME_BYTES,
     SecurityPolicy,
+    SessionAdmissionGuard,
     SlidingWindowRateLimiter,
     assert_max_json_depth,
 )
@@ -119,6 +124,7 @@ def create_voice_agents_router(
     campaign_manager: CampaignManager | None = None,
     gpu_semaphore: asyncio.Semaphore | None = None,
     rate_limiter: SlidingWindowRateLimiter | None = None,
+    session_guard: SessionAdmissionGuard | None = None,
 ) -> APIRouter:
     router = APIRouter(prefix="/api/v1", tags=["voice-agents"])
     shared_sec = security_policy or SecurityPolicy()
@@ -126,15 +132,12 @@ def create_voice_agents_router(
     shared_campaigns = campaign_manager or CampaignManager()
     shared_sem = gpu_semaphore or asyncio.Semaphore(1)
     shared_rl = rate_limiter or SlidingWindowRateLimiter(max_requests=120, window_seconds=60.0)
+    call_guard = session_guard or SessionAdmissionGuard(
+        max_sessions=64, max_per_ip=MAX_WS_PER_IP_DEFAULT
+    )
 
     def _guard(request: Request) -> None:
-        origin = request.headers.get("origin")
-        if origin and not shared_sec.is_origin_allowed(origin):
-            raise HTTPException(status_code=403, detail=f"Forbidden HTTP Origin: {origin!r}")
-        if not shared_sec.validate_http_key(request):
-            raise HTTPException(status_code=401, detail="Invalid or missing S2S API key")
-        if not shared_rl.allow(shared_sec.extract_client_ip(request)):
-            raise HTTPException(status_code=429, detail="Rate limit exceeded")
+        shared_sec.enforce_http_guard(request, rate_limiter=shared_rl)
 
     @router.post("/agents/auto-build")
     async def auto_build(request: Request, payload: AutoBuildAgentRequest) -> dict[str, Any]:
@@ -272,6 +275,12 @@ def create_voice_agents_router(
             agent = shared_store.get_agent(agent_id)
         except KeyError:
             await websocket.close(code=1008, reason=f"Unknown agent {agent_id}")
+            return
+        client_ip = shared_sec.extract_client_ip(websocket)
+        if not call_guard.try_acquire(client_ip):
+            await websocket.close(
+                code=1008, reason="Max concurrent voice agent calls per IP reached"
+            )
             return
 
         await websocket.accept()
@@ -425,11 +434,24 @@ def create_voice_agents_router(
 
         try:
             while True:
-                msg = await websocket.receive()
+                msg = await asyncio.wait_for(
+                    websocket.receive(), timeout=shared_sec.ws_idle_timeout_sec
+                )
                 if msg.get("type") == "websocket.disconnect":
                     break
                 text_frame = msg.get("text")
                 if text_frame:
+                    if len(text_frame.encode("utf-8")) > MAX_WS_TEXT_FRAME_BYTES:
+                        await websocket.send_text(
+                            json.dumps(
+                                {
+                                    "type": "error",
+                                    "detail": "WebSocket text frame exceeds 64 KiB cap",
+                                }
+                            )
+                        )
+                        await websocket.close(code=1009, reason="Frame too large")
+                        break
                     try:
                         cmd = json.loads(text_frame)
                     except json.JSONDecodeError:
@@ -449,6 +471,17 @@ def create_voice_agents_router(
                     continue
                 audio_bytes = msg.get("bytes")
                 if audio_bytes:
+                    if len(audio_bytes) > MAX_WS_BINARY_FRAME_BYTES:
+                        await websocket.send_text(
+                            json.dumps(
+                                {
+                                    "type": "error",
+                                    "detail": "WebSocket audio frame exceeds 256 KiB cap",
+                                }
+                            )
+                        )
+                        await websocket.close(code=1009, reason="Frame too large")
+                        break
                     rt = gateway.runtime_getter()
                     asr_res = await asyncio.to_thread(
                         rt.asr.transcribe_pcm16,
@@ -458,12 +491,13 @@ def create_voice_agents_router(
                     )
                     gateway.registry.record_call("asr_indicconformer", asr_res.asr_ms)
                     await _send_agent_step(asr_res.text)
-        except WebSocketDisconnect:
-            logger.debug("Voice agent call WebSocket disconnected")
+        except (TimeoutError, WebSocketDisconnect):
+            logger.debug("Voice agent call WebSocket disconnected or timed out")
         finally:
             _trigger_call_barge_in()
             if active_tts_task is not None and not active_tts_task.done():
                 active_tts_task.cancel()
+            call_guard.release(client_ip)
 
     @router.get("/telephony/providers")
     async def get_telephony_providers(request: Request) -> dict[str, Any]:
@@ -541,11 +575,12 @@ def create_voice_agents_router(
             csv_text = shared_campaigns.export_executions_csv(campaign_id)
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=f"Unknown campaign {campaign_id}") from exc
+        safe_cid = re.sub(r"[^A-Za-z0-9_.-]+", "_", campaign_id).strip("._") or "campaign"
         return Response(
             content=csv_text,
             media_type="text/csv; charset=utf-8",
             headers={
-                "Content-Disposition": f'attachment; filename="{campaign_id}_executions.csv"',
+                "Content-Disposition": f'attachment; filename="{safe_cid}_executions.csv"',
                 "Cache-Control": "no-store",
             },
         )

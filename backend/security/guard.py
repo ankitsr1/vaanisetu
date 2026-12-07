@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hmac
+import ipaddress
 import os
 import threading
 import time
@@ -12,7 +13,7 @@ from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlparse
 
-from fastapi import Request, WebSocket
+from fastapi import HTTPException, Request, WebSocket
 
 DEFAULT_ALLOWED_ORIGINS: tuple[str, ...] = (
     "https://vaanisetu.pages.dev",
@@ -29,6 +30,47 @@ MAX_UPLOAD_BODY_BYTES = 16 * 1024 * 1024  # 16 MiB multipart cap (15 MiB payload
 MAX_JSON_NESTING_DEPTH = 8
 MAX_CONCURRENT_WS_SESSIONS_DEFAULT = 32
 MAX_WS_PER_IP_DEFAULT = 4
+
+_TRUSTED_PROXY_NETWORKS_V4 = (
+    ipaddress.IPv4Network("127.0.0.0/8"),
+    ipaddress.IPv4Network("10.0.0.0/8"),
+    ipaddress.IPv4Network("172.16.0.0/12"),
+    ipaddress.IPv4Network("192.168.0.0/16"),
+    ipaddress.IPv4Network("100.64.0.0/10"),
+    ipaddress.IPv4Network("169.254.0.0/16"),
+)
+_TRUSTED_PROXY_NETWORKS_V6 = (
+    ipaddress.IPv6Network("::1/128"),
+    ipaddress.IPv6Network("fc00::/7"),
+    ipaddress.IPv6Network("fe80::/10"),
+)
+
+
+def _parse_normalized_ip(raw: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    """Parse an IPv4/IPv6 literal, unwrapping ::ffff: IPv4-mapped addresses."""
+    cleaned = raw.strip().strip("[]").split("%", 1)[0].strip()
+    if not cleaned:
+        return None
+    try:
+        parsed = ipaddress.ip_address(cleaned)
+    except ValueError:
+        return None
+    if isinstance(parsed, ipaddress.IPv6Address) and parsed.ipv4_mapped is not None:
+        return parsed.ipv4_mapped
+    return parsed
+
+
+def _is_trusted_proxy_peer(peer_host: str) -> bool:
+    """Return True only when the socket peer is a loopback, link-local, or private proxy."""
+    peer_norm = peer_host.strip().lower()
+    if peer_norm in {"", "localhost", "testclient"}:
+        return True
+    parsed = _parse_normalized_ip(peer_norm)
+    if isinstance(parsed, ipaddress.IPv4Address):
+        return any(parsed in net for net in _TRUSTED_PROXY_NETWORKS_V4)
+    if isinstance(parsed, ipaddress.IPv6Address):
+        return any(parsed in net for net in _TRUSTED_PROXY_NETWORKS_V6)
+    return False
 DEFAULT_WS_IDLE_TIMEOUT_SEC = 90.0
 DEFAULT_WS_MAX_SESSION_SEC = 300.0
 DEFAULT_WARMUP_PER_MIN_LIMIT = 4
@@ -318,33 +360,21 @@ class SecurityPolicy:
 
     @staticmethod
     def extract_client_ip(conn: Request | WebSocket) -> str:
-        """Extract bounded client IP, trusting proxy headers only from loopback/private peers."""
+        """Extract canonical validated client IP, trusting proxy headers only from local proxies."""
         client = getattr(conn, "client", None)
         peer_host = str(getattr(client, "host", None) or "").strip() if client is not None else ""
-        peer_norm = peer_host.lower().strip("[]")
-        is_trusted_proxy = (
-            peer_norm in {"", "127.0.0.1", "::1", "localhost", "testclient"}
-            or peer_norm.startswith(("10.", "192.168.", "fe80:", "fc", "fd"))
-            or (
-                peer_norm.startswith("172.")
-                and peer_norm.split(".")[1].isdigit()
-                and 16 <= int(peer_norm.split(".")[1]) <= 31
-            )
-            or (
-                peer_norm.startswith("100.")
-                and peer_norm.split(".")[1].isdigit()
-                and 64 <= int(peer_norm.split(".")[1]) <= 127
-            )
-        )
-        if is_trusted_proxy:
-            cf_ip = conn.headers.get("cf-connecting-ip", "").strip()
-            if cf_ip:
-                return cf_ip[:64]
+        if _is_trusted_proxy_peer(peer_host):
+            cf_ip = _parse_normalized_ip(conn.headers.get("cf-connecting-ip", ""))
+            if cf_ip is not None:
+                return str(cf_ip)[:64]
             forwarded = conn.headers.get("x-forwarded-for", "")
             if forwarded:
-                first_hop = forwarded.split(",", 1)[0].strip()
-                if first_hop:
-                    return first_hop[:64]
+                first_hop = _parse_normalized_ip(forwarded.split(",", 1)[0])
+                if first_hop is not None:
+                    return str(first_hop)[:64]
+        peer_ip = _parse_normalized_ip(peer_host)
+        if peer_ip is not None:
+            return str(peer_ip)[:64]
         return peer_host[:64] if peer_host else "unknown"
 
     @staticmethod
@@ -397,3 +427,33 @@ class SecurityPolicy:
     def validate_http_key(self, request: Request) -> bool:
         """Validate API key for protected HTTP mutation routes when S2S_API_KEY is set."""
         return self.is_api_key_valid(self.extract_key_from_request(request))
+
+    def enforce_http_guard(
+        self,
+        request: Request,
+        *,
+        rate_limiter: SlidingWindowRateLimiter | AdaptiveTokenBucketRateLimiter | None = None,
+        key_prefix: str = "",
+        route_class: str = "default",
+        rate_detail: str = "Rate limit exceeded",
+    ) -> str:
+        """Enforce Origin allowlist, API key auth, and rate limit checks on HTTP endpoints."""
+        origin = request.headers.get("origin")
+        if not self.is_origin_allowed(origin):
+            raise HTTPException(status_code=403, detail=f"Forbidden HTTP Origin: {origin!r}")
+        if not self.validate_http_key(request):
+            raise HTTPException(status_code=401, detail="Invalid or missing S2S API key")
+        client_ip = self.extract_client_ip(request)
+        if rate_limiter is not None:
+            bucket_key = f"{key_prefix}:{client_ip}" if key_prefix else client_ip
+            if isinstance(rate_limiter, AdaptiveTokenBucketRateLimiter):
+                decision = rate_limiter.check(bucket_key, route_class=route_class)
+                if not decision.allowed:
+                    raise HTTPException(
+                        status_code=429,
+                        detail=rate_detail or f"Rate limit exceeded for {route_class}",
+                        headers={"Retry-After": str(max(1, round(decision.retry_after_sec)))},
+                    )
+            elif not rate_limiter.allow(bucket_key):
+                raise HTTPException(status_code=429, detail=rate_detail)
+        return client_ip

@@ -9,7 +9,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Request
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from backend.security.guard import SecurityPolicy, SlidingWindowRateLimiter
@@ -121,11 +121,11 @@ def create_feedback_router(
         req: PreferenceFeedbackRequest,
         request: Request,
     ) -> dict[str, Any]:
-        if not shared_sec.validate_http_key(request):
-            raise HTTPException(status_code=401, detail="Invalid or missing S2S API key")
-        client_ip = request.client.host if request.client else "unknown"
-        if not shared_rl.allow(client_ip):
-            raise HTTPException(status_code=429, detail="Feedback rate limit exceeded")
+        shared_sec.enforce_http_guard(
+            request,
+            rate_limiter=shared_rl,
+            rate_detail="Feedback rate limit exceeded",
+        )
         saved = shared_store.append(req)
         return {
             "status": "recorded",

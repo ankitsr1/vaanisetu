@@ -31,6 +31,7 @@ from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from pathlib import PurePosixPath
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
 import numpy as np
@@ -83,6 +84,8 @@ MAX_OOXML_UNCOMPRESSED_BYTES = 20 * 1024 * 1024
 MAX_ZIP_ARCHIVE_UNCOMPRESSED_BYTES = 15 * 1024 * 1024
 MAX_ZIP_ENTRIES = 25
 MAX_TRANSLATE_BATCH_LANGS = 5
+MAX_SAFE_IMAGE_PIXELS = 24_000_000
+MAX_SAFE_IMAGE_DIM = 10_000
 logger = logging.getLogger(__name__)
 
 _PAN_RE = re.compile(r"\b[A-Z]{5}[0-9]{4}[A-Z]\b")
@@ -569,11 +572,45 @@ def build_wav_bytes(pcm16_bytes: bytes, *, sample_rate: int = 24_000) -> bytes:
     return header + pcm16_bytes
 
 
-def _safe_csv_cell(val: str) -> str:
-    stripped = val.strip()
-    if stripped and stripped[0] in ("=", "+", "-", "@"):
+def _validate_pil_image_bounds(im: Image.Image) -> None:
+    """Reject decompression bombs before converting huge bitmaps into RGB pixel arrays."""
+    width, height = im.size
+    if (
+        width <= 0
+        or height <= 0
+        or max(width, height) > MAX_SAFE_IMAGE_DIM
+        or (width * height) > MAX_SAFE_IMAGE_PIXELS
+    ):
+        raise DocumentValidationError(
+            f"Image dimensions ({width}x{height}) exceed safety limits "
+            f"(max {MAX_SAFE_IMAGE_DIM}px side / {MAX_SAFE_IMAGE_PIXELS:,} total pixels).",
+            status_code=413,
+        )
+
+
+def _is_safe_vlm_endpoint(endpoint: str) -> bool:
+    """Allow local loopback HTTP or non-metadata HTTPS VLM endpoints only."""
+    try:
+        parsed = urlparse(endpoint.strip())
+    except ValueError:
+        return False
+    scheme = parsed.scheme.lower()
+    host = (parsed.hostname or "").rstrip(".").lower()
+    if not host or scheme not in {"http", "https"} or parsed.username or parsed.password:
+        return False
+    if host in {"169.254.169.254", "metadata.google.internal", "100.100.100.200"}:
+        return False
+    if scheme == "http" and host not in {"localhost", "127.0.0.1", "::1"}:
+        return False
+    return True
+
+
+def _safe_csv_cell(val: Any) -> str:
+    raw = "" if val is None else str(val)
+    stripped = raw.strip(" ")
+    if stripped and stripped[0] in ("=", "+", "-", "@", "\t", "\r"):
         return "'" + stripped
-    return stripped
+    return raw.strip()
 
 
 def _tables_to_csv(tables: list[ExtractedTable]) -> str:
@@ -1608,6 +1645,10 @@ def _route_openai_vlm_endpoint(
             "field_boxes (optional list of {label, value, bbox: [x0, y0, x1, y1] normalized 0-1})."
         )
     else:
+        return None
+
+    if not _is_safe_vlm_endpoint(endpoint):
+        logger.warning("Blocked unsafe VLM endpoint configuration: %r", endpoint)
         return None
 
     prepped = image.copy()
@@ -2915,6 +2956,7 @@ class DocumentAIProcessor:
     ]:
         try:
             with Image.open(io.BytesIO(data)) as im:
+                _validate_pil_image_bounds(im)
                 raw_dpi = im.info.get("dpi")
                 declared_dpi: float | None = None
                 if isinstance(raw_dpi, (tuple, list)) and raw_dpi:
@@ -2925,6 +2967,7 @@ class DocumentAIProcessor:
 
                 n_frames = min(MAX_DOC_PAGES, int(getattr(im, "n_frames", 1)))
                 if fmt != "tiff" or n_frames <= 1:
+                    _validate_pil_image_bounds(im)
                     rgb_im = im.convert("RGB")
                     bgr_arr = np.asarray(rgb_im)[:, :, ::-1].copy()
                     rgb_im.close()
@@ -3023,6 +3066,7 @@ class DocumentAIProcessor:
                 last_eng = "rapidocr_onnx"
                 for f_idx in range(n_frames):
                     im.seek(f_idx)
+                    _validate_pil_image_bounds(im)
                     enhanced, q_report = enhance_document_image(im)
                     last_q = q_report.to_dict()
                     ftxt, last_eng, fboxes = self._run_ocr_with_boxes(
@@ -3050,6 +3094,13 @@ class DocumentAIProcessor:
                     tiff_boxes[:MAX_BBOX_ITEMS],
                     tiff_previews,
                 )
+        except DocumentValidationError:
+            raise
+        except Image.DecompressionBombError as exc:
+            raise DocumentValidationError(
+                f"Image exceeds safe pixel decompression limit: {exc}",
+                status_code=413,
+            ) from exc
         except Exception as exc:
             raise DocumentValidationError(
                 f"Corrupted or unreadable image payload: {exc}", status_code=400
@@ -3872,7 +3923,11 @@ def build_exported_document(
 
     if fmt == "csv":
         if csv_text.strip():
-            payload_csv = csv_text.strip() + "\n"
+            csv_buf = io.StringIO()
+            writer = csv.writer(csv_buf, lineterminator="\n")
+            for row in csv.reader(io.StringIO(csv_text.strip())):
+                writer.writerow([_safe_csv_cell(cell) for cell in row])
+            payload_csv = csv_buf.getvalue()
         else:
             tables = [b.table for b in blocks if b.kind == "table" and b.table is not None]
             payload_csv = (_tables_to_csv(tables) or "Section,Content\nSummary,Empty\n") + "\n"
@@ -3900,20 +3955,31 @@ def build_exported_document(
         )
 
     if fmt == "html":
-        safe_body = render_blocks_html(blocks) if blocks else html_text
-        # Strip any residual active tags unconditionally as defense-in-depth
-        safe_body = re.sub(
-            r"<\s*(?:script|iframe|object)\b.*?>.*?</\s*(?:script|iframe|object)\s*>",
-            "",
-            safe_body,
-            flags=re.IGNORECASE | re.DOTALL,
-        )
+        if blocks:
+            safe_body = render_blocks_html(blocks)
+        elif html_text.strip():
+            extractor = _SafeHtmlExtractor()
+            extractor.feed(html_text)
+            extractor.close()
+            extracted_md = extractor.get_text()
+            safe_blocks, _, _ = parse_document_layout(extracted_md)
+            safe_body = (
+                render_blocks_html(safe_blocks)
+                if safe_blocks
+                else f"<p>{html.escape(extracted_md or 'Empty document')}</p>"
+            )
+        else:
+            safe_body = "<p>Empty document</p>"
+
         safe_title = html.escape(f"{stem} — VaaniSetu ({target_lang_name})", quote=True)
         safe_cat = html.escape(doc_category, quote=True)
         safe_lang = html.escape(target_lang_name, quote=True)
         html_doc = (
             '<!DOCTYPE html>\n<html lang="en">\n<head>\n'
             '<meta charset="utf-8" />\n'
+            '<meta http-equiv="Content-Security-Policy" '
+            'content="default-src \'none\'; style-src \'unsafe-inline\'; '
+            'img-src data:; base-uri \'none\'; form-action \'none\'" />\n'
             f"<title>{safe_title}</title>\n"
             "<style>"
             "body{font-family:'Plus Jakarta Sans','Noto Sans',"
@@ -3947,7 +4013,9 @@ def build_exported_document(
         ws_fields.append(
             [
                 "VaaniSetu Document AI",
-                f"{doc_category} · {target_lang_name} · 0 B Stored on Disk (DPDP Safe)",
+                _safe_csv_cell(
+                    f"{doc_category} · {target_lang_name} · 0 B Stored on Disk (DPDP Safe)"
+                ),
             ]
         )
         ws_fields.append(["Field / Section", "Extracted Value"])
@@ -3958,7 +4026,7 @@ def build_exported_document(
 
         if merged_fields:
             for fk, fv in merged_fields.items():
-                ws_fields.append([str(fk), str(fv)])
+                ws_fields.append([_safe_csv_cell(fk), _safe_csv_cell(fv)])
         else:
             lines = [
                 blk.text.strip()
@@ -3966,7 +4034,7 @@ def build_exported_document(
                 if blk.kind in {"heading", "list_item", "paragraph"} and blk.text.strip()
             ]
             for idx, ln in enumerate(lines or [markdown_text.strip() or "Empty"], start=1):
-                ws_fields.append([f"Line {idx}", ln])
+                ws_fields.append([f"Line {idx}", _safe_csv_cell(ln)])
 
         ws_fields.column_dimensions["A"].width = 30
         ws_fields.column_dimensions["B"].width = 64
@@ -3986,14 +4054,16 @@ def build_exported_document(
         for t_idx, tbl in enumerate(tables, start=1):
             ws_tbl = wb.create_sheet(title=f"Table {t_idx}"[:31])
             col_count = len(tbl.rows[0]) if tbl.rows else 1
-            headers = tbl.headers or [f"Column {i + 1}" for i in range(col_count)]
+            headers = [_safe_csv_cell(h) for h in tbl.headers] if tbl.headers else [
+                f"Column {i + 1}" for i in range(col_count)
+            ]
             ws_tbl.append(headers)
             for c_idx in range(1, len(headers) + 1):
                 hcell = ws_tbl.cell(row=1, column=c_idx)
                 hcell.font = header_font
                 hcell.fill = header_fill
             for row in tbl.rows:
-                ws_tbl.append(list(row))
+                ws_tbl.append([_safe_csv_cell(cell) for cell in row])
             for c_idx, htext in enumerate(headers, start=1):
                 col_letter = openpyxl.utils.get_column_letter(c_idx)
                 row_lens = [

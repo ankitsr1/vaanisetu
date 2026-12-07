@@ -104,29 +104,51 @@ export function isEphemeralTunnel(url: string): boolean {
   return url.toLowerCase().includes('.trycloudflare.com');
 }
 
-function isBlockedPrivateIp(host: string): boolean {
-  const h = host.toLowerCase().replace(/^\[|\]$/g, '');
-  if (
-    h === '0.0.0.0' ||
-    h === '::1' ||
-    h === '::' ||
-    h.startsWith('fe80:') ||
-    h.startsWith('fc') ||
-    h.startsWith('fd')
-  ) {
-    return true;
-  }
-  const parts = h.split('.').map((p) => Number(p));
-  if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
-    return false;
-  }
-  const [a, b] = parts;
+function isBlockedIpv4Octets(a: number, b: number): boolean {
   if (a === 10 || a === 127 || a === 0) return true;
   if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT RFC 6598
   if (a === 169 && b === 254) return true; // Cloud instance metadata SSRF block
   if (a === 192 && b === 168) return true;
   if (a === 172 && b >= 16 && b <= 31) return true;
   return false;
+}
+
+function isBlockedPrivateIp(host: string): boolean {
+  const h = host.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
+  if (
+    !h ||
+    h === 'localhost' ||
+    h.endsWith('.localhost') ||
+    h.endsWith('.local') ||
+    h.endsWith('.internal') ||
+    h.endsWith('.arpa') ||
+    h === '0.0.0.0' ||
+    h === '::1' ||
+    h === '::' ||
+    h.startsWith('fe80:') ||
+    h.startsWith('fc') ||
+    h.startsWith('fd') ||
+    h.startsWith('64:ff9b:')
+  ) {
+    return true;
+  }
+  if (h.startsWith('::ffff:')) {
+    const tail = h.slice(7);
+    if (tail.includes('.')) {
+      return isBlockedPrivateIp(tail);
+    }
+    const hexParts = tail.split(':');
+    if (hexParts.length === 2 && hexParts.every((p) => /^[0-9a-f]{1,4}$/.test(p))) {
+      const hi = Number.parseInt(hexParts[0], 16);
+      return isBlockedIpv4Octets((hi >> 8) & 0xff, hi & 0xff);
+    }
+    return true;
+  }
+  const parts = h.split('.').map((p) => Number(p));
+  if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
+    return false;
+  }
+  return isBlockedIpv4Octets(parts[0], parts[1]);
 }
 
 export function validateBackendUrl(raw: string): string | null {
@@ -140,15 +162,17 @@ export function validateBackendUrl(raw: string): string | null {
   }
   if (parsed.username || parsed.password) return null;
   const proto = parsed.protocol.toLowerCase();
-  const host = parsed.hostname.toLowerCase();
-  const isLocalHost = host === 'localhost' || host === '127.0.0.1';
+  const rawHost = parsed.hostname.toLowerCase();
+  if (!rawHost || rawHost.endsWith('.')) return null;
+  const host = rawHost.replace(/^\[|\]$/g, '');
+  const isLocalHost = host === 'localhost' || host === '127.0.0.1' || host === '::1';
   const runningLocal =
     typeof window === 'undefined' ||
     window.location.hostname === 'localhost' ||
     window.location.hostname === '127.0.0.1';
 
   if (proto === 'https:' || proto === 'wss:') {
-    if (isBlockedPrivateIp(host) && !isLocalHost) return null;
+    if (isBlockedPrivateIp(rawHost) && !isLocalHost) return null;
     if (isLocalHost && !runningLocal) return null;
     return parsed.toString().replace(/\/+$/, '');
   }

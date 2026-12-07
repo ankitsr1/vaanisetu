@@ -161,18 +161,13 @@ def create_content_studio_router(
     router = APIRouter(prefix="/api/v1/studio", tags=["content-studio"])
 
     def _guard(request: Request, *, route_class: str = "studio_translate") -> None:
-        origin = request.headers.get("origin")
-        if origin and not shared_sec.is_origin_allowed(origin):
-            raise HTTPException(status_code=403, detail=f"Forbidden HTTP Origin: {origin!r}")
-        if not shared_sec.validate_http_key(request):
-            raise HTTPException(status_code=401, detail="Invalid or missing S2S API key")
-        client_ip = shared_sec.extract_client_ip(request)
-        if isinstance(studio_rl, AdaptiveTokenBucketRateLimiter):
-            allowed = studio_rl.allow(f"studio:{client_ip}", route_class=route_class)
-        else:
-            allowed = studio_rl.allow(f"studio:{client_ip}")
-        if not allowed:
-            raise HTTPException(status_code=429, detail="Content Studio rate limit exceeded")
+        shared_sec.enforce_http_guard(
+            request,
+            rate_limiter=studio_rl,
+            key_prefix="studio",
+            route_class=route_class,
+            rate_detail="Content Studio rate limit exceeded",
+        )
 
     @router.get("/voices")
     async def list_voices(request: Request) -> dict[str, Any]:

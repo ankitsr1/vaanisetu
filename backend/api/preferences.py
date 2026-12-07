@@ -146,14 +146,12 @@ def create_preferences_router(
     router = APIRouter(prefix="/api/v1/user", tags=["user-preferences"])
 
     def _client_key(request: Request) -> str:
-        origin = request.headers.get("origin")
-        if origin and not shared_sec.is_origin_allowed(origin):
-            raise HTTPException(status_code=403, detail=f"Forbidden HTTP Origin: {origin!r}")
-        if not shared_sec.validate_http_key(request):
-            raise HTTPException(status_code=401, detail="Invalid or missing S2S API key")
-        client_ip = shared_sec.extract_client_ip(request)
-        if not pref_rl.allow(f"pref:{client_ip}"):
-            raise HTTPException(status_code=429, detail="Preferences rate limit exceeded")
+        shared_sec.enforce_http_guard(
+            request,
+            rate_limiter=pref_rl,
+            key_prefix="pref",
+            rate_detail="Preferences rate limit exceeded",
+        )
         raw_cid = request.headers.get("X-VaaniSetu-Client-Id", "default").strip()
         if not _CLIENT_ID_RE.fullmatch(raw_cid):
             return "default"

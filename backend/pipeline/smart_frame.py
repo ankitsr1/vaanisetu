@@ -42,6 +42,8 @@ from backend.pipeline.register_agent import RegisterToneAdapter
 MAX_FRAME_BYTES = 5 * 1024 * 1024  # 5 MiB strict RAM frame cap
 MAX_WS_HUD_FRAME_BYTES = 262_144  # 256 KiB WS telemetry frame cap
 MAX_FRAME_DIM = 1280
+MAX_SAFE_FRAME_PIXELS = 24_000_000
+MAX_SAFE_FRAME_DIM = 10_000
 MAX_OCR_ANCHORS = 16
 MAX_OBJECT_BOXES = 10
 MAX_TRACKED_ANCHORS = 32
@@ -418,12 +420,28 @@ def _decode_frame_in_ram(
         )
     try:
         with Image.open(io.BytesIO(raw_bytes)) as opened:
+            w, h = opened.size
+            if (
+                w <= 0
+                or h <= 0
+                or max(w, h) > MAX_SAFE_FRAME_DIM
+                or (w * h) > MAX_SAFE_FRAME_PIXELS
+            ):
+                raise SmartFrameValidationError(
+                    f"AR frame dimensions ({w}x{h}) exceed safety limits "
+                    f"(max {MAX_SAFE_FRAME_DIM}px side / {MAX_SAFE_FRAME_PIXELS:,} total pixels).",
+                    status_code=413,
+                )
             transposed = ImageOps.exif_transpose(opened).convert("RGB")
             if max(transposed.size) > MAX_FRAME_DIM:
                 transposed.thumbnail((MAX_FRAME_DIM, MAX_FRAME_DIM), Image.Resampling.LANCZOS)
             return transposed.copy(), fmt
     except SmartFrameValidationError:
         raise
+    except Image.DecompressionBombError as exc:
+        raise SmartFrameValidationError(
+            f"AR frame exceeds pixel decompression limit: {exc}", status_code=413
+        ) from exc
     except Exception as exc:
         raise SmartFrameValidationError(
             f"Corrupted or unreadable AR frame image: {exc}", status_code=415
