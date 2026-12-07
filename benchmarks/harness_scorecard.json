@@ -1,15 +1,15 @@
 {
   "mode": "local",
-  "generated_at": "2026-12-07T13:09:07.879293+00:00",
+  "generated_at": "2026-12-07T13:38:10.276070+00:00",
   "overall_passed": true,
-  "total_duration_ms": 25865.37,
+  "total_duration_ms": 25943.34,
   "gates": [
     {
       "gate_id": "gate_1",
       "name": "Static Analysis, Pytest Zero-Warning & Source Footprint",
       "passed": true,
-      "duration_ms": 300.56,
-      "summary": "ruff=OK, pytest=SKIPPED, tracked=12.279 MB (419 files)",
+      "duration_ms": 294.0,
+      "summary": "ruff=OK, pytest=SKIPPED, tracked=12.309 MB (420 files)",
       "details": {
         "ruff_ok": true,
         "ruff_output": "All checks passed!",
@@ -18,15 +18,15 @@
         "passed_count": 0,
         "warnings_count": 0,
         "pytest_tail": "",
-        "tracked_files": 419,
-        "tracked_mb": 12.279
+        "tracked_files": 420,
+        "tracked_mb": 12.309
       }
     },
     {
       "gate_id": "gate_2",
       "name": "Deterministic S2S E2E Streaming & Script Integrity",
       "passed": true,
-      "duration_ms": 365.2,
+      "duration_ms": 339.37,
       "summary": "4/4 S2S routes passed",
       "details": {
         "routes": [
@@ -38,7 +38,7 @@
             "mt_text": "வணக்கம், தயவுசெய்து OPD-இல் உதவுங்கள்.",
             "script_ok": true,
             "pcm_bytes": 16800,
-            "latency_ms": 126.52,
+            "latency_ms": 116.36,
             "error": "",
             "ok": true
           },
@@ -50,7 +50,7 @@
             "mt_text": "नमस्ते, कृपया OPD में मदद करें।",
             "script_ok": true,
             "pcm_bytes": 16800,
-            "latency_ms": 12.68,
+            "latency_ms": 13.87,
             "error": "",
             "ok": true
           },
@@ -62,7 +62,7 @@
             "mt_text": "नमस्ते, कृपया OPD में मदद करें।",
             "script_ok": true,
             "pcm_bytes": 16800,
-            "latency_ms": 10.85,
+            "latency_ms": 12.44,
             "error": "",
             "ok": true
           },
@@ -74,7 +74,7 @@
             "mt_text": "नमस्ते, कृपया OPD में मदद करें।",
             "script_ok": true,
             "pcm_bytes": 16800,
-            "latency_ms": 12.9,
+            "latency_ms": 12.3,
             "error": "",
             "ok": true
           }
@@ -86,7 +86,7 @@
       "gate_id": "gate_3",
       "name": "IP License Cleanliness, 17-Pack Parity & Demo WAV Integrity",
       "passed": true,
-      "duration_ms": 4.03,
+      "duration_ms": 2.47,
       "summary": "parity=True, packs=17, nc_blocked=True, wavs=True",
       "details": {
         "manifest_parity": true,
@@ -122,7 +122,7 @@
       "gate_id": "gate_4",
       "name": "Cybersecurity Hygiene, Manifest Hardening & Origin Guards",
       "passed": true,
-      "duration_ms": 3011.52,
+      "duration_ms": 3232.91,
       "summary": "secrets=0, android_cleartext_false=True, web_headers=True, evil_origin_403=True",
       "details": {
         "secret_hits": [],
@@ -135,7 +135,7 @@
       "gate_id": "gate_5",
       "name": "Dead-Link Audit & Anti-404 UI CTA Policy",
       "passed": true,
-      "duration_ms": 5521.51,
+      "duration_ms": 6153.43,
       "summary": "hf_sandbox_hidden=True, apk_cta=True, probed_urls=14, links_ok=True",
       "details": {
         "hf_sandbox_gated_off": true,
@@ -182,7 +182,7 @@
       "gate_id": "gate_6",
       "name": "Scorecard & Audit Artifact Emission",
       "passed": true,
-      "duration_ms": 3.21,
+      "duration_ms": 2.03,
       "summary": "Wrote harness_scorecard.json and HARNESS_SCORECARD.md",
       "details": {
         "json_path": "D:\\Projects\\Speechtospeech\\benchmarks\\harness_scorecard.json",
@@ -193,7 +193,7 @@
       "gate_id": "gate_7",
       "name": "Document AI OCR, Tables, PII Masking, Export, Q&A & Read-Aloud",
       "passed": true,
-      "duration_ms": 745.79,
+      "duration_ms": 740.67,
       "summary": "pdf=200, tables=True, pii=True, xss_esc=True, spoof=415, speak_hz=24000, docx=True, qa=True",
       "details": {
         "pdf_status": 200,
@@ -214,7 +214,7 @@
       "gate_id": "gate_8",
       "name": "Blur Enhancer, Indian Checksums, Office Stage-0 & Scene Mode",
       "passed": true,
-      "duration_ms": 10021.45,
+      "duration_ms": 9819.92,
       "summary": "blur=True, checksums=True, math=True, html=True, scene=True",
       "details": {
         "blur_ok": true,
@@ -228,7 +228,7 @@
       "gate_id": "gate_9",
       "name": "Interactive BBoxes, Voice-Note S2S, Android OS Intents & vaanisetu-mcp",
       "passed": true,
-      "duration_ms": 470.54,
+      "duration_ms": 404.75,
       "summary": "index=True, bboxes=True, previews=True, audio=True, spoof415=True, mcp=True, android=True",
       "details": {
         "page_index_ok": true,
@@ -257,7 +257,7 @@
       "gate_id": "gate_10",
       "name": "5-Pillar Doc AI, XLSX Export, 7-Tool MCP & Paused Mobile CI",
       "passed": true,
-      "duration_ms": 734.35,
+      "duration_ms": 719.77,
       "summary": "extract=True, null_absent=True, classify=True, split=True, batch_tx=True, xlsx=True, mcp7=True, mobile_paused=True",
       "details": {
         "extract_ok": true,
@@ -274,7 +274,7 @@
       "gate_id": "gate_11",
       "name": "Acyclic Code Graph & TRAI-Guarded Voice Agent Studio",
       "passed": true,
-      "duration_ms": 1025.92,
+      "duration_ms": 1073.65,
       "summary": "graph=True, agents=True, autobuild=True, ab=True, trai_night=True, trai_dnd=True, ws_call=True",
       "details": {
         "graph_ok": true,
@@ -291,7 +291,7 @@
       "gate_id": "gate_12",
       "name": "Own-Model Gateway, Content Studio, 3D WebGL Orb, 10-Tool MCP & SEO",
       "passed": true,
-      "duration_ms": 231.33,
+      "duration_ms": 253.25,
       "summary": "registry=True, prefs=True, studio_tts=True, cors_put=True, orb_js=True, seo=True, mcp10=True, clean_room=True",
       "details": {
         "registry_ok": true,
@@ -310,7 +310,7 @@
       "gate_id": "gate_13",
       "name": "Uncached S2S Streaming Cache, Chunking, VRAM Governor & Barge-In",
       "passed": true,
-      "duration_ms": 270.4,
+      "duration_ms": 291.27,
       "summary": "chunk=True, mt_cache=True, tts_bypass=True, ws_bypass=True, agent_barge=True, vram=True",
       "details": {
         "chunk_tuned_ok": true,
@@ -325,7 +325,7 @@
       "gate_id": "gate_14",
       "name": "SQLite WAL, Dub-Line, Self-Hosted Three.js, Strict CSP & Stitch Design",
       "passed": true,
-      "duration_ms": 238.88,
+      "duration_ms": 197.69,
       "summary": "sqlite_wal=True, dub_line=True, three_local=True, strict_csp=True, stitch=True, version_2_0_0=True",
       "details": {
         "sqlite_persist_ok": true,
@@ -340,7 +340,7 @@
       "gate_id": "gate_15",
       "name": "Bundled OFL Fonts, GLSL 3D Orb, Auto-LID, KV Self-Heal & Web UX Polish",
       "passed": true,
-      "duration_ms": 2.42,
+      "duration_ms": 2.16,
       "summary": "fonts=True, glsl_orb=True, auto_lid=True, kv_self_heal=True, ui_polish=True",
       "details": {
         "fonts_ok": true,
@@ -355,7 +355,7 @@
       "gate_id": "gate_16",
       "name": "Agent CRUD & Dedup, Indian Lexicon, Clause-1, Docs Pill & Schema v2",
       "passed": true,
-      "duration_ms": 373.2,
+      "duration_ms": 233.19,
       "summary": "lexicon=True, clause_w3=True, dedup=True, delete_api=True, schema_v2=True, ui=True",
       "details": {
         "lexicon_ok": true,
@@ -370,7 +370,7 @@
       "gate_id": "gate_17",
       "name": "Flagship Multi-Page React/Three.js Web Platform, Strict CSP & S2S Recovery",
       "passed": true,
-      "duration_ms": 560.04,
+      "duration_ms": 13.77,
       "summary": "scaffold=True, csp=True, routes10=True, dist_nocdn=True, latency=True, mobile_frozen=True",
       "details": {
         "scaffold_ok": true,
@@ -386,7 +386,7 @@
       "gate_id": "gate_18",
       "name": "O(1) Hot Paths, Memory-DoS/SSRF Security, UI Cleanliness & QMN Branding",
       "passed": true,
-      "duration_ms": 154.03,
+      "duration_ms": 347.36,
       "summary": "o1=True, dos413=True, ip_cap=True, ssrf_mcp=True, no_bt=True, csp=True, qmn=True",
       "details": {
         "o1_normalizer_ok": true,
@@ -407,7 +407,7 @@
       "gate_id": "gate_19",
       "name": "Flagship Luxury Modularity, Edge Worker SSRF, Pydantic Depth & GEO",
       "passed": true,
-      "duration_ms": 200.23,
+      "duration_ms": 220.18,
       "summary": "modular_ui=True (248 lines), qmn_geo=True, edge_ssrf=True, ws_modular=True, pydantic=True",
       "details": {
         "modular_ui_ok": true,
@@ -422,21 +422,21 @@
       "gate_id": "gate_20",
       "name": "Thermal Contrast Guard, Restart Backoff & Mobile v2.1.0 Parity",
       "passed": true,
-      "duration_ms": 179.11,
-      "summary": "thermal=True, restart_530=True, mobile_v2=True, tag_ci=True, repo_mb=12.27",
+      "duration_ms": 186.78,
+      "summary": "thermal=True, restart_530=True, mobile_v2=True, tag_ci=True, repo_mb=12.29",
       "details": {
         "enhancer_thermal_ok": true,
         "daemon_retry_ok": true,
         "mobile_parity_ok": true,
         "mobile_frozen_gate_ok": true,
-        "tracked_mb": 12.265
+        "tracked_mb": 12.295
       }
     },
     {
       "gate_id": "gate_21",
       "name": "Edge SEO Middleware, Worker Failover & Multi-Speaker QR Bridge Rooms",
       "passed": true,
-      "duration_ms": 352.95,
+      "duration_ms": 415.95,
       "summary": "edge_seo=True, worker_failover=True, origin_ci=True, bridge_rooms=True",
       "details": {
         "edge_seo_ok": true,
@@ -449,7 +449,7 @@
       "gate_id": "gate_22",
       "name": "Smart AI Frame Multimodal Pipeline, 11-Route SEO & 11-Tool MCP",
       "passed": true,
-      "duration_ms": 990.27,
+      "duration_ms": 923.57,
       "summary": "agpl0=True, frame=True, spoof415=True, mesh=True, hud_ws=True, seo11=True, mcp11=True",
       "details": {
         "agpl_blocked_ok": true,
@@ -467,7 +467,7 @@
       "gate_id": "gate_23",
       "name": "Guided UX Flow, 3 Interactive Smart Frame Pillars & Zero Truncation",
       "passed": true,
-      "duration_ms": 65.97,
+      "duration_ms": 41.07,
       "summary": "pillars=True, disclosure=True, no_clip=True, mod=True, guided=True",
       "details": {
         "pillars_interactive_ok": true,
@@ -482,7 +482,7 @@
       "gate_id": "gate_24",
       "name": "Mobile v2.1.0 Smart Frame (3 Pillars), QR Bridge Rooms & Parity",
       "passed": true,
-      "duration_ms": 3.04,
+      "duration_ms": 1.68,
       "summary": "mob_sf=True, mob_bridge=True, launcher=True, v21_tag=True, web_wrap=True",
       "details": {
         "mobile_smart_frame_ok": true,
@@ -496,7 +496,7 @@
       "gate_id": "gate_25",
       "name": "3D Animated Smart Eyeglasses HUD & Full Indic Output Localization",
       "passed": true,
-      "duration_ms": 35.79,
+      "duration_ms": 28.88,
       "summary": "glasses_3d=True, mod=True, loc=True, be_cue=True, v26_freeze=True",
       "details": {
         "smart_glasses_3d_ok": true,

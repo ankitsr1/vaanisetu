@@ -245,15 +245,24 @@ def create_document_ai_router(
         cleaned = (raw or "").strip()
         if not cleaned:
             return None
+        if len(cleaned) > 65_536:
+            raise HTTPException(status_code=400, detail=f"{field_name} exceeds 64 KiB JSON limit")
         try:
             parsed = json.loads(cleaned)
+            assert_max_json_depth(parsed, max_depth=8)
         except json.JSONDecodeError as exc:
             raise HTTPException(
                 status_code=400, detail=f"Invalid JSON in {field_name}: {exc}"
             ) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=f"Invalid {field_name}: {exc}") from exc
         if not isinstance(parsed, list):
             raise HTTPException(
                 status_code=400, detail=f"{field_name} must be a JSON array"
+            )
+        if len(parsed) > 32:
+            raise HTTPException(
+                status_code=400, detail=f"{field_name} exceeds 32 item limit"
             )
         normalized: list[dict[str, Any]] = []
         for item in parsed:
@@ -903,16 +912,25 @@ def create_document_ai_router(
         raw_langs = (target_langs or "").strip()
         parsed_langs: list[str]
         if raw_langs.startswith("["):
+            if len(raw_langs) > 65_536:
+                raise HTTPException(
+                    status_code=400, detail="target_langs exceeds 64 KiB JSON limit"
+                )
             try:
                 loaded = json.loads(raw_langs)
+                assert_max_json_depth(loaded, max_depth=8)
             except json.JSONDecodeError as exc:
                 raise HTTPException(
                     status_code=400, detail=f"Invalid JSON in target_langs: {exc}"
                 ) from exc
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=f"Invalid target_langs: {exc}") from exc
             if not isinstance(loaded, list):
                 raise HTTPException(
                     status_code=400, detail="target_langs must be a JSON array or comma list"
                 )
+            if len(loaded) > 32:
+                raise HTTPException(status_code=400, detail="target_langs exceeds 32 item limit")
             parsed_langs = [str(item) for item in loaded]
         else:
             parsed_langs = [part.strip() for part in raw_langs.split(",") if part.strip()]

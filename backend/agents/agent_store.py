@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import re
 import threading
 import time
 import uuid
@@ -24,6 +25,9 @@ SEEDED_TEMPLATE_IDS: frozenset[str] = frozenset(
         "agent_railway_tourist",
     }
 )
+_AGENT_ID_RE = re.compile(r"^[A-Za-z0-9_-]{2,80}$")
+MAX_CUSTOM_AGENTS = 64
+MAX_VERSIONS_PER_AGENT = 25
 
 
 def _make_template_opd() -> dict[str, Any]:
@@ -405,7 +409,15 @@ class AgentStore:
         return True
 
     def create_agent(self, data: dict[str, Any]) -> dict[str, Any]:
-        aid = str(data.get("agent_id") or f"agent_{uuid.uuid4().hex[:8]}").strip()
+        raw_aid = data.get("agent_id")
+        if raw_aid is not None and str(raw_aid).strip():
+            aid = str(raw_aid).strip()
+            if not _AGENT_ID_RE.fullmatch(aid):
+                raise ValueError("Invalid agent_id format; use 2..80 [A-Za-z0-9_-] chars")
+            if aid in SEEDED_TEMPLATE_IDS:
+                raise ValueError(f"Built-in template agent_id {aid!r} cannot be overwritten")
+        else:
+            aid = f"agent_{uuid.uuid4().hex[:8]}"
         guardrails = GuardrailsConfig.model_validate(data.get("guardrails") or {}).model_dump()
         graph = data.get("graph") or {
             "entry_node_id": "disclosure",
@@ -448,6 +460,11 @@ class AgentStore:
             "updated_at": time.time(),
         }
         with self._lock:
+            if aid in self._agents:
+                raise ValueError(f"Agent {aid!r} already exists")
+            custom_count = sum(1 for k in self._agents if k not in SEEDED_TEMPLATE_IDS)
+            if custom_count >= MAX_CUSTOM_AGENTS:
+                raise ValueError(f"Maximum custom agent limit ({MAX_CUSTOM_AGENTS}) reached")
             self._agents[aid] = record
             self._index_agent_locked(record)
             self._insights.setdefault(aid, [])
@@ -480,6 +497,14 @@ class AgentStore:
                 a["graph"] = copy.deepcopy(patch["graph"])
             a["draft_version"] += 1
             a["versions"][a["draft_version"]] = copy.deepcopy(a["graph"])
+            while len(a["versions"]) > MAX_VERSIONS_PER_AGENT:
+                oldest_ver = min(
+                    (v for v in a["versions"] if v != a.get("published_version")),
+                    default=None,
+                )
+                if oldest_ver is None:
+                    break
+                del a["versions"][oldest_ver]
             a["updated_at"] = time.time()
             snapshot = copy.deepcopy(a)
         if self._state_store is not None and snapshot is not None:

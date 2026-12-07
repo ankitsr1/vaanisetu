@@ -71,6 +71,44 @@ def _is_trusted_proxy_peer(peer_host: str) -> bool:
     if isinstance(parsed, ipaddress.IPv6Address):
         return any(parsed in net for net in _TRUSTED_PROXY_NETWORKS_V6)
     return False
+
+
+def is_safe_outbound_http_url(endpoint: str) -> bool:
+    """Allow loopback HTTP or non-private, non-metadata HTTPS outbound URLs only."""
+    try:
+        parsed = urlparse(endpoint.strip())
+    except ValueError:
+        return False
+    scheme = parsed.scheme.lower()
+    raw_host = (parsed.hostname or "").strip().lower()
+    if not raw_host or raw_host.endswith(".") or scheme not in {"http", "https"}:
+        return False
+    if parsed.username or parsed.password:
+        return False
+    host = raw_host.strip("[]")
+    if (
+        host in {"metadata.google.internal", "metadata", "0.0.0.0", "::"}
+        or host.endswith((".local", ".internal", ".arpa"))
+    ):
+        return False
+    parsed_ip = _parse_normalized_ip(host)
+    is_loopback = host in {"localhost", "127.0.0.1", "::1"} or (
+        parsed_ip is not None and parsed_ip.is_loopback
+    )
+    if parsed_ip is not None and not is_loopback:
+        if isinstance(parsed_ip, ipaddress.IPv4Address) and any(
+            parsed_ip in net for net in _TRUSTED_PROXY_NETWORKS_V4
+        ):
+            return False
+        if isinstance(parsed_ip, ipaddress.IPv6Address) and any(
+            parsed_ip in net for net in _TRUSTED_PROXY_NETWORKS_V6
+        ):
+            return False
+        if parsed_ip.is_multicast or parsed_ip.is_unspecified or parsed_ip.is_link_local:
+            return False
+    if scheme == "http" and not is_loopback:
+        return False
+    return True
 DEFAULT_WS_IDLE_TIMEOUT_SEC = 90.0
 DEFAULT_WS_MAX_SESSION_SEC = 300.0
 DEFAULT_WARMUP_PER_MIN_LIMIT = 4

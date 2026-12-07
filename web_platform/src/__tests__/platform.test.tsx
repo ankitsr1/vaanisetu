@@ -146,6 +146,38 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.2.0-web)', () => {
     fetchSpy.mockRestore();
   });
 
+  it('blocks untrusted third-party ?backend= query hijacks while allowing trusted VaaniSetu tunnel hosts', async () => {
+    localStorage.clear();
+    const seenUrls: string[] = [];
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      seenUrls.push(url);
+      if (url.includes('/runtime-config.json')) {
+        return new Response(JSON.stringify({ backend_ws_url: '', source: 'none' }), { status: 200 });
+      }
+      if (url.endsWith('/health')) {
+        return new Response(JSON.stringify({ status: 'ok', platform_version: '2.2.0' }), { status: 200 });
+      }
+      return new Response('{}', { status: 404 });
+    });
+
+    try {
+      window.history.replaceState({}, '', '/?backend=https://evil-collector.example');
+      await discoverBackendFromKV();
+      expect(seenUrls.some((u) => u.includes('evil-collector.example'))).toBe(false);
+      expect(localStorage.getItem(STORAGE_KEYS.backendWsOverride)).toBeNull();
+
+      seenUrls.length = 0;
+      window.history.replaceState({}, '', '/?backend=wss://trusted-rtx.trycloudflare.com');
+      const ok = await discoverBackendFromKV();
+      expect(ok?.wsUrl).toBe('wss://trusted-rtx.trycloudflare.com');
+      expect(ok?.source).toBe('query_param');
+    } finally {
+      window.history.replaceState({}, '', '/');
+      fetchSpy.mockRestore();
+    }
+  });
+
   it('rejects SSRF internal IPs, credentials, and javascript: schemes in validateBackendUrl', () => {
     expect(validateBackendUrl('javascript:alert(1)')).toBeNull();
     expect(validateBackendUrl('data:text/html,<script>alert(1)</script>')).toBeNull();

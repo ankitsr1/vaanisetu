@@ -283,14 +283,31 @@ export async function probeHealth(
   }
 }
 
+function isTrustedQueryBackendHost(rawHost: string): boolean {
+  const h = rawHost.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
+  return (
+    h === 'localhost' ||
+    h === '127.0.0.1' ||
+    h === '::1' ||
+    h === 'vaanisetu-api.hukum-ki-tikki.workers.dev' ||
+    h.endsWith('.trycloudflare.com') ||
+    h.endsWith('.modal.run') ||
+    h.endsWith('.a.run.app') ||
+    h.endsWith('.quantummindnetwork.com')
+  );
+}
+
 export async function discoverBackendFromKV(signal?: AbortSignal): Promise<ResolvedBackend | null> {
   if (typeof window === 'undefined' || signal?.aborted) return null;
-  // 1. Check explicit ?backend= query override (strict SSRF & scheme validation)
+  // 1. Check explicit ?backend= query override (strict SSRF & trusted-host validation)
   const queryOverride = (() => {
     try {
       const params = new URLSearchParams(window.location.search);
       const rawQuery = (params.get('backend') || '').trim();
-      return validateBackendUrl(rawQuery) || '';
+      const validated = validateBackendUrl(rawQuery);
+      if (!validated) return '';
+      const host = new URL(validated.replace(/^wss:/i, 'https:').replace(/^ws:/i, 'http:')).hostname;
+      return isTrustedQueryBackendHost(host) ? validated : '';
     } catch {
       return '';
     }

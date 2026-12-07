@@ -11,6 +11,8 @@ import urllib.parse
 import urllib.request
 from typing import Any
 
+from backend.security.guard import is_safe_outbound_http_url
+
 
 def should_enable_ollama_keepalive() -> bool:
     """Return True only when background Ollama keep-alive is requested outside mock mode."""
@@ -72,6 +74,8 @@ def _resolve_ollama_base_url(explicit_url: str | None = None) -> str:
     parsed = urllib.parse.urlparse(cleaned)
     if parsed.scheme not in {"http", "https"} or not parsed.netloc:
         raise ValueError(f"Unsupported Ollama base URL: {raw!r}")
+    if not is_safe_outbound_http_url(cleaned):
+        raise ValueError(f"Unsafe or blocked Ollama base URL: {raw!r}")
     return cleaned
 
 

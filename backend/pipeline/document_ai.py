@@ -31,7 +31,6 @@ from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from pathlib import PurePosixPath
 from typing import Any
-from urllib.parse import urlparse
 
 import httpx
 import numpy as np
@@ -65,6 +64,7 @@ from backend.pipeline.image_enhancer import enhance_document_image
 from backend.pipeline.indian_validators import run_indian_validation_suite
 from backend.pipeline.interfaces import BaseMT, BaseTTS
 from backend.pipeline.register_agent import RegisterToneAdapter
+from backend.security.guard import is_safe_outbound_http_url
 from scripts.export_rl_preferences import (
     _AADHAAR_RE,
     _EMAIL_RE,
@@ -572,6 +572,31 @@ def build_wav_bytes(pcm16_bytes: bytes, *, sample_rate: int = 24_000) -> bytes:
     return header + pcm16_bytes
 
 
+def _compute_bounded_pdf_pixmap_kwargs(
+    fitz_mod: Any,
+    width_pts: float,
+    height_pts: float,
+    *,
+    preferred_dpi: float,
+    max_side_px: int,
+    max_pixels: int = MAX_SAFE_IMAGE_PIXELS,
+) -> dict[str, Any]:
+    """Compute bounded PyMuPDF rasterization args preventing >24MP OOM on huge MediaBoxes."""
+    safe_w = max(1.0, float(width_pts))
+    safe_h = max(1.0, float(height_pts))
+    max_pts = max(safe_w, safe_h)
+    max_scale = min(
+        float(preferred_dpi) / 72.0,
+        float(max_side_px) / max_pts,
+        math.sqrt(float(max_pixels) / (safe_w * safe_h)),
+    )
+    bounded_dpi = int(max_scale * 72.0)
+    if bounded_dpi >= 1:
+        return {"dpi": bounded_dpi}
+    safe_scale = max(1e-4, max_scale)
+    return {"matrix": fitz_mod.Matrix(safe_scale, safe_scale)}
+
+
 def _validate_pil_image_bounds(im: Image.Image) -> None:
     """Reject decompression bombs before converting huge bitmaps into RGB pixel arrays."""
     width, height = im.size
@@ -586,23 +611,6 @@ def _validate_pil_image_bounds(im: Image.Image) -> None:
             f"(max {MAX_SAFE_IMAGE_DIM}px side / {MAX_SAFE_IMAGE_PIXELS:,} total pixels).",
             status_code=413,
         )
-
-
-def _is_safe_vlm_endpoint(endpoint: str) -> bool:
-    """Allow local loopback HTTP or non-metadata HTTPS VLM endpoints only."""
-    try:
-        parsed = urlparse(endpoint.strip())
-    except ValueError:
-        return False
-    scheme = parsed.scheme.lower()
-    host = (parsed.hostname or "").rstrip(".").lower()
-    if not host or scheme not in {"http", "https"} or parsed.username or parsed.password:
-        return False
-    if host in {"169.254.169.254", "metadata.google.internal", "100.100.100.200"}:
-        return False
-    if scheme == "http" and host not in {"localhost", "127.0.0.1", "::1"}:
-        return False
-    return True
 
 
 def _safe_csv_cell(val: Any) -> str:
@@ -1647,7 +1655,7 @@ def _route_openai_vlm_endpoint(
     else:
         return None
 
-    if not _is_safe_vlm_endpoint(endpoint):
+    if not is_safe_outbound_http_url(endpoint):
         logger.warning("Blocked unsafe VLM endpoint configuration: %r", endpoint)
         return None
 
@@ -2357,16 +2365,38 @@ class DocumentAIProcessor:
                 w_doc = fitz.open(stream=pdf_bytes, filetype="pdf")
                 owns_doc = True
             try:
+                import fitz as fitz_mod  # noqa: PLC0415
+
                 pg = w_doc[page_num - 1]
                 prect = pg.rect
-                max_pts = max(float(prect.width), float(prect.height), 1.0)
+                w_pts = max(1.0, float(prect.width))
+                h_pts = max(1.0, float(prect.height))
+                max_pts = max(w_pts, h_pts)
                 if needs_ocr:
-                    scan_dpi = (
-                        300
+                    preferred_dpi = (
+                        300.0
                         if max_pts <= 576.0
-                        else min(300, max(160, int((2400.0 * 72.0) / max_pts)))
+                        else min(300.0, max(160.0, (2400.0 * 72.0) / max_pts))
                     )
-                    pix = pg.get_pixmap(dpi=scan_dpi)
+                    pix_kw = _compute_bounded_pdf_pixmap_kwargs(
+                        fitz_mod,
+                        w_pts,
+                        h_pts,
+                        preferred_dpi=preferred_dpi,
+                        max_side_px=2600,
+                        max_pixels=12_000_000,
+                    )
+                    pix = pg.get_pixmap(**pix_kw)
+                    if (
+                        pix.width <= 0
+                        or pix.height <= 0
+                        or max(pix.width, pix.height) > MAX_SAFE_IMAGE_DIM
+                        or (pix.width * pix.height) > MAX_SAFE_IMAGE_PIXELS
+                    ):
+                        raise DocumentValidationError(
+                            "Rendered PDF page exceeds safe pixel budget.",
+                            status_code=413,
+                        )
                     if pix.width * pix.height > 1_200_000 and hasattr(pix, "tobytes"):
                         jpg_bytes = pix.tobytes("jpeg", jpg_quality=90)
                         pix = None
@@ -2379,8 +2409,26 @@ class DocumentAIProcessor:
                         ).convert("RGB")
                         pix = None
                 elif include_preview and preview_img is None:
-                    prev_dpi = min(110, max(72, int((900.0 * 72.0) / max_pts)))
-                    pix = pg.get_pixmap(dpi=prev_dpi)
+                    preferred_prev = min(110.0, max(72.0, (900.0 * 72.0) / max_pts))
+                    prev_kw = _compute_bounded_pdf_pixmap_kwargs(
+                        fitz_mod,
+                        w_pts,
+                        h_pts,
+                        preferred_dpi=preferred_prev,
+                        max_side_px=1000,
+                        max_pixels=1_600_000,
+                    )
+                    pix = pg.get_pixmap(**prev_kw)
+                    if (
+                        pix.width <= 0
+                        or pix.height <= 0
+                        or max(pix.width, pix.height) > MAX_SAFE_IMAGE_DIM
+                        or (pix.width * pix.height) > MAX_SAFE_IMAGE_PIXELS
+                    ):
+                        raise DocumentValidationError(
+                            "Rendered PDF preview exceeds safe pixel budget.",
+                            status_code=413,
+                        )
                     mode = "RGB" if pix.n < 4 else "RGBA"
                     preview_img = Image.frombytes(
                         mode, (pix.width, pix.height), pix.samples

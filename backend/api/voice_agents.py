@@ -172,7 +172,10 @@ def create_voice_agents_router(
             ok, errs = validate_agent_graph(payload.graph)
             if not ok:
                 raise HTTPException(status_code=400, detail="; ".join(errs))
-        created = shared_store.create_agent(payload.model_dump())
+        try:
+            created = shared_store.create_agent(payload.model_dump())
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {"agent": created}
 
     @router.get("/agents/{agent_id}")

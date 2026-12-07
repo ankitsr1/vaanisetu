@@ -423,6 +423,7 @@ async function fetchJson(url, options = {}, env = process.env) {
   const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
   try {
     const resp = await fetch(url, {
+      redirect: "error",
       ...options,
       headers: buildHeaders(env, options.headers || {}),
       signal: controller.signal,
@@ -481,15 +482,34 @@ const ALLOWED_LOCAL_MEDIA_EXTENSIONS = new Set([
 ]);
 
 const BLOCKED_SECRET_SEGMENT_RE = /^(?:\.env(?:\..*)?|\.git|\.ssh|\.aws|\.gnupg|id_rsa|id_ed25519)$/i;
+const WINDOWS_UNC_OR_DEV_PREFIX_RE = /^(?:\\\\|\/\/)/;
+const WINDOWS_DOS_DEVICE_RE = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/i;
+const MAX_MCP_MESSAGE_BYTES = 32 * 1024 * 1024;
+const MAX_MCP_HEADER_BYTES = 8192;
 
-function assertSafeInputFilePath(resolvedPath) {
-  const parts = resolvedPath.split(/[\\/]+/).filter(Boolean);
+function assertSafeInputFilePath(rawOrResolvedPath) {
+  const raw = String(rawOrResolvedPath || "").trim();
+  if (!raw || raw.includes("\0")) {
+    throw new Error("Blocked empty or NUL-byte file_path.");
+  }
+  if (WINDOWS_UNC_OR_DEV_PREFIX_RE.test(raw)) {
+    throw new Error(`Blocked UNC/network share file_path for SMB security: ${raw}`);
+  }
+  const withoutDrive = raw.replace(/^[A-Za-z]:/, "");
+  if (withoutDrive.includes(":")) {
+    throw new Error(`Blocked alternate data stream or colon in file_path: ${raw}`);
+  }
+  const parts = raw.split(/[\\/]+/).filter(Boolean);
   for (const part of parts) {
     if (BLOCKED_SECRET_SEGMENT_RE.test(part)) {
       throw new Error(`Blocked hidden or secret path segment in file_path: ${part}`);
     }
   }
-  const base = path.basename(resolvedPath);
+  const base = path.basename(raw);
+  const baseNoExt = base.replace(/\.[^.]*$/, "");
+  if (WINDOWS_DOS_DEVICE_RE.test(baseNoExt)) {
+    throw new Error(`Blocked DOS reserved device filename in file_path: ${base}`);
+  }
   if (base.startsWith(".") || /^(?:\.env|credentials(?:\.|$)|secrets(?:\.|$)|id_rsa|id_ed25519)/i.test(base)) {
     throw new Error(`Blocked hidden or secret file in file_path: ${base}`);
   }
@@ -504,6 +524,10 @@ function assertSafeInputFilePath(resolvedPath) {
 async function loadBinaryInput({ b64Value, filePathValue, fallbackName, maxBytes }) {
   if (typeof b64Value === "string" && b64Value.trim().length > 0) {
     const clean = b64Value.replace(/^data:[^;]+;base64,/, "").trim();
+    const maxEncodedLen = Math.ceil((maxBytes * 4) / 3) + 64;
+    if (clean.length > maxEncodedLen) {
+      throw new Error(`Encoded payload exceeds ${Math.round(maxBytes / (1024 * 1024))} MiB cap.`);
+    }
     const buf = Buffer.from(clean, "base64");
     if (buf.length === 0) {
       throw new Error("Decoded base64 payload is empty.");
@@ -515,12 +539,14 @@ async function loadBinaryInput({ b64Value, filePathValue, fallbackName, maxBytes
   }
 
   if (typeof filePathValue === "string" && filePathValue.trim().length > 0) {
-    const resolved = path.resolve(filePathValue.trim());
+    const rawPath = filePathValue.trim();
+    assertSafeInputFilePath(rawPath);
+    const resolved = path.resolve(rawPath);
+    assertSafeInputFilePath(resolved);
     const lstat = await fs.lstat(resolved);
     if (lstat.isSymbolicLink()) {
       throw new Error(`Symlink inputs are blocked for security: ${resolved}`);
     }
-    assertSafeInputFilePath(resolved);
     if (!lstat.isFile()) {
       throw new Error(`Path is not a regular file: ${resolved}`);
     }
@@ -871,7 +897,13 @@ export async function runStdioServer(env = process.env) {
       const strPreview = buffer.slice(0, 32).toString("utf8");
       if (/^Content-Length:/i.test(strPreview)) {
         const headerEnd = buffer.indexOf("\r\n\r\n");
-        if (headerEnd === -1) return;
+        if (headerEnd === -1) {
+          if (buffer.length > MAX_MCP_HEADER_BYTES) {
+            emit({ jsonrpc: "2.0", id: null, error: { code: -32600, message: "MCP header exceeds 8 KiB cap" } }, true);
+            buffer = Buffer.alloc(0);
+          }
+          return;
+        }
         const headerStr = buffer.slice(0, headerEnd).toString("utf8");
         const match = /Content-Length:\s*(\d+)/i.exec(headerStr);
         if (!match) {
@@ -879,6 +911,11 @@ export async function runStdioServer(env = process.env) {
           continue;
         }
         const length = Number(match[1]);
+        if (!Number.isSafeInteger(length) || length < 0 || length > MAX_MCP_MESSAGE_BYTES) {
+          emit({ jsonrpc: "2.0", id: null, error: { code: -32600, message: "MCP Content-Length exceeds 32 MiB cap" } }, true);
+          buffer = Buffer.alloc(0);
+          return;
+        }
         const bodyStart = headerEnd + 4;
         if (buffer.length < bodyStart + length) return;
         const bodyBytes = buffer.slice(bodyStart, bodyStart + length);
@@ -922,8 +959,20 @@ export async function runStdioServer(env = process.env) {
   };
 
   let chain = Promise.resolve();
+  let abortedOversize = false;
   process.stdin.on("data", (chunk) => {
-    buffer = Buffer.concat([buffer, Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)]);
+    if (abortedOversize) return;
+    const nextChunk = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    if (buffer.length + nextChunk.length > MAX_MCP_MESSAGE_BYTES + MAX_MCP_HEADER_BYTES) {
+      abortedOversize = true;
+      buffer = Buffer.alloc(0);
+      emit(
+        { jsonrpc: "2.0", id: null, error: { code: -32600, message: "MCP stdin frame exceeds 32 MiB cap" } },
+        true
+      );
+      return;
+    }
+    buffer = Buffer.concat([buffer, nextChunk]);
     chain = chain.then(() => processBuffer());
   });
   await new Promise((resolve) => {

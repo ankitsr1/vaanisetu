@@ -37,6 +37,7 @@ from backend.security.guard import (
 from backend.storage.sqlite_store import VaaniStateStore
 
 MAX_STUDIO_TTS_CHARS = 1000
+MAX_CLONE_PROFILES = 64
 MAX_CLONE_DURATION_SEC = 15.0
 
 
@@ -370,6 +371,9 @@ def create_content_studio_router(
             "bytes_stored_on_disk": 0,
         }
         with clone_lock:
+            while len(clone_profiles) >= MAX_CLONE_PROFILES:
+                oldest_key = next(iter(clone_profiles))
+                del clone_profiles[oldest_key]
             clone_profiles[profile_id] = entry
         if state_store is not None:
             state_store.save_clone_profile(entry)

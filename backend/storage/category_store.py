@@ -133,6 +133,8 @@ BUILTIN_DOCUMENT_CATEGORIES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
 )
 
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
+MAX_CUSTOM_CATEGORIES = 64
+MAX_CATEGORY_SCHEMA_FIELDS = 16
 
 
 def resolve_default_categories_db_path() -> Path | str:
@@ -333,11 +335,18 @@ class DocumentCategoryStore:
                 for f in (
                     inferred_fields
                     or ["document_type", "holder_name", "id_number", "issue_date"]
-                )
+                )[:MAX_CATEGORY_SCHEMA_FIELDS]
                 if f and normalize_category_slug(f)
             ]
             if not schema:
                 schema = ["document_type", "holder_name", "id_number", "issue_date"]
+
+            custom_recs = [r for r in self._by_slug.values() if not r.is_builtin]
+            if len(custom_recs) >= MAX_CUSTOM_CATEGORIES:
+                victim = min(custom_recs, key=lambda r: (r.usage_count, r.created_at))
+                conn.execute("DELETE FROM document_categories WHERE slug = ?", (victim.slug,))
+                self._by_slug.pop(victim.slug, None)
+                self._by_label_lower.pop(victim.label.lower(), None)
 
             now = time.time()
             conn.execute(

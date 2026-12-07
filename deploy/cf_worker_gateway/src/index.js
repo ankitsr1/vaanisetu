@@ -54,6 +54,8 @@ function isPrivateOrMetadataHost(host) {
   return isBlockedIpv4Octets(parts[0], parts[1]);
 }
 
+const ALLOWED_HTTP_METHODS = new Set(["GET", "POST", "PUT", "DELETE", "OPTIONS", "HEAD"]);
+const MAX_WORKER_BODY_BYTES = 16 * 1024 * 1024;
 const FAILOVER_HTTP_STATUSES = new Set([502, 503, 530]);
 
 export function resolveUpstreamBase(rawUrl, requestHost) {
@@ -99,7 +101,7 @@ function corsHeaders(request) {
   return {
     "Access-Control-Allow-Origin": allowOrigin,
     "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
-    "Access-Control-Allow-Headers": "Content-Type, Authorization, X-VaaniSetu-Client-Id, Upgrade, Connection",
+    "Access-Control-Allow-Headers": "Content-Type, Authorization, X-API-Key, X-VaaniSetu-Client-Id, Upgrade, Connection",
     "Access-Control-Expose-Headers": "Server-Timing",
     "Cache-Control": "no-store, max-age=0",
     "Vary": "Origin",
@@ -139,8 +141,19 @@ async function fetchUpstreamAttempt(targetBase, reqUrl, fwdHeaders, isUpgrade, m
 export default {
   async fetch(request, env) {
     const reqUrl = new URL(request.url);
-    if (request.method === "OPTIONS") {
+    const reqMethod = (request.method || "GET").toUpperCase();
+    if (!ALLOWED_HTTP_METHODS.has(reqMethod)) {
+      return jsonResponse({ error: "Method Not Allowed" }, 405, request);
+    }
+    if (reqMethod === "OPTIONS") {
       return new Response(null, { status: 204, headers: corsHeaders(request) });
+    }
+    const rawCl = request.headers.get("Content-Length");
+    if (rawCl !== null) {
+      const contentLen = Number(rawCl);
+      if (!Number.isFinite(contentLen) || contentLen < 0 || contentLen > MAX_WORKER_BODY_BYTES) {
+        return jsonResponse({ error: "Payload Too Large" }, 413, request);
+      }
     }
 
     const kv = env.VAANISETU_RUNTIME;
@@ -166,7 +179,7 @@ export default {
         {
           status: "ok",
           fixed_gateway: reqUrl.origin,
-          upstream_origin: upstreamBase || fallbackBase,
+          upstream_configured: Boolean(upstreamBase || fallbackBase),
           fallback_configured: Boolean(fallbackBase),
           updated_at: updatedAt,
         },
@@ -176,7 +189,22 @@ export default {
     }
 
     const fwdHeaders = new Headers(request.headers);
-    fwdHeaders.delete("host");
+    for (const hName of [
+      "host",
+      "x-forwarded-for",
+      "x-real-ip",
+      "x-forwarded-host",
+      "x-forwarded-proto",
+      "x-vaanisetu-failover",
+      "cookie",
+      "cf-worker",
+    ]) {
+      fwdHeaders.delete(hName);
+    }
+    const edgeClientIp = (request.headers.get("CF-Connecting-IP") || "").replace(/[\r\n]+/g, "").trim();
+    if (edgeClientIp && edgeClientIp.length <= 64) {
+      fwdHeaders.set("X-Forwarded-For", edgeClientIp);
+    }
     fwdHeaders.set("X-Forwarded-Host", reqUrl.hostname);
 
     const isUpgrade = (request.headers.get("Upgrade") || "").toLowerCase() === "websocket";
@@ -191,7 +219,6 @@ export default {
     }
 
     let upstreamResp = null;
-    let lastErrMsg = "Upstream fetch failed";
 
     if (upstreamBase) {
       try {
@@ -200,11 +227,10 @@ export default {
           reqUrl,
           fwdHeaders,
           isUpgrade,
-          request.method,
+          reqMethod,
           hasBody ? request.body : null,
         );
-      } catch (err) {
-        lastErrMsg = err instanceof Error ? err.message : "Upstream fetch failed";
+      } catch {
         upstreamResp = null;
       }
     }
@@ -225,11 +251,10 @@ export default {
           reqUrl,
           failoverHeaders,
           isUpgrade,
-          request.method,
+          reqMethod,
           failoverBody,
         );
-      } catch (err) {
-        lastErrMsg = err instanceof Error ? err.message : "Fallback upstream fetch failed";
+      } catch {
         upstreamResp = null;
       }
     }
@@ -238,7 +263,7 @@ export default {
       return jsonResponse(
         {
           error: "Upstream RTX/Cloud backend unreachable",
-          detail: lastErrMsg,
+          detail: "Upstream origin unavailable or timed out",
         },
         502,
         request,
