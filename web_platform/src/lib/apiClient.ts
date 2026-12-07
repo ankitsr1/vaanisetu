@@ -711,6 +711,20 @@ export class VaaniApiClient {
     );
   }
 
+  async listDocumentCategories(
+    signal?: AbortSignal,
+  ): Promise<{
+    categories: Array<{
+      slug: string;
+      label: string;
+      schema_fields?: string[];
+      is_builtin: boolean;
+      usage_count: number;
+    }>;
+  }> {
+    return this.requestJson('/v1/documents/categories', { signal }, 15000);
+  }
+
   async qaDocument(
     payload: {
       extracted_markdown: string;

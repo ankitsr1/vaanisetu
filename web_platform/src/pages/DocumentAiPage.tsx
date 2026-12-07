@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Code2, UploadCloud } from 'lucide-react';
 import { LANGUAGES_23, getLanguageMeta } from '../data/languages';
 import { usePlatform } from '../context/usePlatform';
@@ -6,6 +6,7 @@ import { isAbortError } from '../lib/apiClient';
 import { preprocessImageForOcr } from '../lib/imagePreprocess';
 import { DocBBoxField, DocResultAndExportPanel } from '../components/doc/DocResultAndExportPanel';
 import { MissingFieldDetail } from '../components/doc/DocStructuredExtractCard';
+import { DocumentCategoryItem, DynamicCategoryBar } from '../components/doc/DynamicCategoryBar';
 import {
   DOC_SAMPLES,
   DocPillar,
@@ -80,6 +81,15 @@ export const DocumentAiPage: React.FC = () => {
   const [redactPii, setRedactPii] = useState(false);
   const [translateDoc, setTranslateDoc] = useState(false);
   const [selectedTemplate, setSelectedTemplate] = useState<string>('OPD Prescription');
+  const [categories, setCategories] = useState<DocumentCategoryItem[]>(() =>
+    TEMPLATES_12.map((label) => ({
+      slug: label.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, ''),
+      label,
+      is_builtin: true,
+      usage_count: 0,
+    })),
+  );
+  const [autoCreatedCategory, setAutoCreatedCategory] = useState<string | null>(null);
   const [lastFile, setLastFile] = useState<File | null>(null);
   const [fields, setFields] = useState<DocBBoxField[]>(() =>
     buildSampleFieldsForRedaction(DOC_SAMPLES['OPD Prescription'], false),
@@ -154,8 +164,62 @@ export const DocumentAiPage: React.FC = () => {
     };
   }, [pagePreviewUrl]);
 
+  useEffect(() => {
+    if (backendStatus !== 'live' || typeof api.listDocumentCategories !== 'function') return;
+    const ctrl = new AbortController();
+    void api
+      .listDocumentCategories(ctrl.signal)
+      .then((res) => {
+        if (!ctrl.signal.aborted && Array.isArray(res.categories) && res.categories.length > 0) {
+          setCategories(
+            res.categories.map((c) => ({
+              slug: String(c.slug || ''),
+              label: String(c.label || ''),
+              is_builtin: Boolean(c.is_builtin),
+              usage_count: Number(c.usage_count ?? 0),
+            })),
+          );
+        }
+      })
+      .catch(() => undefined);
+    return () => ctrl.abort();
+  }, [api, backendStatus]);
+
   const tgtMeta = getLanguageMeta(targetLang);
-  const activeSample = DOC_SAMPLES[selectedTemplate] ?? DOC_SAMPLES['OPD Prescription'];
+  const activeSample = useMemo(() => {
+    const builtin = DOC_SAMPLES[selectedTemplate];
+    if (builtin) return builtin;
+    const dynamicSlug = selectedTemplate
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '_')
+      .replace(/^_|_$/g, '');
+    return {
+      name: selectedTemplate,
+      templateId: dynamicSlug || 'custom_doc',
+      domain: 'general',
+      title: `${selectedTemplate.toUpperCase()} · SAVED CATEGORY TEMPLATE`,
+      raw: `Document Category: ${selectedTemplate}\nStatus: Saved dynamically in SQLite WAL for auto-selection`,
+      unredactedRaw: `Document Category: ${selectedTemplate}\nStatus: Saved dynamically in SQLite WAL for auto-selection`,
+      translatedHi: `दस्तावेज़ श्रेणी: ${selectedTemplate}\nस्थिति: SQLite में सहेजा गया`,
+      translatedTa: `ஆவண வகை: ${selectedTemplate}\nநிலை: SQLite-இல் சேமிக்கப்பட்டது`,
+      fields: [
+        {
+          id: 'dyn_cat',
+          label: 'Category',
+          value: selectedTemplate,
+          confidence: 0.99,
+          box: { top: '18%', left: '4%', width: '55%', height: '10%' },
+        },
+      ],
+      classification: {
+        predictedType: dynamicSlug || 'custom_doc',
+        confidence: 0.96,
+        reasoning: `Dynamically persisted SQLite category (${selectedTemplate}).`,
+        signals: [selectedTemplate],
+      },
+      qaHint: `Upload any ${selectedTemplate} scan or photo to extract Clean Text, Key-Value, and JSON fields.`,
+    };
+  }, [selectedTemplate]);
   const fileSig = lastFile ? `${lastFile.name}:${lastFile.size}` : '';
   const sampleConfigKey = `${selectedTemplate}|${String(redactPii)}|${String(translateDoc)}|${targetLang}`;
   const sampleRaw = redactPii ? activeSample.raw : activeSample.unredactedRaw;
@@ -284,16 +348,67 @@ export const DocumentAiPage: React.FC = () => {
         if (typeof res.doc_category === 'string' && res.doc_category) {
           setDetectedDocCategory(res.doc_category);
         }
-        const autoCategory = resolveUiCategoryForDocument(
+        const resolvedCatRaw =
+          res.resolved_category && typeof res.resolved_category === 'object'
+            ? (res.resolved_category as Record<string, unknown>)
+            : null;
+        const resolvedLabelFromServer =
+          resolvedCatRaw && typeof resolvedCatRaw.label === 'string'
+            ? resolvedCatRaw.label.trim()
+            : '';
+        const heuristicCategory = resolveUiCategoryForDocument(
           res,
           targetFileSig ? targetFileSig.replace(/:\d+$/, '') : undefined,
         );
-        if (autoCategory) {
-          setSelectedTemplate(autoCategory);
+        const chosenCategory =
+          resolvedLabelFromServer && resolvedLabelFromServer !== 'General Document'
+            ? resolvedLabelFromServer
+            : heuristicCategory || resolvedLabelFromServer;
+
+        if (chosenCategory) {
+          const catSlug =
+            (resolvedCatRaw && typeof resolvedCatRaw.slug === 'string' && resolvedCatRaw.slug) ||
+            chosenCategory.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
+          const isNew = Boolean(resolvedCatRaw?.is_newly_created);
+          const isBuiltin =
+            resolvedCatRaw?.is_builtin !== undefined
+              ? Boolean(resolvedCatRaw.is_builtin)
+              : TEMPLATES_12.some((t) => t.toLowerCase() === chosenCategory.toLowerCase());
+          const usageCount = Number(resolvedCatRaw?.usage_count ?? 1);
+
+          setCategories((prev) => {
+            const existsIdx = prev.findIndex(
+              (c) =>
+                c.slug === catSlug ||
+                c.label.toLowerCase() === chosenCategory.toLowerCase(),
+            );
+            const item: DocumentCategoryItem = {
+              slug: catSlug,
+              label: chosenCategory,
+              is_builtin: isBuiltin,
+              usage_count: usageCount,
+              is_newly_created: isNew,
+            };
+            if (existsIdx >= 0) {
+              return prev.map((c, idx) => (idx === existsIdx ? { ...c, ...item } : c));
+            }
+            return [...prev, item];
+          });
+          setAutoCreatedCategory(isNew ? chosenCategory : null);
+          setSelectedTemplate(chosenCategory);
         }
       }
-      const previews = Array.isArray(res.page_previews) ? (res.page_previews as Array<Record<string, unknown>>) : [];
-      if (previews[0]?.data_b64) {
+      const croppedPreview =
+        typeof res.cropped_preview_b64 === 'string' &&
+        res.cropped_preview_b64.startsWith('data:image/')
+          ? res.cropped_preview_b64
+          : '';
+      const previews = Array.isArray(res.page_previews)
+        ? (res.page_previews as Array<Record<string, unknown>>)
+        : [];
+      if (croppedPreview) {
+        setPagePreviewUrl(croppedPreview);
+      } else if (previews[0]?.data_b64) {
         const mime = String(previews[0].mime || 'image/jpeg');
         setPagePreviewUrl(`data:${mime};base64,${String(previews[0].data_b64)}`);
       }
@@ -966,25 +1081,16 @@ export const DocumentAiPage: React.FC = () => {
         ))}
       </div>
 
-      {/* 12 Ready-to-Use Indian Workflow Templates */}
-      <div className="mb-6 flex flex-wrap gap-2">
-        {TEMPLATES_12.map((tpl) => (
-          <button
-            key={tpl}
-            type="button"
-            aria-pressed={selectedTemplate === tpl}
-            onClick={() => loadSample(tpl)}
-            className="shrink-0 rounded-full border px-3 py-1.5 text-xs font-semibold transition-[transform,border-color,box-shadow,opacity]"
-            style={{
-              backgroundColor: selectedTemplate === tpl ? 'var(--brand-saffron-soft)' : 'var(--bg-surface)',
-              borderColor: selectedTemplate === tpl ? 'var(--brand-saffron)' : 'var(--border-hairline)',
-              color: selectedTemplate === tpl ? 'var(--brand-saffron)' : 'var(--ink-secondary)',
-            }}
-          >
-            {tpl}
-          </button>
-        ))}
-      </div>
+      {/* Dynamic Category Pill Bar (12 Core + SQLite Persisted Categories) */}
+      <DynamicCategoryBar
+        categories={categories}
+        selectedLabel={selectedTemplate}
+        autoCreatedLabel={autoCreatedCategory}
+        onSelect={(lbl) => {
+          setAutoCreatedCategory(null);
+          loadSample(lbl);
+        }}
+      />
 
       <div className="grid gap-6 lg:grid-cols-2">
         {/* Left: Upload Dropzone + Interactive Normalized Bounding Box Canvas */}

@@ -46,6 +46,7 @@ from backend.security.guard import (
     TokenBucketPolicy,
     assert_max_json_depth,
 )
+from backend.storage.category_store import DocumentCategoryStore
 
 DEFAULT_DOCS_PER_MIN_LIMIT = 10
 DEFAULT_TTS_PER_MIN_LIMIT = 120
@@ -114,6 +115,7 @@ def create_document_ai_router(
     security_policy: SecurityPolicy | None = None,
     tone_adapter: RegisterToneAdapter | None = None,
     processor: DocumentAIProcessor | None = None,
+    category_store: DocumentCategoryStore | None = None,
     gpu_semaphore: asyncio.Semaphore | None = None,
     rate_limiter: SlidingWindowRateLimiter | AdaptiveTokenBucketRateLimiter | None = None,
 ) -> APIRouter:
@@ -125,6 +127,7 @@ def create_document_ai_router(
     shared_proc = processor or DocumentAIProcessor(
         resolver=shared_resolver, tone_adapter=shared_tone
     )
+    shared_cat_store = category_store or DocumentCategoryStore()
     shared_sem = gpu_semaphore or asyncio.Semaphore(1)
     doc_sem = asyncio.Semaphore(
         max(2, int(os.environ.get("VAANISETU_DOC_CONCURRENCY", "4")))
@@ -287,6 +290,38 @@ def create_document_ai_router(
             )
         return raw_bytes
 
+    def _attach_resolved_category(payload: dict[str, Any]) -> dict[str, Any]:
+        """Persist & attach built-in or newly discovered document category in SQLite WAL."""
+        prov = payload.get("resolved_category") or {}
+        raw_label = ""
+        inferred_fields: list[str] | None = None
+        if isinstance(prov, dict):
+            raw_label = str(prov.get("label") or "").strip()
+            sf = prov.get("schema_fields")
+            if isinstance(sf, list) and sf:
+                inferred_fields = [str(x) for x in sf if str(x).strip()]
+        if not raw_label:
+            ext = payload.get("extracted_data") or {}
+            if isinstance(ext, dict):
+                raw_label = str(ext.get("document_type") or "").strip()
+            if not raw_label:
+                raw_label = str(payload.get("doc_category") or "General Document")
+        rec, is_new = shared_cat_store.resolve_or_create_category(raw_label, inferred_fields)
+        payload["resolved_category"] = {
+            **rec.to_dict(),
+            "is_newly_created": is_new,
+        }
+        return payload
+
+    @router.get("/categories")
+    async def list_categories() -> dict[str, Any]:
+        return {
+            "categories": await asyncio.to_thread(shared_cat_store.list_categories),
+            "bytes_stored_on_disk": 0,
+            "persistence": "sqlite_wal",
+            "dpdp_compliant": True,
+        }
+
     @router.get("/templates")
     async def list_templates() -> dict[str, Any]:
         return {
@@ -389,7 +424,9 @@ def create_document_ai_router(
                             return list(pool.map(_process_zip_item, zip_entries))
 
                     batch_items = await asyncio.to_thread(_run_zip_batch)
-                    return _merge_zip_results(fname, batch_items)
+                    return await asyncio.to_thread(
+                        _attach_resolved_category, _merge_zip_results(fname, batch_items)
+                    )
 
                 result = await asyncio.to_thread(
                     shared_proc.process_document,
@@ -411,7 +448,9 @@ def create_document_ai_router(
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-        return result.to_dict(output_format=fmt_norm)
+        return await asyncio.to_thread(
+            _attach_resolved_category, result.to_dict(output_format=fmt_norm)
+        )
 
     @router.post("/process-stream")
     async def process_document_stream(
@@ -541,7 +580,10 @@ def create_document_ai_router(
                             )
                             loop.call_soon_threadsafe(
                                 queue.put_nowait,
-                                ("complete", res.to_dict(output_format=fmt_norm)),
+                                (
+                                    "complete",
+                                    _attach_resolved_category(res.to_dict(output_format=fmt_norm)),
+                                ),
                             )
                         elif fmt == "zip":
                             entries = safe_extract_zip_entries(raw_bytes)
@@ -597,7 +639,9 @@ def create_document_ai_router(
                                     batch_items = list(
                                         pool.map(_run_entry, enumerate(entries, start=1))
                                     )
-                            merged = _merge_zip_results(fname, batch_items)
+                            merged = _attach_resolved_category(
+                                _merge_zip_results(fname, batch_items)
+                            )
                             loop.call_soon_threadsafe(queue.put_nowait, ("complete", merged))
                         else:
                             res = shared_proc.process_document(
@@ -614,7 +658,9 @@ def create_document_ai_router(
                                 tts_stage=rt.tts,
                                 force_auto_crop=force_auto_crop,
                             )
-                            res_dict = res.to_dict(output_format=fmt_norm)
+                            res_dict = _attach_resolved_category(
+                                res.to_dict(output_format=fmt_norm)
+                            )
                             previews = res_dict.get("page_previews") or []
                             loop.call_soon_threadsafe(
                                 queue.put_nowait,
@@ -700,7 +746,7 @@ def create_document_ai_router(
         )
         try:
             async with doc_sem:
-                return await asyncio.to_thread(
+                out = await asyncio.to_thread(
                     extract_structured_schema,
                     shared_proc,
                     data=raw_bytes,
@@ -713,6 +759,7 @@ def create_document_ai_router(
                     page_range=page_range or None,
                     force_auto_crop=force_auto_crop,
                 )
+                return await asyncio.to_thread(_attach_resolved_category, out)
         except DocumentValidationError as exc:
             raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
         except ValueError as exc:

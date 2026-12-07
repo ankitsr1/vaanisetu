@@ -516,6 +516,13 @@ def is_field_label_echo(field_key: str, value: Any) -> bool:
                 "permanent account",
                 "date of birth",
                 "signature",
+                "union of india",
+                "republic of india",
+                "driving license",
+                "driving licence",
+                "election commission",
+                "identity card",
+                "passport",
                 "पिता का नाम",
                 "नाम name",
             )

@@ -48,6 +48,12 @@ from backend.pipeline.doc_clean_extractor import (
     normalize_ocr_line,
     prepare_low_dpi_image,
 )
+from backend.pipeline.doc_id_name_recovery import (
+    build_final_clean_payload,
+    classify_dynamic_category,
+    encode_cropped_preview_data_url,
+    recover_multi_id_names_and_fields,
+)
 from backend.pipeline.image_enhancer import enhance_document_image
 from backend.pipeline.indian_validators import run_indian_validation_suite
 from backend.pipeline.interfaces import BaseMT, BaseTTS
@@ -214,6 +220,8 @@ class DocumentAnalysisResult:
     dropped_garbage_count: int = 0
     low_dpi_note: str | None = None
     gpu_engine_used: str = ""
+    cropped_preview_b64: str | None = None
+    resolved_category: dict[str, Any] = field(default_factory=dict)
 
     def to_dict(self, *, output_format: str = "all") -> dict[str, Any]:
         fmt = output_format.strip().lower()
@@ -236,6 +244,7 @@ class DocumentAnalysisResult:
             "dropped_garbage_count": self.dropped_garbage_count,
             "low_dpi_note": self.low_dpi_note,
             "gpu_engine_used": self.gpu_engine_used,
+            "resolved_category": self.resolved_category,
             "ocr_engine": self.ocr_engine,
             "redacted_pii": self.redacted_pii,
             "redacted_count": self.redacted_count,
@@ -269,6 +278,8 @@ class DocumentAnalysisResult:
             base["translated_csv"] = self.translated_csv
         if self.audio_wav_b64 is not None:
             base["audio_wav_b64"] = self.audio_wav_b64
+        if self.cropped_preview_b64:
+            base["cropped_preview_b64"] = self.cropped_preview_b64
         return base
 
 
@@ -1563,10 +1574,12 @@ def _route_openai_vlm_endpoint(
         prompt = (
             f"Analyze this Indian {category} document and return STRICT JSON ONLY with keys: "
             "fields (object mapping semantic keys like document_type, issuing_authority, "
-            "pan_number, holder_name, father_name, date_of_birth, invoice_number, gstin, "
-            "total_amount to the actual extracted values written BELOW each printed label — "
-            "NEVER put label names like 'Father's Name', 'Name', or 'INCOME TAX DEPARTMENT' "
-            "as values; use null if illegible), markdown (clean reading-order text), "
+            "pan_number, dl_number, passport_number, epic_number, registration_number, "
+            "holder_name, father_name, date_of_birth, valid_till, invoice_number, gstin, "
+            "total_amount to the actual extracted values written BELOW or NEXT TO each printed "
+            "label — NEVER put label names like 'Father's Name', 'Name', or "
+            "'INCOME TAX DEPARTMENT' as values; use null if illegible), "
+            "markdown (clean reading-order text), "
             "field_boxes (optional list of {label, value, bbox: [x0, y0, x1, y1] normalized 0-1})."
         )
     elif paddle_url:
@@ -1835,10 +1848,39 @@ class DocumentAIProcessor:
         want_vlm: bool,
         vlm_deadline: float | None,
     ) -> Any:
-        """Retry targeted cropped ROI strips directly below missing PAN field labels."""
-        if clean_res.document_type != "ID_PAN":
+        """Retry targeted cropped ROI strips directly below missing ID/name field labels."""
+        joined_low = " ".join(str(b.get("text", "")).lower() for b in raw_boxes)
+        id_cues = (
+            "father",
+            "s/o",
+            "d/o",
+            "w/o",
+            "driving",
+            "passport",
+            "election",
+            "voter",
+            "holder",
+            "permanent account",
+            "aadhaar",
+        )
+        if clean_res.document_type not in {"ID_PAN", "ID_AADHAAR", "ID_PASSPORT_DL"} and not any(
+            c in joined_low for c in id_cues
+        ):
             return clean_res
         targets = [f for f in ("father_name", "holder_name") if f in clean_res.missing_fields]
+        if (
+            clean_res.document_type != "ID_PAN"
+            and not clean_res.extracted_data.get("holder_name")
+            and "holder_name" not in targets
+        ):
+            targets.append("holder_name")
+        if (
+            clean_res.document_type != "ID_PAN"
+            and not clean_res.extracted_data.get("father_name")
+            and "father_name" not in targets
+            and any(c in joined_low for c in ("father", "s/o", "d/o", "w/o"))
+        ):
+            targets.append("father_name")
         if not targets or not raw_boxes:
             return clean_res
 
@@ -1872,15 +1914,21 @@ class DocumentAIProcessor:
                 coords = box.get("bbox")
                 if not isinstance(coords, list) or len(coords) != 4:
                     continue
-                if target_field == "father_name" and ("father" in btxt or "पिता" in btxt):
+                if (
+                    target_field == "father_name"
+                    and any(k in btxt for k in ("father", "पिता", "s/o", "d/o", "w/o"))
+                ):
                     label_box = coords
                     break
                 if (
                     target_field == "holder_name"
-                    and ("नाम" in btxt or re.search(r"\bname\b", btxt))
-                    and "father" not in btxt
-                    and "account" not in btxt
-                    and "income" not in btxt
+                    and any(
+                        k in btxt
+                        for k in ("नाम", "holder", "elector", "employee", "owner", "given")
+                    )
+                    or (target_field == "holder_name" and re.search(r"\bname\b", btxt))
+                ) and not any(
+                    bad in btxt for bad in ("father", "mother", "account", "income", "company")
                 ):
                     label_box = coords
                     break
@@ -2045,6 +2093,21 @@ class DocumentAIProcessor:
                 if filtered_vlm_boxes:
                     clean_boxes = filtered_vlm_boxes
 
+        upper_pre = "\n".join(
+            [final_text, *(str(ln.get("text", "")) for ln in clean_res.clean_lines)]
+        ).upper()
+        pre_cat_label, _pre_schema = classify_dynamic_category(
+            upper_pre, clean_res.document_type, clean_res.extracted_data
+        )
+        pre_recovered = recover_multi_id_names_and_fields(
+            clean_res.clean_lines,
+            clean_res.extracted_data,
+            pre_cat_label,
+            raw_text=final_text,
+        )
+        if pre_recovered != clean_res.extracted_data:
+            clean_res = merge_vlm_extracted_fields(clean_res, pre_recovered)
+
         if not unrecoverable_tiny:
             clean_res = self._recover_missing_pan_fields_via_roi(
                 enhanced,
@@ -2056,6 +2119,54 @@ class DocumentAIProcessor:
                 vlm_deadline=vlm_deadline,
             )
 
+        upper_combined = "\n".join(
+            [final_text, *(str(ln.get("text", "")) for ln in clean_res.clean_lines)]
+        ).upper()
+        cat_label, cat_schema = classify_dynamic_category(
+            upper_combined, clean_res.document_type, clean_res.extracted_data
+        )
+        recovered_multi = recover_multi_id_names_and_fields(
+            clean_res.clean_lines,
+            clean_res.extracted_data,
+            cat_label,
+            raw_text=final_text,
+        )
+        is_legacy_schema_doc = clean_res.document_type in {
+            "ID_PAN",
+            "ID_AADHAAR",
+            "GST_INVOICE",
+            "MEDICAL_OPD",
+        } and cat_label in {
+            "Aadhaar / PAN KYC",
+            "GST Tax Invoice",
+            "OPD Prescription",
+        }
+        if is_legacy_schema_doc:
+            out_data = recovered_multi
+            out_missing = clean_res.missing_fields
+            out_missing_details = clean_res.missing_details
+            out_plain = clean_res.clean_plain_text
+            if out_data != clean_res.extracted_data:
+                for req_k in list(out_missing):
+                    if out_data.get(req_k):
+                        out_missing = [m for m in out_missing if m != req_k]
+                        out_missing_details = [
+                            d for d in out_missing_details if d.get("field") != req_k
+                        ]
+                out_plain = format_clean_summary(clean_res.document_type, out_data, out_missing)
+        else:
+            out_data, out_missing, out_plain = build_final_clean_payload(
+                cat_label, cat_schema, recovered_multi
+            )
+            out_missing_details = [
+                {
+                    "field": mk,
+                    "label": mk.replace("_", " ").title(),
+                    "reason": f"{mk.replace('_', ' ').title()} was not found or unreadable.",
+                }
+                for mk in out_missing
+            ]
+
         gpu_tag = (
             "rtx_cuda_rapidocr+glm_ocr"
             if vlm_used and ("glm_ocr" in engine_used or "cuda" in ocr_eng.lower())
@@ -2065,12 +2176,29 @@ class DocumentAIProcessor:
                 else ("rtx_cuda_rapidocr" if "cuda" in ocr_eng.lower() else ocr_eng)
             )
         )
+        cropped_preview_b64 = ""
+        if low_dpi_prep is not None and (
+            low_dpi_prep.was_auto_cropped
+            or low_dpi_prep.low_dpi_detected
+            or low_dpi_prep.upscale_factor > 1.0
+        ):
+            rgb_prev = enhanced.convert("RGB")
+            try:
+                bgr_prev = np.asarray(rgb_prev)[:, :, ::-1].copy()
+                cropped_preview_b64 = encode_cropped_preview_data_url(bgr_prev)
+            finally:
+                if rgb_prev is not enhanced:
+                    rgb_prev.close()
+
         clean_meta = {
             "document_type": clean_res.document_type,
-            "extracted_data": clean_res.extracted_data,
-            "missing_fields": clean_res.missing_fields,
-            "missing_details": clean_res.missing_details,
-            "clean_plain_text": clean_res.clean_plain_text,
+            "category_label": cat_label,
+            "category_schema_fields": cat_schema,
+            "cropped_preview_b64": cropped_preview_b64,
+            "extracted_data": out_data,
+            "missing_fields": out_missing,
+            "missing_details": out_missing_details,
+            "clean_plain_text": out_plain,
             "dropped_garbage_count": clean_res.dropped_garbage_count,
             "low_dpi_note": (
                 getattr(low_dpi_prep, "quality_note", None)
@@ -3180,6 +3308,7 @@ class DocumentAIProcessor:
 
         quality_clean = dict(quality_report or {})
         clean_meta = quality_clean.pop("_clean_meta", None)
+        cropped_preview_b64: str | None = None
         if isinstance(clean_meta, dict) and clean_meta.get("extracted_data") is not None:
             clean_ext_data = dict(clean_meta.get("extracted_data") or {})
             clean_missing = list(clean_meta.get("missing_fields") or [])
@@ -3189,6 +3318,10 @@ class DocumentAIProcessor:
             low_dpi_note = clean_meta.get("low_dpi_note") or quality_clean.get("low_dpi_note")
             gpu_engine_used = str(clean_meta.get("gpu_engine_used") or "")
             clean_doc_kind = str(clean_meta.get("document_type") or doc_category)
+            cat_label = str(clean_meta.get("category_label") or "").strip()
+            cat_schema = list(clean_meta.get("category_schema_fields") or [])
+            raw_crop_prev = str(clean_meta.get("cropped_preview_b64") or "").strip()
+            cropped_preview_b64 = raw_crop_prev or None
         else:
             fallback_lines = [
                 {"text": ln, "confidence": 0.92}
@@ -3198,10 +3331,37 @@ class DocumentAIProcessor:
             fallback_clean = extract_clean_key_values(
                 fallback_lines, doc_type_hint=doc_category
             )
-            clean_ext_data = dict(fallback_clean.extracted_data)
-            clean_missing = list(fallback_clean.missing_fields)
-            clean_missing_details = list(fallback_clean.missing_details)
-            clean_plain = fallback_clean.clean_plain_text
+            cat_label, cat_schema = classify_dynamic_category(
+                raw_text.upper(), fallback_clean.document_type, fallback_clean.extracted_data
+            )
+            recovered_fb = recover_multi_id_names_and_fields(
+                fallback_clean.clean_lines,
+                fallback_clean.extracted_data,
+                cat_label,
+                raw_text=raw_text,
+            )
+            if fallback_clean.document_type in {
+                "ID_PAN",
+                "ID_AADHAAR",
+                "GST_INVOICE",
+                "MEDICAL_OPD",
+            } and cat_label in {"Aadhaar / PAN KYC", "GST Tax Invoice", "OPD Prescription"}:
+                clean_ext_data = recovered_fb
+                clean_missing = list(fallback_clean.missing_fields)
+                clean_missing_details = list(fallback_clean.missing_details)
+                clean_plain = fallback_clean.clean_plain_text
+            else:
+                clean_ext_data, clean_missing, clean_plain = build_final_clean_payload(
+                    cat_label, cat_schema, recovered_fb
+                )
+                clean_missing_details = [
+                    {
+                        "field": mk,
+                        "label": mk.replace("_", " ").title(),
+                        "reason": f"{mk.replace('_', ' ').title()} was not found or unreadable.",
+                    }
+                    for mk in clean_missing
+                ]
             dropped_garbage = (
                 int(clean_meta.get("dropped_garbage_count", 0))
                 if isinstance(clean_meta, dict)
@@ -3218,6 +3378,11 @@ class DocumentAIProcessor:
                 or default_eng
             )
             clean_doc_kind = fallback_clean.document_type
+
+        if not cat_label:
+            cat_label, cat_schema = classify_dynamic_category(
+                raw_text.upper(), clean_doc_kind or doc_category, clean_ext_data
+            )
 
         if not clean_missing and clean_doc_kind:
             clean_missing = compute_missing_fields(clean_doc_kind, clean_ext_data)
@@ -3393,6 +3558,11 @@ class DocumentAIProcessor:
             dropped_garbage_count=dropped_garbage,
             low_dpi_note=str(low_dpi_note) if low_dpi_note else None,
             gpu_engine_used=gpu_engine_used or ocr_engine,
+            cropped_preview_b64=cropped_preview_b64,
+            resolved_category={
+                "label": cat_label,
+                "schema_fields": cat_schema,
+            },
         )
 
     def process_document(
@@ -4298,6 +4468,16 @@ _FIELD_ALIAS_MAP: dict[str, tuple[str, ...]] = {
     "dob_or_yob": ("dob", "yob", "date of birth", "year of birth"),
     "pin_code": ("pin", "pincode", "pin code", "postal code"),
     "ifsc_code": ("ifsc", "ifsc code"),
+    "document_number": (
+        "dl_number",
+        "passport_number",
+        "epic_number",
+        "pan_number",
+        "aadhaar_number",
+        "registration_number",
+        "id_number",
+    ),
+    "expiry_date": ("valid_till", "expiry", "valid upto", "valid until", "date of expiry"),
     "account_holder": ("account holder", "customer name", "name"),
     "opening_balance": ("opening balance", "op bal"),
     "closing_balance": ("closing balance", "cl bal", "available balance"),
@@ -4815,6 +4995,8 @@ def extract_structured_schema(
         "validation_report": analysis.validation_report,
         "bounding_boxes": analysis.bounding_boxes,
         "page_previews": analysis.page_previews,
+        "cropped_preview_b64": analysis.cropped_preview_b64,
+        "resolved_category": analysis.resolved_category,
         "redacted_pii": redact_pii,
         "redacted_count": analysis.redacted_count,
         "bytes_stored_on_disk": 0,

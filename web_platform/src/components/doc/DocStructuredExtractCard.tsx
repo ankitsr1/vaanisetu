@@ -163,7 +163,7 @@ export const DocStructuredExtractCard: React.FC<DocStructuredExtractProps> = ({
         className="rounded-2xl border border-[var(--border-hairline)] p-4 sm:p-5"
         style={{ backgroundColor: 'var(--bg-surface)' }}
       >
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
+        <div className="mb-4 space-y-2.5">
           <div className="flex flex-wrap items-center gap-2">
             <h3 className="text-base font-extrabold text-[var(--ink-primary)]">
               Extracted Data ({documentType.replace(/_/g, ' ')})
@@ -187,7 +187,7 @@ export const DocStructuredExtractCard: React.FC<DocStructuredExtractProps> = ({
             )}
           </div>
 
-          <div className="flex flex-wrap items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5 sm:flex-nowrap">
             {(
               [
                 { id: 'text', label: 'Clean Text', Icon: FileText },
@@ -200,14 +200,14 @@ export const DocStructuredExtractCard: React.FC<DocStructuredExtractProps> = ({
                 type="button"
                 aria-pressed={viewMode === id}
                 onClick={() => setViewMode(id)}
-                className="inline-flex items-center gap-1 rounded-full border px-3 py-1.5 text-xs font-bold"
+                className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-bold"
                 style={{
                   backgroundColor: viewMode === id ? 'var(--ink-primary)' : 'transparent',
                   color: viewMode === id ? 'var(--bg-canvas)' : 'var(--ink-secondary)',
                   borderColor: viewMode === id ? 'transparent' : 'var(--border-hairline)',
                 }}
               >
-                <Icon className="h-3.5 w-3.5" />
+                <Icon className="h-3 w-3" />
                 {label}
               </button>
             ))}
@@ -215,13 +215,13 @@ export const DocStructuredExtractCard: React.FC<DocStructuredExtractProps> = ({
               type="button"
               data-testid="doc-copy-text-btn"
               onClick={() => void handleCopy('text')}
-              className="inline-flex items-center gap-1 rounded-full border border-[var(--border-hairline)] px-3 py-1.5 text-xs font-semibold text-[var(--ink-primary)]"
+              className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--border-hairline)] px-2.5 py-1 text-[11px] font-semibold text-[var(--ink-primary)]"
               style={{ backgroundColor: 'var(--bg-subtle)' }}
             >
               {copiedTarget === 'text' ? (
-                <Check className="h-3.5 w-3.5 text-emerald-600" />
+                <Check className="h-3 w-3 text-emerald-600" />
               ) : (
-                <Copy className="h-3.5 w-3.5" />
+                <Copy className="h-3 w-3" />
               )}
               {copiedTarget === 'text' ? 'Copied Text' : 'Copy Text'}
             </button>
@@ -229,13 +229,13 @@ export const DocStructuredExtractCard: React.FC<DocStructuredExtractProps> = ({
               type="button"
               data-testid="doc-copy-json-btn"
               onClick={() => void handleCopy('json')}
-              className="inline-flex items-center gap-1 rounded-full border border-[var(--border-hairline)] px-3 py-1.5 text-xs font-semibold text-[var(--ink-primary)]"
+              className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full border border-[var(--border-hairline)] px-2.5 py-1 text-[11px] font-semibold text-[var(--ink-primary)]"
               style={{ backgroundColor: 'var(--bg-subtle)' }}
             >
               {copiedTarget === 'json' ? (
-                <Check className="h-3.5 w-3.5 text-emerald-600" />
+                <Check className="h-3 w-3 text-emerald-600" />
               ) : (
-                <Copy className="h-3.5 w-3.5" />
+                <Copy className="h-3 w-3" />
               )}
               {copiedTarget === 'json' ? 'Copied JSON' : 'Copy JSON'}
             </button>

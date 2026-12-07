@@ -986,6 +986,93 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.2.0-web)', () => {
     unmount();
   });
 
+  it('hydrates dynamic categories, persists new Driving License pill & swaps preview to cropped_preview_b64', async () => {
+    localStorage.setItem(STORAGE_KEYS.backendWsOverride, 'wss://mock-rtx.trycloudflare.com');
+    const croppedUri = 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/';
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes('/runtime-config.json')) {
+        return new Response(JSON.stringify({ backend_ws_url: 'wss://mock-rtx.trycloudflare.com' }), { status: 200 });
+      }
+      if (url.includes('/health')) {
+        return new Response(JSON.stringify({ status: 'ok', platform_version: '2.2.0' }), { status: 200 });
+      }
+      if (url.includes('/api/v1/user/speech-preferences')) {
+        return new Response(JSON.stringify({ target_lang: 'hi' }), { status: 200 });
+      }
+      if (url.includes('/v1/documents/categories')) {
+        return new Response(
+          JSON.stringify({
+            categories: TEMPLATES_12.map((label) => ({
+              slug: label.toLowerCase().replace(/[^a-z0-9]+/g, '_'),
+              label,
+              is_builtin: true,
+              usage_count: 0,
+            })),
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes('/v1/documents/extract')) {
+        return new Response(
+          JSON.stringify({
+            doc_category: 'ID_PASSPORT_DL',
+            template_id: 'passport_dl',
+            resolved_category: {
+              slug: 'driving_license',
+              label: 'Driving License',
+              is_builtin: false,
+              is_newly_created: true,
+              usage_count: 1,
+            },
+            cropped_preview_b64: croppedUri,
+            extracted_data: {
+              document_type: 'Driving License',
+              dl_number: 'UP7820180045123',
+              holder_name: 'ANKIT SRIVASTAVA',
+              father_name: 'RAJESH SRIVASTAVA',
+              date_of_birth: '04/10/1985',
+            },
+            missing_fields: ['valid_till'],
+            clean_plain_text:
+              'Document Category: Driving License\nDocument Type: Driving License\nDl Number: UP7820180045123\nHolder Name: ANKIT SRIVASTAVA\nFather Name: RAJESH SRIVASTAVA\nDate Of Birth: 04/10/1985\nMissing Information: Valid Till',
+            markdown: 'ANKIT SRIVASTAVA',
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response('{}', { status: 200 });
+    });
+
+    const { container, unmount } = renderAt('/products/document-ai');
+    await waitFor(() => {
+      expect(screen.getByText(/Live AI Ready/i)).toBeInTheDocument();
+    });
+
+    const catBar = screen.getByTestId('doc-dynamic-category-bar');
+    expect(catBar).toBeInTheDocument();
+
+    const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement;
+    const dlFile = new File([new Uint8Array([137, 80, 78, 71])], 'dl_phone.png', { type: 'image/png' });
+    fireEvent.change(fileInput, { target: { files: [dlFile] } });
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: /Driving License/i })).toBeInTheDocument();
+    });
+    const dlPill = screen.getByRole('button', { name: /Driving License/i });
+    expect(dlPill).toHaveAttribute('aria-pressed', 'true');
+    expect(dlPill.textContent).toContain('New · Saved');
+    expect(screen.getByTestId('doc-clean-plain-text').textContent).toContain('ANKIT SRIVASTAVA');
+
+    const previewImg = container.querySelector('img[alt*="Preview of dl_phone.png"]') as HTMLImageElement;
+    expect(previewImg).toBeTruthy();
+    expect(previewImg.getAttribute('src')).toBe(croppedUri);
+
+    fetchSpy.mockRestore();
+    localStorage.clear();
+    unmount();
+  });
+
   it('renders non-hospital Logistics Dispatch graph nodes and allows dynamic domain selection on Voice Agents', async () => {
     let sentDomain = '';
     localStorage.setItem(STORAGE_KEYS.backendWsOverride, 'wss://mock-rtx.trycloudflare.com');

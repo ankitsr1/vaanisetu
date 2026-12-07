@@ -47,6 +47,7 @@ from backend.security.guard import (
     SessionAdmissionGuard,
     SlidingWindowRateLimiter,
 )
+from backend.storage.category_store import DocumentCategoryStore
 from backend.storage.sqlite_store import VaaniStateStore
 
 DEMO_HTML_PATH = Path(__file__).with_name("demo.html")
@@ -72,12 +73,14 @@ def create_app(
     feedback_store: FeedbackStore | None = None,
     session_guard: SessionAdmissionGuard | None = None,
     tone_adapter: RegisterToneAdapter | None = None,
+    category_store: DocumentCategoryStore | None = None,
     idle_timeout_sec: float | None = None,
     max_session_sec: float | None = None,
     gpu_semaphore: asyncio.Semaphore | None = None,
 ) -> FastAPI:
     """Create the FastAPI VaaniSetu (वाणीसेतु · वाणीसेतुः) S2S application."""
     state_store = VaaniStateStore()
+    shared_cat_store = category_store or DocumentCategoryStore()
 
     @asynccontextmanager
     async def _lifespan(_app: FastAPI):
@@ -85,6 +88,7 @@ def create_app(
             yield
         finally:
             state_store.close()
+            shared_cat_store.close()
 
     app = FastAPI(
         title="VaaniSetu (वाणीसेतु · वाणीसेतुः) S2S Streaming Backend",
@@ -316,10 +320,12 @@ def create_app(
             gpu_semaphore=shared_gpu_sem, rate_limiter=http_rl,
         )
     )
+    app.state.category_store = shared_cat_store
     app.include_router(
         create_document_ai_router(
             runtime_getter=_get_runtime, resolver=shared_resolver, security_policy=shared_sec,
-            tone_adapter=shared_tone, processor=shared_doc_proc, gpu_semaphore=shared_gpu_sem,
+            tone_adapter=shared_tone, processor=shared_doc_proc,
+            category_store=shared_cat_store, gpu_semaphore=shared_gpu_sem,
         )
     )
     app.include_router(
