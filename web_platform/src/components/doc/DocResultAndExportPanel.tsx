@@ -86,20 +86,19 @@ export const DocResultAndExportPanel: React.FC<DocResultAndExportPanelProps> = (
   cleanPlainText,
   droppedGarbageCount,
   lowDpiNote,
-  isUploadedFile = false,
   onAutoCropRescan,
 }) => {
   const { backendHttp, backendStatus, refreshKV } = usePlatform();
   const apiBase = backendHttp || DEFAULT_PUBLIC_API_HTTP;
-  const hideLegacyExtractBoxes = Boolean(isUploadedFile && pillar === 'extract');
+  const hideLegacyExtractBoxes = pillar === 'extract';
   const gpuOfflineMsg =
     backendStatus === 'connecting'
       ? 'Connecting to your Laptop RTX 4060 GPU daemon... Live GLM-OCR & 15–30 DPI extraction will unlock once linked.'
       : undefined;
   return (
   <>
-    <div className="vs-card flex flex-col justify-between p-6">
-      <div>
+    <div className="vs-card flex min-w-0 max-w-full flex-col justify-between p-4 sm:p-6">
+      <div className="min-w-0">
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-lg font-extrabold" style={{ color: 'var(--ink-primary)' }}>
             Structured Result ({pillar.toUpperCase()})
@@ -138,7 +137,7 @@ export const DocResultAndExportPanel: React.FC<DocResultAndExportPanelProps> = (
         {pillarBanner && (
           <div
             data-testid="doc-pillar-banner"
-            className="mb-3 rounded-xl border px-3 py-2 text-xs font-bold"
+            className="mb-3 break-words rounded-xl border px-3 py-2 text-xs font-bold"
             style={
               pillarBanner.startsWith('Upload Error:')
                 ? {
@@ -252,7 +251,7 @@ export const DocResultAndExportPanel: React.FC<DocResultAndExportPanelProps> = (
         )}
 
         {/* Ask This Document (Grounded Q&A) */}
-        <div className="mb-4 flex gap-2">
+        <div className="mb-4 flex min-w-0 flex-col gap-2 sm:flex-row">
           <input
             aria-label="Ask this document a question"
             value={qaQuestion}
@@ -261,7 +260,7 @@ export const DocResultAndExportPanel: React.FC<DocResultAndExportPanelProps> = (
               if (e.key === 'Enter') void handleAskDoc();
             }}
             placeholder="Ask this document (e.g. What is the medicine dosage?)"
-            className="vs-input text-xs"
+            className="vs-input min-w-0 text-xs"
           />
           <button
             type="button"

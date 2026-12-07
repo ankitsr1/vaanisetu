@@ -24,6 +24,8 @@ import { computeScaledDimensions, isPreprocessableRasterImage, preprocessImageFo
 import { computeMonthlyCosts } from '../data/pricing';
 import { buildQrMatrix, buildQrSvgPath } from '../lib/qrSvg';
 import { DEFAULT_PUBLIC_API_HTTP, DEFAULT_PUBLIC_API_WS } from '../lib/runtimeOrigin';
+import { DocProcessingProgressBar } from '../components/doc/DocProcessingProgressBar';
+import { measureWarmHealthRtt, parseServerTimingMs } from '../lib/rttProbe';
 
 function renderAt(path: string) {
   return render(
@@ -175,6 +177,12 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.2.0-web)', () => {
     const { unmount } = renderAt('/products/document-ai');
     fireEvent.click(await screen.findByRole('button', { name: 'Extract (Key-Value & JSON)' }));
     expect(screen.getByText(/Structured Result \(EXTRACT\)/i)).toBeInTheDocument();
+    const cleanPre = screen.getByTestId('doc-clean-plain-text');
+    expect(cleanPre.className).toContain('break-words');
+    fireEvent.click(screen.getByRole('button', { name: 'Key-Value' }));
+    const kvCard = screen.getByTestId('doc-structured-extract-card');
+    expect(kvCard.textContent).toContain('Viral Fever');
+    fireEvent.click(screen.getByRole('button', { name: 'Parse' }));
     const diagBox = screen.getByLabelText('Edit Clinical Diagnosis') as HTMLTextAreaElement;
     expect(diagBox.tagName).toBe('TEXTAREA');
     expect(diagBox.className).toContain('break-words');
@@ -747,11 +755,15 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.2.0-web)', () => {
     expect(screen.getByText(/Unredacted · Full Output/i)).toBeInTheDocument();
     expect(screen.getByTestId('doc-missing-fields-panel')).toBeInTheDocument();
 
-    const contactTextarea = screen.getByLabelText(/Edit Contact & ID/i) as HTMLTextAreaElement;
-    expect(contactTextarea.value).toContain('+91-9811044210');
-    expect(contactTextarea.value).not.toContain('[REDACTED_');
-    const editor = screen.getByTestId('doc-output-editor') as HTMLTextAreaElement;
-    expect(editor.value).toContain('+91-9811044210');
+    // Extract hides duplicate legacy 4-card grid & false Masked badge when Mask PII is OFF
+    expect(screen.queryByLabelText(/Edit Contact & ID/i)).not.toBeInTheDocument();
+    expect(screen.queryByTestId('doc-output-editor')).not.toBeInTheDocument();
+    expect(screen.queryByText(/Masked\s*✓/i)).not.toBeInTheDocument();
+    expect(screen.getByTestId('doc-clean-plain-text').textContent).toContain('+91-9811044210');
+
+    // Key-Value view renders clean non-duplicated fields
+    fireEvent.click(screen.getByRole('button', { name: 'Key-Value' }));
+    expect(screen.getByTestId('doc-structured-extract-card').textContent).toContain('+91-9811044210');
 
     // JSON view toggle displays formatted JSON payload cleanly
     fireEvent.click(screen.getByRole('button', { name: 'JSON' }));
@@ -759,15 +771,16 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.2.0-web)', () => {
     expect(jsonPre.textContent).toContain('"redacted": false');
     expect(jsonPre.textContent).toContain('+91-9811044210');
 
-    // Toggling Mask PII ON redacts cleanly, and OFF restores unredacted text
+    // Toggling Mask PII ON redacts cleanly in Clean Text & JSON, and OFF restores unredacted text
+    fireEvent.click(screen.getByRole('button', { name: 'Clean Text' }));
     fireEvent.click(screen.getByTestId('doc-pii-pill'));
-    const maskedBox = screen.getByLabelText(/Edit DPDP Redacted PII/i) as HTMLTextAreaElement;
-    expect(maskedBox.value).toContain('[REDACTED_PHONE]');
+    expect(screen.getByTestId('doc-clean-plain-text').textContent).toContain('[REDACTED_PHONE]');
     fireEvent.click(screen.getByTestId('doc-pii-pill'));
 
     // Switching to Parse keeps un-translated source text when Translate is OFF, and translates when ON
     fireEvent.click(screen.getByRole('button', { name: 'Parse' }));
     expect(screen.getByText('Parsed Original Text')).toBeInTheDocument();
+    expect(screen.getByTestId('doc-output-editor')).toBeInTheDocument();
     fireEvent.click(screen.getByTestId('doc-translate-pill'));
     expect(screen.getByText(/Translated Output/i)).toBeInTheDocument();
     unmount();
@@ -1500,8 +1513,15 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.2.0-web)', () => {
     expect(extractAbortObserved).toBe(true);
     expect(screen.getByText(/Extraction cancelled cleanly/i)).toBeInTheDocument();
 
-    // Switching to Parse uses /v1/documents/process-stream SSE stages and disappears cleanly on complete
+    // Switching to Parse uses /v1/documents/process-stream SSE stages and reaches 100% completed cleanly
     fireEvent.click(screen.getByRole('button', { name: 'Parse' }));
+    await waitFor(() => {
+      const doneBar = screen.getByTestId('doc-interactive-progress-bar');
+      expect(doneBar.getAttribute('data-stage')).toBe('completed');
+      expect(doneBar.getAttribute('aria-valuenow')).toBe('100');
+    });
+    expect(screen.getByTestId('doc-progress-percent').textContent).toBe('100%');
+    fireEvent.click(screen.getByTestId('doc-progress-dismiss-btn'));
     await waitFor(() => {
       expect(screen.queryByTestId('doc-interactive-progress-bar')).not.toBeInTheDocument();
     });
@@ -1511,6 +1531,72 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.2.0-web)', () => {
 
     fetchSpy.mockRestore();
     localStorage.clear();
+    unmount();
+  });
+
+  it('discards cold TLS RTT handshake probe #1 and measures warm HTTP/2 RTT + Server-Timing', async () => {
+    expect(parseServerTimingMs('app;dur=0.42')).toBe(0.42);
+    expect(parseServerTimingMs(null)).toBeNull();
+
+    let callIdx = 0;
+    const perfTimes = [0, 1261, 1300, 1368, 1400, 1458];
+    let pIdx = 0;
+    const perfSpy = vi.spyOn(performance, 'now').mockImplementation(() => {
+      const val = perfTimes[pIdx] ?? 1500;
+      pIdx += 1;
+      return val;
+    });
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+      callIdx += 1;
+      return new Response(JSON.stringify({ status: 'ok', platform_version: '2.2.0', ollama_warm: true }), {
+        status: 200,
+        headers: { 'Server-Timing': 'app;dur=0.35' },
+      });
+    });
+
+    const warmRes = await measureWarmHealthRtt('https://vaanisetu-api.hukum-ki-tikki.workers.dev');
+    expect(callIdx).toBe(3);
+    expect(warmRes.ok).toBe(true);
+    expect(warmRes.coldRttMs).toBe(1261);
+    expect(warmRes.warmSamplesMs).toEqual([68, 58]);
+    expect(warmRes.rttMs).toBe(58);
+    expect(warmRes.serverTimingMs).toBe(0.35);
+    expect(warmRes.ollamaWarm).toBe(true);
+
+    fetchSpy.mockRestore();
+    perfSpy.mockRestore();
+  });
+
+  it('renders completed 100% progress bar with stage inspector, compact toggle, and dismiss button', () => {
+    const onDismiss = vi.fn();
+    const { unmount } = render(
+      <DocProcessingProgressBar
+        active={false}
+        completed
+        runKey={7}
+        fileName="1000533904.jpg"
+        stage="completed"
+        elapsedMs={2400}
+        stageTimings={{ ocr: 800, vlm_verify: 1400 }}
+        onDismiss={onDismiss}
+      />,
+    );
+
+    const bar = screen.getByTestId('doc-interactive-progress-bar');
+    expect(bar.getAttribute('aria-valuenow')).toBe('100');
+    expect(screen.getByTestId('doc-progress-percent').textContent).toBe('100%');
+    expect(screen.getByTestId('doc-progress-stage-vlm_verify').getAttribute('data-stage-state')).toBe('done');
+
+    fireEvent.click(screen.getByTestId('doc-progress-stage-vlm_verify'));
+    expect(screen.getByTestId('doc-progress-stage-inspector').textContent).toContain('glm-ocr:q8_0');
+
+    fireEvent.click(screen.getByTestId('doc-progress-compact-toggle'));
+    expect(screen.queryByTestId('doc-progress-stage-vlm_verify')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('doc-progress-compact-toggle'));
+    expect(screen.getByTestId('doc-progress-stage-vlm_verify')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('doc-progress-dismiss-btn'));
+    expect(onDismiss).toHaveBeenCalledTimes(1);
     unmount();
   });
 });

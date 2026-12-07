@@ -82,6 +82,10 @@ $env:TORCH_HOME = $TorchCache
 $env:VAANISETU_DEVICE = "auto"
 $env:HF_HUB_DISABLE_XET = "1"
 $env:VAANISETU_PREWARM = "1"
+if (-not $env:OLLAMA_KEEP_ALIVE) { $env:OLLAMA_KEEP_ALIVE = "30m" }
+if (-not $env:VAANISETU_ENABLE_OLLAMA_KEEPALIVE -and $Profile -ne "mock") {
+    $env:VAANISETU_ENABLE_OLLAMA_KEEPALIVE = "1"
+}
 if (-not $env:VAANISETU_DOCS_PER_MIN) { $env:VAANISETU_DOCS_PER_MIN = "180" }
 if (-not $env:VAANISETU_WS_STARTS_PER_HOUR) { $env:VAANISETU_WS_STARTS_PER_HOUR = "120" }
 # Optional 1-line VLM activation (requires ~1.8 GB VRAM via `ollama pull glm-ocr:q8_0`):
@@ -108,6 +112,18 @@ if ((Test-Path $GlmManifest) -and -not $env:VAANISETU_GLM_OCR_URL) {
         $env:VAANISETU_GLM_OCR_URL = "http://127.0.0.1:11434/v1"
         $env:VAANISETU_GLM_OCR_MODEL = "glm-ocr:q8_0"
         Write-Host "[VaaniSetu VC Demo] Enabled RTX 4060 glm-ocr:q8_0 VLM endpoint at http://127.0.0.1:11434/v1"
+        try {
+            $warmBody = @{
+                model = "glm-ocr:q8_0"
+                prompt = ""
+                keep_alive = $env:OLLAMA_KEEP_ALIVE
+                stream = $false
+            } | ConvertTo-Json -Compress
+            $null = Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:11434/api/generate" -Body $warmBody -ContentType "application/json" -TimeoutSec 25
+            Write-Host "[VaaniSetu VC Demo] Pre-warmed glm-ocr:q8_0 in GPU VRAM (keep_alive=$($env:OLLAMA_KEEP_ALIVE))."
+        } catch {
+            Write-Host "[VaaniSetu VC Demo] Initial Ollama keep-alive ping deferred to background daemon."
+        }
     }
 } elseif (-not $env:VAANISETU_GLM_OCR_URL) {
     Write-Host "[VaaniSetu VC Demo] Optional GPU VLM idle - run 'ollama pull glm-ocr:q8_0' (~1.8 GB external cache) for blurry ID boost."
@@ -326,8 +342,68 @@ try {
     Write-Host "  Scan the QR code on your phone to speak live! Press Ctrl+C to shut down cleanly." -ForegroundColor Yellow
     Write-Host "========================================================================" -ForegroundColor Cyan
 
+    $IsQuickTunnel = (-not $UseNamedToken) -and (-not $HasLocalNamedConfig)
+    $lastWatchdogAt = [DateTime]::UtcNow
+    $tunnelFailCount = 0
     while (-not $uvicornProc.HasExited -and ($null -eq $cfProc -or -not $cfProc.HasExited)) {
         Start-Sleep -Seconds 1
+        if (([DateTime]::UtcNow - $lastWatchdogAt).TotalSeconds -ge 45) {
+            $lastWatchdogAt = [DateTime]::UtcNow
+            $localHealthy = $false
+            try {
+                $lh = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/health" -TimeoutSec 2
+                $localHealthy = ($lh.status -eq "ok")
+            } catch {
+                $localHealthy = $false
+            }
+            if ($localHealthy -and -not [string]::IsNullOrWhiteSpace($PublicHttpsUrl)) {
+                $tunnelHealthyNow = $false
+                try {
+                    $thNow = Invoke-RestMethod -Uri "$PublicHttpsUrl/health" -TimeoutSec 6
+                    $tunnelHealthyNow = ($thNow.status -eq "ok")
+                } catch {
+                    $tunnelHealthyNow = $false
+                }
+                if ($tunnelHealthyNow) {
+                    $tunnelFailCount = 0
+                } else {
+                    $tunnelFailCount += 1
+                    if ($IsQuickTunnel -and $tunnelFailCount -ge 2) {
+                        Write-Warning "[VaaniSetu VC Demo] Quick Tunnel unresponsive twice while local API healthy; restarting cloudflared and refreshing KV..."
+                        $tunnelFailCount = 0
+                        if ($cfProc -ne $null -and -not $cfProc.HasExited) {
+                            Stop-Process -Id $cfProc.Id -Force -ErrorAction SilentlyContinue
+                        }
+                        Remove-Item -Path $cfOutLog, $cfErrLog -Force -ErrorAction SilentlyContinue
+                        $cfOutLog = [System.IO.Path]::GetTempFileName()
+                        $cfErrLog = [System.IO.Path]::GetTempFileName()
+                        $cfProc = Start-Process -FilePath "cloudflared" `
+                            -ArgumentList @("tunnel", "--no-autoupdate", "--url", "http://127.0.0.1:$Port") `
+                            -RedirectStandardOutput $cfOutLog -RedirectStandardError $cfErrLog `
+                            -PassThru -NoNewWindow
+                        $newPublicUrl = ""
+                        for ($wi = 0; $wi -lt 60; $wi++) {
+                            if ($cfProc.HasExited) { break }
+                            $wCombined = ""
+                            if (Test-Path $cfOutLog) { $wCombined += (Get-Content $cfOutLog -Raw -ErrorAction SilentlyContinue) }
+                            if (Test-Path $cfErrLog) { $wCombined += (Get-Content $cfErrLog -Raw -ErrorAction SilentlyContinue) }
+                            if ($wCombined -match "https://([a-z0-9-]+)\.trycloudflare\.com") {
+                                $newPublicUrl = $Matches[0].TrimEnd("/")
+                                break
+                            }
+                            Start-Sleep -Milliseconds 500
+                        }
+                        if (-not [string]::IsNullOrWhiteSpace($newPublicUrl)) {
+                            $PublicHttpsUrl = $newPublicUrl
+                            $WsUrl = $PublicHttpsUrl -replace "^https://", "wss://"
+                            $null = Wait-TunnelHealthy -HttpsBase $PublicHttpsUrl -MaxWaitSeconds 35
+                            $null = Publish-VaaniSetuKvBackend -TargetWsUrl $WsUrl
+                            Write-Host "[VaaniSetu VC Demo] Quick Tunnel healed -> $WsUrl" -ForegroundColor Green
+                        }
+                    }
+                }
+            }
+        }
     }
 } finally {
     Write-Host "`n[VaaniSetu VC Demo] Shutting down tunnel and backend cleanly..."

@@ -189,6 +189,8 @@ if !ERRORLEVEL! EQU 0 goto :ensure_ollama
 goto :reset_port_8000
 
 :ensure_ollama
+set "OLLAMA_KEEP_ALIVE=30m"
+set "VAANISETU_ENABLE_OLLAMA_KEEPALIVE=1"
 if not exist "!VC_LOG_DIR!" mkdir "!VC_LOG_DIR!"
 powershell -NoProfile -Command "try { $null = Invoke-RestMethod -Uri 'http://127.0.0.1:11434/api/tags' -TimeoutSec 2; exit 0 } catch { exit 1 }"
 if !ERRORLEVEL! EQU 0 (
@@ -199,6 +201,8 @@ echo [VaaniSetu GPU] Starting background Ollama VLM daemon on port 11434...
 powershell -NoProfile -Command "$logDir = $env:VC_LOG_DIR; Start-Process -FilePath 'ollama' -ArgumentList @('serve') -RedirectStandardOutput (Join-Path $logDir 'ollama_out.log') -RedirectStandardError (Join-Path $logDir 'ollama_err.log') -WindowStyle Hidden | Out-Null; for ($i = 0; $i -lt 20; $i++) { try { $null = Invoke-RestMethod -Uri 'http://127.0.0.1:11434/api/tags' -TimeoutSec 2; exit 0 } catch { Start-Sleep -Milliseconds 500 } }; exit 0"
 
 :reset_port_8000
+set "OLLAMA_KEEP_ALIVE=30m"
+set "VAANISETU_ENABLE_OLLAMA_KEEPALIVE=1"
 call :stop_backend_only
 if /I "!ACTION!"=="bg" goto :launch_bg
 goto :launch_interactive

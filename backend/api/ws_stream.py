@@ -36,6 +36,11 @@ from backend.api.ws_session import (
     _resolve_target,
     build_default_runtime,
 )
+from backend.core.daemon_health import (
+    DaemonHealthSupervisor,
+    build_o1_health_payload,
+    should_enable_ollama_keepalive,
+)
 from backend.core.hometown_resolver import HometownResolver
 from backend.core.model_gateway import InferenceGateway, ModelRegistry
 from backend.pipeline.document_ai import DocumentAIProcessor
@@ -81,12 +86,16 @@ def create_app(
     """Create the FastAPI VaaniSetu (वाणीसेतु · वाणीसेतुः) S2S application."""
     state_store = VaaniStateStore()
     shared_cat_store = category_store or DocumentCategoryStore()
+    daemon_supervisor = DaemonHealthSupervisor()
 
     @asynccontextmanager
     async def _lifespan(_app: FastAPI):
+        if should_enable_ollama_keepalive():
+            daemon_supervisor.start_background_keepalive(warm_immediately=True)
         try:
             yield
         finally:
+            daemon_supervisor.stop()
             state_store.close()
             shared_cat_store.close()
 
@@ -134,6 +143,7 @@ def create_app(
         ),
         allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
         allow_headers=["Authorization", "Content-Type", "X-API-Key", "X-VaaniSetu-Client-Id"],
+        expose_headers=["Server-Timing"],
     )
 
     @app.exception_handler(Exception)
@@ -154,27 +164,17 @@ def create_app(
     agent_store = AgentStore(state_store=state_store)
     campaign_manager = CampaignManager(state_store=state_store)
     shared_doc_proc = DocumentAIProcessor(resolver=shared_resolver, tone_adapter=shared_tone)
+    cached_languages_count = len(shared_resolver.list_languages())
+    app.state.daemon_supervisor = daemon_supervisor
 
     @app.get("/health")
-    async def health() -> dict[str, Any]:
-        return {
-            "status": "ok",
-            "version": "1.0.0",
-            "platform_version": "2.2.0",
-            "brand": "VaaniSetu (वाणीसेतु · वाणीसेतुः)",
-            "canonical_url": "https://vaanisetu.pages.dev",
-            "organization": "Quantum Mind Network",
-            "website": "https://www.quantummindnetwork.com",
-            "author": "Ankit Srivastava",
-            "email": "ankit.srivastava@quantummindnetwork.com",
-            "copyright": "© 2026 Quantum Mind Network",
-            "languages": len(shared_resolver.list_languages()),
-            "zero_disk_audio": True,
-            "cc_by_nc_blocked": True,
-            "profile": os.environ.get("VAANISETU_PROFILE", "cloud_l4"),
-            "license_mode": os.environ.get("VAANISETU_LICENSE_MODE", "open"),
-            "persistence": state_store.status(),
-        }
+    async def health() -> JSONResponse:
+        body, headers = build_o1_health_payload(
+            daemon_supervisor=daemon_supervisor,
+            persistence=state_store.status_fast(),
+            languages=cached_languages_count,
+        )
+        return JSONResponse(content=body, headers=headers)
 
     def _warm_stages_blocking(rt: PipelineRuntime) -> None:
         if hasattr(rt.asr, "_ensure_loaded") and getattr(rt.asr, "_model", None) is None:
@@ -300,10 +300,8 @@ def create_app(
     app.include_router(create_feedback_router(store=feedback_store, security_policy=shared_sec))
     app.include_router(
         create_preferences_router(
-            store=preferences_store,
-            resolver=shared_resolver,
-            security_policy=shared_sec,
-            rate_limiter=http_rl,
+            store=preferences_store, resolver=shared_resolver,
+            security_policy=shared_sec, rate_limiter=http_rl,
         )
     )
     app.include_router(
@@ -328,18 +326,20 @@ def create_app(
             category_store=shared_cat_store, gpu_semaphore=shared_gpu_sem,
         )
     )
-    app.include_router(
-        create_audio_translate_router(
-            runtime_getter=_get_runtime, resolver=shared_resolver, security_policy=shared_sec,
-            tone_adapter=shared_tone, gpu_semaphore=shared_gpu_sem, rate_limiter=http_rl,
+    for factory in (create_audio_translate_router,):
+        app.include_router(
+            factory(
+                runtime_getter=_get_runtime, resolver=shared_resolver, security_policy=shared_sec,
+                tone_adapter=shared_tone, gpu_semaphore=shared_gpu_sem, rate_limiter=http_rl,
+            )
         )
-    )
-    app.include_router(
-        create_bridge_rooms_router(
-            runtime_getter=_get_runtime, gateway=gateway, resolver=shared_resolver,
-            security_policy=shared_sec, gpu_semaphore=shared_gpu_sem, rate_limiter=http_rl,
+    for b_factory in (create_bridge_rooms_router,):
+        app.include_router(
+            b_factory(
+                runtime_getter=_get_runtime, gateway=gateway, resolver=shared_resolver,
+                security_policy=shared_sec, gpu_semaphore=shared_gpu_sem, rate_limiter=http_rl,
+            )
         )
-    )
     app.include_router(
         create_smart_frame_router(
             runtime_getter=_get_runtime, gateway=gateway, resolver=shared_resolver,

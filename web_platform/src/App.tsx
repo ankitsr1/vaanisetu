@@ -66,10 +66,10 @@ const RouteFallback: React.FC = () => (
 );
 
 export const AppRoutes: React.FC = () => (
-  <div className="relative min-h-screen">
+  <div className="relative min-h-screen w-full max-w-full overflow-x-clip">
     <div className="sovereign-aura" aria-hidden="true" />
     <Navbar />
-    <main className="relative z-10">
+    <main className="relative z-10 min-w-0">
       <Suspense fallback={<RouteFallback />}>
         <Routes>
           <Route path="/" element={<HomePage />} />

@@ -6,6 +6,7 @@ import { isAbortError } from '../lib/apiClient';
 import { preprocessImageForOcr } from '../lib/imagePreprocess';
 import { DocBBoxField, DocResultAndExportPanel } from '../components/doc/DocResultAndExportPanel';
 import {
+  DocPipelineStageId,
   DocProcessingProgressBar,
   DocProgressStage,
 } from '../components/doc/DocProcessingProgressBar';
@@ -42,6 +43,10 @@ function buildSampleFieldsForRedaction(
     ...(sample.unredactedRaw.match(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g) || []),
   ];
   const unredactedSummary = unredactedMatches.map((m) => m.replace(/^Addr:\s*/i, '')).join(' · ');
+  const scrubMaskedBadge = (badge?: string): string | undefined => {
+    if (!badge || !/masked/i.test(badge)) return badge;
+    return badge.replace(/·?\s*Masked\s*✓?/gi, '').replace(/\s{2,}/g, ' ').trim() || 'Full Output ✓';
+  };
   return sample.fields.map((f) => {
     if (f.value.includes('[REDACTED_') || f.id === 'pii') {
       if (unredactedSummary && (f.value.includes('[REDACTED_') || f.label.toLowerCase().includes('pii'))) {
@@ -50,7 +55,12 @@ function buildSampleFieldsForRedaction(
           : f.label.toLowerCase().includes('pii')
             ? 'Contact & ID'
             : f.label;
-        return { ...f, label: cleanLabel, value: unredactedSummary };
+        return {
+          ...f,
+          label: cleanLabel,
+          value: unredactedSummary,
+          checksumBadge: scrubMaskedBadge(f.checksumBadge),
+        };
       }
     }
     if (f.value.toLowerCase().includes('pii masked')) {
@@ -61,7 +71,7 @@ function buildSampleFieldsForRedaction(
         checksumBadge: 'DPDP Optional (Off) ✓',
       };
     }
-    return f;
+    return f.checksumBadge ? { ...f, checksumBadge: scrubMaskedBadge(f.checksumBadge) } : f;
   });
 }
 
@@ -156,14 +166,26 @@ export const DocumentAiPage: React.FC = () => {
   const progressTimersRef = useRef<number[]>([]);
   const [progressState, setProgressState] = useState<{
     runKey: number;
+    active: boolean;
+    completed: boolean;
     stage: DocProgressStage;
     message: string;
     serverPercent: number | null;
+    startedAtMs: number;
+    elapsedMs: number | null;
+    stageTimings: Partial<Record<DocPipelineStageId, number>>;
+    stageDetails: Partial<Record<DocPipelineStageId, string>>;
   }>({
     runKey: 0,
+    active: false,
+    completed: false,
     stage: 'uploading',
     message: 'Uploading & validating in RAM...',
     serverPercent: null,
+    startedAtMs: 0,
+    elapsedMs: null,
+    stageTimings: {},
+    stageDetails: {},
   });
 
   const clearProgressTimers = useCallback(() => {
@@ -178,6 +200,7 @@ export const DocumentAiPage: React.FC = () => {
     activeDocReqRef.current?.abort();
     activeDocReqRef.current = null;
     setLoading(false);
+    setProgressState((prev) => ({ ...prev, active: false, completed: false }));
     setPillarBanner('Extraction cancelled cleanly.');
     toast('Document extraction cancelled.');
   }, [clearProgressTimers, toast]);
@@ -717,19 +740,26 @@ export const DocumentAiPage: React.FC = () => {
           /\.(png|jpe?g|webp|bmp|tiff?|gif)$/i.test(lowerName)) &&
         typeof api.processDocumentStream === 'function';
 
+      const startMsg = fileToSend
+        ? `Uploading & validating ${fileToSend.name} in RAM...`
+        : `Running ${nextPillar.toUpperCase()} pipeline on Live AI...`;
       setProgressState({
         runKey: nextRunKey,
+        active: true,
+        completed: false,
         stage: 'uploading',
-        message: fileToSend
-          ? `Uploading & validating ${fileToSend.name} in RAM...`
-          : `Running ${nextPillar.toUpperCase()} pipeline on Live AI...`,
+        message: startMsg,
         serverPercent: useSse ? 16 : null,
+        startedAtMs: 0,
+        elapsedMs: null,
+        stageTimings: {},
+        stageDetails: { uploading: startMsg },
       });
       setLoading(true);
       setPillarBanner(`Running ${nextPillar.toUpperCase()} pipeline on Live AI...`);
 
       if (!useSse) {
-        const stageSteps: Array<[number, DocProgressStage, string]> = [
+        const stageSteps: Array<[number, DocPipelineStageId, string]> = [
           [220, 'enhancing', 'Auto-cropping borders & enhancing 15-30 DPI clarity...'],
           [750, 'ocr', 'Running GPU RapidOCR & spatial BBox anchor binding...'],
           [1450, 'vlm_verify', 'Running glm-ocr:q8_0 consensus verification...'],
@@ -739,7 +769,15 @@ export const DocumentAiPage: React.FC = () => {
           const tid = window.setTimeout(() => {
             if (reqCtrl.signal.aborted || activeDocReqRef.current !== reqCtrl) return;
             setProgressState((prev) =>
-              prev.runKey === nextRunKey ? { ...prev, stage: st, message: msg } : prev,
+              prev.runKey === nextRunKey
+                ? {
+                    ...prev,
+                    stage: st,
+                    message: msg,
+                    stageTimings: { ...prev.stageTimings, [st]: delayMs },
+                    stageDetails: { ...prev.stageDetails, [st]: msg },
+                  }
+                : prev,
             );
           }, delayMs);
           progressTimersRef.current.push(tid);
@@ -760,7 +798,7 @@ export const DocumentAiPage: React.FC = () => {
                 onStage: (stageEv) => {
                   if (reqCtrl.signal.aborted || activeDocReqRef.current !== reqCtrl) return;
                   const s = stageEv.stage;
-                  const validStage: DocProgressStage =
+                  const validStage: DocPipelineStageId =
                     s === 'uploading' ||
                     s === 'enhancing' ||
                     s === 'ocr' ||
@@ -768,16 +806,20 @@ export const DocumentAiPage: React.FC = () => {
                     s === 'finalizing'
                       ? s
                       : 'ocr';
+                  const stageMsg = String(stageEv.message || '');
                   setProgressState((prev) =>
                     prev.runKey === nextRunKey
                       ? {
                           ...prev,
                           stage: validStage,
-                          message: String(stageEv.message || prev.message),
+                          message: stageMsg || prev.message,
                           serverPercent:
                             typeof stageEv.percent === 'number'
                               ? stageEv.percent
                               : prev.serverPercent,
+                          stageDetails: stageMsg
+                            ? { ...prev.stageDetails, [validStage]: stageMsg }
+                            : prev.stageDetails,
                         }
                       : prev,
                   );
@@ -830,6 +872,26 @@ export const DocumentAiPage: React.FC = () => {
         if (reqCtrl.signal.aborted || activeDocReqRef.current !== reqCtrl) return;
         clearProgressTimers();
         const banner = applyBackendPillarResult(nextPillar, res, sample, Boolean(fileToSend), targetFileSig);
+        const srvTotalMs =
+          typeof res.total_ms === 'number' && Number.isFinite(res.total_ms)
+            ? res.total_ms
+            : typeof res.processing_ms === 'number' && Number.isFinite(res.processing_ms)
+              ? res.processing_ms
+              : null;
+        setProgressState((prev) =>
+          prev.runKey === nextRunKey
+            ? {
+                ...prev,
+                active: false,
+                completed: true,
+                stage: 'completed',
+                serverPercent: 100,
+                elapsedMs: srvTotalMs,
+                message: `Completed 100% · ${banner}`,
+                stageDetails: { ...prev.stageDetails, finalizing: banner },
+              }
+            : prev,
+        );
         toast(banner);
         if (activeDocReqRef.current === reqCtrl) {
           setLoading(false);
@@ -841,6 +903,9 @@ export const DocumentAiPage: React.FC = () => {
           return;
         }
         const msg = err instanceof Error ? err.message : 'Live processing error';
+        setProgressState((prev) =>
+          prev.runKey === nextRunKey ? { ...prev, active: false, completed: false } : prev,
+        );
         toast(msg);
         if (activeDocReqRef.current === reqCtrl) {
           setLoading(false);
@@ -878,7 +943,9 @@ export const DocumentAiPage: React.FC = () => {
 
   const loadSample = (name: string) => {
     activeDocReqRef.current?.abort();
+    clearProgressTimers();
     setLoading(false);
+    setProgressState((prev) => ({ ...prev, active: false, completed: false }));
     setSelectedTemplate(name);
     lastFileSyncRef.current = null;
     clientOptBadgeRef.current = '';
@@ -1083,9 +1150,9 @@ export const DocumentAiPage: React.FC = () => {
   };
 
   return (
-    <div className="mx-auto max-w-[1260px] px-4 py-8 sm:px-6">
+    <div className="mx-auto w-full min-w-0 max-w-[1260px] overflow-x-clip px-3 py-6 sm:px-6 sm:py-8">
       <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
-        <div>
+        <div className="min-w-0">
           <span className="text-xs font-extrabold uppercase tracking-[0.12em]" style={{ color: 'var(--brand-saffron)' }}>
             5-Pillar Sovereign Document AI · GLM-OCR + Stage-0 Office + Indian Checksums
           </span>
@@ -1094,7 +1161,7 @@ export const DocumentAiPage: React.FC = () => {
           </h1>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
           <button
             type="button"
             data-testid="doc-pii-pill"
@@ -1131,7 +1198,7 @@ export const DocumentAiPage: React.FC = () => {
             aria-label="Document translation target language"
             value={targetLang}
             onChange={(e) => setTargetLang(e.target.value)}
-            className="vs-select !w-auto text-xs font-semibold"
+            className="vs-select !w-auto max-w-full text-xs font-semibold"
           >
             {LANGUAGES_23.map((l) => (
               <option key={l.code} value={l.code}>
@@ -1153,7 +1220,7 @@ export const DocumentAiPage: React.FC = () => {
 
       {/* 1-2-3 Guided Strip */}
       <div
-        className="mb-4 rounded-2xl border px-4 py-2.5 text-xs font-semibold"
+        className="mb-4 min-w-0 break-words rounded-2xl border px-3.5 py-2.5 text-xs font-semibold leading-relaxed sm:px-4"
         style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-hairline)', color: 'var(--ink-secondary)' }}
       >
         <strong style={{ color: 'var(--brand-saffron)' }}>Quick Flow:</strong> 1. Upload Photo/PDF/Doc or Pick Demo → 2. Auto-Select Category &amp; View Clean Text (or switch to Key-Value / JSON) → 3. Copy Text, Copy JSON, or Export
@@ -1199,18 +1266,30 @@ export const DocumentAiPage: React.FC = () => {
 
       {/* Interactive 5-Stage Live Progress Bar */}
       <DocProcessingProgressBar
-        active={loading}
+        active={progressState.active}
+        completed={progressState.completed}
         runKey={progressState.runKey}
         fileName={lastFile?.name}
         stage={progressState.stage}
         statusMessage={progressState.message}
         serverPercent={progressState.serverPercent}
+        elapsedMs={progressState.elapsedMs}
+        stageTimings={progressState.stageTimings}
+        stageDetails={progressState.stageDetails}
         onCancel={handleCancelProcessing}
+        onDismiss={() =>
+          setProgressState((prev) => ({
+            ...prev,
+            active: false,
+            completed: false,
+            stage: 'uploading',
+          }))
+        }
       />
 
-      <div className="grid gap-6 lg:grid-cols-2">
+      <div className="grid min-w-0 gap-6 lg:grid-cols-2">
         {/* Left: Upload Dropzone + Interactive Normalized Bounding Box Canvas */}
-        <div className="vs-card p-6">
+        <div className="vs-card min-w-0 max-w-full p-4 sm:p-6">
           <label
             onDragOver={(e) => {
               e.preventDefault();
@@ -1240,7 +1319,7 @@ export const DocumentAiPage: React.FC = () => {
               }}
             />
             <UploadCloud className="mx-auto mb-2 h-8 w-8" style={{ color: 'var(--brand-saffron)' }} />
-            <div className="text-sm font-extrabold" style={{ color: 'var(--ink-primary)' }}>
+            <div className="break-words text-sm font-extrabold" style={{ color: 'var(--ink-primary)' }}>
               {loading
                 ? 'Processing RAM-Only OCR & Checksums...'
                 : lastFile
@@ -1263,7 +1342,7 @@ export const DocumentAiPage: React.FC = () => {
 
           <div
             data-testid="doc-bbox-stage"
-            className="relative overflow-hidden rounded-2xl border p-5"
+            className="relative min-w-0 max-w-full overflow-hidden rounded-2xl border p-3.5 sm:p-5"
             style={{
               backgroundColor: 'var(--bg-surface-solid)',
               color: 'var(--ink-primary)',
@@ -1271,7 +1350,9 @@ export const DocumentAiPage: React.FC = () => {
             }}
           >
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-xs font-extrabold tracking-wide" style={{ color: 'var(--brand-indigo)' }}>
-              <span>{lastFile ? `UPLOADED DOCUMENT · ${lastFile.name.toUpperCase()}` : activeSample.title}</span>
+              <span className="min-w-0 break-words [overflow-wrap:anywhere]">
+                {lastFile ? `UPLOADED DOCUMENT · ${lastFile.name.toUpperCase()}` : activeSample.title}
+              </span>
               {docBadges.length > 0 && (
                 <div className="flex flex-wrap gap-1.5">
                   {docBadges.map((b) => (
@@ -1336,7 +1417,7 @@ export const DocumentAiPage: React.FC = () => {
                       type="button"
                       onClick={() => setActiveFieldId(field.id)}
                       aria-label={`Inspect bounding box for ${field.label}`}
-                      className="rounded-md px-2.5 py-1.5 text-left transition-all"
+                      className="max-w-full break-words rounded-md px-2.5 py-1.5 text-left transition-all"
                       style={{
                         border: isAct ? '2px solid #F26419' : '1.5px solid rgba(37, 99, 235, 0.55)',
                         background: isAct ? 'rgba(242, 100, 25, 0.16)' : 'rgba(37, 99, 235, 0.07)',
@@ -1356,7 +1437,7 @@ export const DocumentAiPage: React.FC = () => {
                     type="button"
                     onClick={() => setActiveFieldId(field.id)}
                     aria-label={`Inspect bounding box for ${field.label}`}
-                    className="block w-full rounded-md px-2.5 py-1.5 text-left transition-all"
+                    className="block w-full max-w-full break-words rounded-md px-2.5 py-1.5 text-left transition-all"
                     style={{
                       border: isAct ? '2px solid #F26419' : '1.5px solid rgba(37, 99, 235, 0.55)',
                       background: isAct ? 'rgba(242, 100, 25, 0.16)' : 'rgba(37, 99, 235, 0.07)',

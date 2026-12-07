@@ -84,7 +84,7 @@ export const Navbar: React.FC = () => {
   return (
     <>
       <div
-        className="relative z-40 border-b px-4 py-2 text-center text-xs font-medium"
+        className="relative z-40 border-b px-3 py-2 text-center text-[11px] font-medium leading-snug break-words sm:px-4 sm:text-xs"
         style={{
           background: 'var(--bg-surface-solid)',
           borderColor: 'var(--border-hairline)',
@@ -121,8 +121,8 @@ export const Navbar: React.FC = () => {
           setOpenMenu(null);
         }}
       >
-        <div className="mx-auto flex h-[70px] max-w-[1260px] items-center justify-between gap-3 px-4 sm:px-6">
-          <Link to="/" className="flex shrink-0 items-center gap-2.5 text-left no-underline">
+        <div className="mx-auto flex h-[70px] max-w-[1260px] items-center justify-between gap-2 px-3 sm:gap-3 sm:px-6">
+          <Link to="/" className="flex min-w-0 shrink-0 items-center gap-2 text-left no-underline sm:gap-2.5">
             <img
               src={logoSrc}
               alt="VaaniSetu logo"
@@ -269,12 +269,12 @@ export const Navbar: React.FC = () => {
           </nav>
 
           {/* Right Action Controls */}
-          <div className="flex items-center gap-2">
+          <div className="flex min-w-0 shrink-0 items-center gap-1.5 sm:gap-2">
             <button
               type="button"
               onClick={() => void refreshKV(true)}
               data-testid="live-kv-status-pill"
-              className="inline-flex items-center gap-2 rounded-full border px-2.5 py-1.5 text-xs font-semibold transition-[transform,border-color,box-shadow,opacity]"
+              className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-full border px-2 py-1.5 text-[11px] font-semibold transition-[transform,border-color,box-shadow,opacity] sm:gap-2 sm:px-2.5 sm:text-xs"
               style={{
                 backgroundColor: backendStatus === 'live' ? 'var(--brand-emerald-soft)' : 'var(--brand-blue-soft)',
                 color: backendStatus === 'live' ? 'var(--brand-emerald)' : 'var(--brand-blue)',
@@ -282,8 +282,11 @@ export const Navbar: React.FC = () => {
               }}
               title="Click to refresh Cloudflare KV live server route"
             >
-              <span className="h-2 w-2 rounded-full bg-current" />
+              <span className="h-2 w-2 shrink-0 rounded-full bg-current" />
               <span className="font-mono-tabular hidden sm:inline">{statusText}</span>
+              <span className="font-mono-tabular sm:hidden">
+                {backendStatus === 'live' ? `${rttMs} ms` : backendStatus === 'connecting' ? 'Sync...' : 'Preview'}
+              </span>
             </button>
 
             <button

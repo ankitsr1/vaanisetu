@@ -4,9 +4,9 @@ import {
   STORAGE_KEYS,
   VaaniApiClient,
   discoverBackendFromKV,
-  probeHealth,
 } from '../lib/apiClient';
 import { WebAudioEngine } from '../lib/audioEngine';
+import { measureWarmHealthRtt } from '../lib/rttProbe';
 import {
   PlatformContext,
   PlatformContextValue,
@@ -156,12 +156,12 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         if (warmRttTimer.current) window.clearTimeout(warmRttTimer.current);
         warmRttTimer.current = window.setTimeout(() => {
           if (!mountedRef.current || activeSignal.aborted || typeof window === 'undefined') return;
-          void probeHealth(resolved.httpUrl, activeSignal).then((warm) => {
+          void measureWarmHealthRtt(resolved.httpUrl, activeSignal).then((warm) => {
             if (warm.ok && mountedRef.current && !activeSignal.aborted && typeof window !== 'undefined') {
               setRttMs(warm.rttMs);
             }
           });
-        }, 1200);
+        }, 120);
       }
       if (manual) {
         toast(
@@ -191,6 +191,39 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       controller.abort();
     };
   }, [refreshKV]);
+
+  useEffect(() => {
+    if (backendStatus !== 'live' || !backendHttp || typeof window === 'undefined') return;
+    let periodicCtrl: AbortController | null = null;
+    const runWarmRefresh = () => {
+      if (!mountedRef.current) return;
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      periodicCtrl?.abort();
+      const ctrl = new AbortController();
+      periodicCtrl = ctrl;
+      void measureWarmHealthRtt(backendHttp, ctrl.signal).then((warm) => {
+        if (warm.ok && mountedRef.current && !ctrl.signal.aborted && typeof window !== 'undefined') {
+          setRttMs(warm.rttMs);
+        }
+      });
+    };
+    const onVisibility = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') {
+        runWarmRefresh();
+      }
+    };
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibility);
+    }
+    const intervalId = window.setInterval(runWarmRefresh, 30_000);
+    return () => {
+      window.clearInterval(intervalId);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibility);
+      }
+      periodicCtrl?.abort();
+    };
+  }, [backendStatus, backendHttp]);
 
   const toggleTheme = useCallback(() => {
     setTheme((prev) => (prev === 'light' ? 'dark' : 'light'));

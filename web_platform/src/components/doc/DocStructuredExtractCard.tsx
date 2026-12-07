@@ -43,7 +43,7 @@ function cleanValueText(val: unknown): string {
     : typeof val === 'object'
       ? JSON.stringify(val)
       : String(val);
-  return raw.replace(/[`*_~#]+/g, '').replace(/\s{2,}/g, ' ').trim();
+  return raw.replace(/__|[*`~#]+/g, '').replace(/\s{2,}/g, ' ').trim();
 }
 
 export const DocStructuredExtractCard: React.FC<DocStructuredExtractProps> = ({
@@ -90,7 +90,7 @@ export const DocStructuredExtractCard: React.FC<DocStructuredExtractProps> = ({
       ].join('\n'))
       .replace(/^\s*(?:#{1,6}\s*|[-*•]+\s+)/gm, '')
       .replace(/^\s*[-*_]{3,}\s*$/gm, '')
-      .replace(/[`*_~#]+/g, '')
+      .replace(/__|[*`~#]+/g, '')
       .trim();
 
   const detailByField = new Map(missingDetails.map((d) => [d.field, d]));
@@ -160,12 +160,12 @@ export const DocStructuredExtractCard: React.FC<DocStructuredExtractProps> = ({
 
       <div
         data-testid="doc-structured-extract-card"
-        className="rounded-2xl border border-[var(--border-hairline)] p-4 sm:p-5"
+        className="min-w-0 max-w-full rounded-2xl border border-[var(--border-hairline)] p-3.5 sm:p-5"
         style={{ backgroundColor: 'var(--bg-surface)' }}
       >
         <div className="mb-4 space-y-2.5">
           <div className="flex flex-wrap items-center gap-2">
-            <h3 className="text-base font-extrabold text-[var(--ink-primary)]">
+            <h3 className="break-words text-base font-extrabold text-[var(--ink-primary)]">
               Extracted Data ({documentType.replace(/_/g, ' ')})
             </h3>
             <span
@@ -269,7 +269,7 @@ export const DocStructuredExtractCard: React.FC<DocStructuredExtractProps> = ({
         {viewMode === 'json' && (
           <pre
             data-testid="doc-extracted-json-pre"
-            className="scrollbar-sleek max-h-[340px] overflow-auto rounded-xl border border-[var(--border-hairline)] p-4 font-mono text-xs leading-relaxed text-[var(--ink-primary)]"
+            className="scrollbar-sleek max-h-[340px] max-w-full overflow-auto whitespace-pre-wrap break-words rounded-xl border border-[var(--border-hairline)] p-3.5 font-mono text-xs leading-relaxed text-[var(--ink-primary)] sm:p-4"
             style={{ backgroundColor: 'var(--bg-subtle)' }}
           >
             {jsonPayload}
@@ -279,7 +279,7 @@ export const DocStructuredExtractCard: React.FC<DocStructuredExtractProps> = ({
         {viewMode === 'text' && (
           <pre
             data-testid="doc-clean-plain-text"
-            className="scrollbar-sleek max-h-[340px] overflow-auto whitespace-pre-wrap rounded-xl border border-[var(--border-hairline)] p-4 font-sans text-sm leading-relaxed text-[var(--ink-primary)]"
+            className="scrollbar-sleek max-h-[340px] max-w-full overflow-auto whitespace-pre-wrap break-words rounded-xl border border-[var(--border-hairline)] p-3.5 font-sans text-sm leading-relaxed text-[var(--ink-primary)] sm:p-4"
             style={{ backgroundColor: 'var(--bg-subtle)' }}
           >
             {formattedPlainText}

@@ -41,6 +41,14 @@ class VaaniStateStore:
         self._mem_conn: sqlite3.Connection | None = None
         self._local = threading.local()
         self._disk_conns: list[sqlite3.Connection] = []
+        self._counts_lock = threading.Lock()
+        self._cached_counts: dict[str, int] = {
+            "preferences": 0,
+            "agents": 0,
+            "agent_insights": 0,
+            "campaigns": 0,
+            "clone_profiles": 0,
+        }
         if not self.is_memory:
             Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
         self.wal_enabled = False
@@ -128,8 +136,25 @@ class VaaniStateStore:
                     """
                 )
                 conn.commit()
+                self._refresh_cached_counts(conn)
             finally:
                 self._close_if_disk(conn)
+
+    def _refresh_cached_counts(self, conn: sqlite3.Connection) -> dict[str, int]:
+        counts: dict[str, int] = {}
+        count_queries = (
+            ("preferences", "SELECT COUNT(*) AS n FROM preferences"),
+            ("agents", "SELECT COUNT(*) AS n FROM agents"),
+            ("agent_insights", "SELECT COUNT(*) AS n FROM agent_insights"),
+            ("campaigns", "SELECT COUNT(*) AS n FROM campaigns"),
+            ("clone_profiles", "SELECT COUNT(*) AS n FROM clone_profiles"),
+        )
+        for tbl, stmt in count_queries:
+            row = conn.execute(stmt).fetchone()
+            counts[tbl] = int(row["n"]) if row is not None else 0
+        with self._counts_lock:
+            self._cached_counts = dict(counts)
+        return counts
 
     # --- Preferences ---
     def get_preference(self, client_id: str) -> dict[str, Any] | None:
@@ -356,21 +381,23 @@ class VaaniStateStore:
             finally:
                 self._close_if_disk(conn)
 
+    def status_fast(self) -> dict[str, Any]:
+        """Return an O(1) in-memory status snapshot without querying SQLite."""
+        with self._counts_lock:
+            counts = dict(self._cached_counts)
+        return {
+            "engine": "sqlite3",
+            "wal_enabled": self.wal_enabled,
+            "in_memory": self.is_memory,
+            "audio_bytes_persisted": 0,
+            "counts": counts,
+        }
+
     def status(self) -> dict[str, Any]:
         with self._lock:
             conn = self._connect()
             try:
-                counts = {}
-                count_queries = (
-                    ("preferences", "SELECT COUNT(*) AS n FROM preferences"),
-                    ("agents", "SELECT COUNT(*) AS n FROM agents"),
-                    ("agent_insights", "SELECT COUNT(*) AS n FROM agent_insights"),
-                    ("campaigns", "SELECT COUNT(*) AS n FROM campaigns"),
-                    ("clone_profiles", "SELECT COUNT(*) AS n FROM clone_profiles"),
-                )
-                for tbl, stmt in count_queries:
-                    row = conn.execute(stmt).fetchone()
-                    counts[tbl] = int(row["n"]) if row is not None else 0
+                counts = self._refresh_cached_counts(conn)
                 return {
                     "engine": "sqlite3",
                     "wal_enabled": self.wal_enabled,
