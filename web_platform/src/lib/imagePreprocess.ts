@@ -39,6 +39,26 @@ export function computeScaledDimensions(
   };
 }
 
+export function shouldPreserveOriginalOcrPixels(
+  width: number,
+  height: number,
+  resized: boolean,
+  fileSize: number,
+  maxUncompressedBytes: number,
+): boolean {
+  const longestSide = Math.max(width, height);
+  const shortestSide = Math.max(1, Math.min(width, height));
+  const aspectRatio = longestSide / shortestSide;
+  // Tall mobile gallery screenshots (e.g. 1240x2772 phone screenshots with black letterbox bars)
+  // must preserve raw pixels untouched so backend auto_crop_document_card() trims bars at native resolution.
+  const isPhoneLetterboxScreenshot = aspectRatio >= 1.75 && shortestSide <= 1600 && fileSize <= 3_500_000;
+  return (
+    longestSide < 1200 ||
+    isPhoneLetterboxScreenshot ||
+    (!resized && fileSize <= maxUncompressedBytes)
+  );
+}
+
 function buildOptimizedFile(original: File, blob: Blob): File {
   const extReplaced = (original.name || 'upload.jpg').replace(/\.(png|webp|bmp|jpeg|jpg)$/i, '') + '.jpg';
   return new File([blob], extReplaced, {
@@ -109,9 +129,7 @@ async function preprocessWithMainCanvas(
   }
   try {
     const fit = computeScaledDimensions(bitmap.width, bitmap.height, maxDim);
-    const longestSide = Math.max(bitmap.width, bitmap.height);
-    // Preserve raw pixels untouched for small/low-DPI images (<1200px) so backend super-res works cleanly
-    if (longestSide < 1200 || (!fit.resized && file.size <= maxUncompressedBytes)) {
+    if (shouldPreserveOriginalOcrPixels(bitmap.width, bitmap.height, fit.resized, file.size, maxUncompressedBytes)) {
       return finalizeResult(file, {
         optimized: false,
         originalWidth: bitmap.width,

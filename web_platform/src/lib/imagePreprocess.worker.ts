@@ -1,4 +1,4 @@
-import { computeScaledDimensions } from './imagePreprocess';
+import { computeScaledDimensions, shouldPreserveOriginalOcrPixels } from './imagePreprocess';
 
 export interface PreprocessWorkerRequest {
   id: number;
@@ -31,9 +31,8 @@ self.onmessage = async (event: MessageEvent<PreprocessWorkerRequest>) => {
     try {
       const origW = bitmap.width;
       const origH = bitmap.height;
-      const longestSide = Math.max(origW, origH);
       const fit = computeScaledDimensions(origW, origH, maxDim);
-      if (longestSide < 1200 || (!fit.resized && file.size <= maxUncompressedBytes)) {
+      if (shouldPreserveOriginalOcrPixels(origW, origH, fit.resized, file.size, maxUncompressedBytes)) {
         const res: PreprocessWorkerResponse = {
           id,
           optimized: false,

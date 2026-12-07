@@ -39,7 +39,10 @@ from PIL import Image
 from backend.core.hometown_resolver import HometownResolver
 from backend.pipeline.doc_clean_extractor import (
     compute_missing_fields,
+    crop_field_roi_below_label,
     extract_clean_key_values,
+    format_clean_summary,
+    is_field_label_echo,
     is_garbled_ocr_token,
     merge_vlm_extracted_fields,
     normalize_ocr_line,
@@ -206,6 +209,8 @@ class DocumentAnalysisResult:
     page_previews: list[dict[str, Any]] = field(default_factory=list)
     extracted_data: dict[str, Any] = field(default_factory=dict)
     missing_fields: list[str] = field(default_factory=list)
+    missing_details: list[dict[str, str]] = field(default_factory=list)
+    clean_plain_text: str = ""
     dropped_garbage_count: int = 0
     low_dpi_note: str | None = None
     gpu_engine_used: str = ""
@@ -226,6 +231,8 @@ class DocumentAnalysisResult:
             "structured_schema": self.structured_schema,
             "extracted_data": self.extracted_data,
             "missing_fields": self.missing_fields,
+            "missing_details": self.missing_details,
+            "clean_plain_text": self.clean_plain_text,
             "dropped_garbage_count": self.dropped_garbage_count,
             "low_dpi_note": self.low_dpi_note,
             "gpu_engine_used": self.gpu_engine_used,
@@ -1221,8 +1228,8 @@ def classify_document_category(
 
     if domain_norm in {"picture", "scene"}:
         return "GENERAL_PICTURE"
-    if any(k in upper for k in ("INCOME TAX DEPARTMENT", "PERMANENT ACCOUNT NUMBER")) or (
-        "pan " in lower and _PAN_RE.search(upper)
+    if any(k in upper for k in ("INCOME TAX DEPARTMENT", "PERMANENT ACCOUNT NUMBER")) or bool(
+        _PAN_RE.search(upper)
     ):
         return "ID_PAN"
     if "unique identification" in lower or "aadhaar" in lower or _AADHAAR_RE.search(text):
@@ -1555,10 +1562,11 @@ def _route_openai_vlm_endpoint(
         engine_tag = "glm_ocr_http"
         prompt = (
             f"Analyze this Indian {category} document and return STRICT JSON ONLY with keys: "
-            "fields (object mapping semantic keys like pan_number, holder_name, father_name, "
-            "date_of_birth, document_type, issuing_authority, invoice_number, gstin, "
-            "total_amount to extracted strings using null if not legible — NEVER hallucinate "
-            "or output garbled tokens), markdown (clean reading-order text and pipe | tables), "
+            "fields (object mapping semantic keys like document_type, issuing_authority, "
+            "pan_number, holder_name, father_name, date_of_birth, invoice_number, gstin, "
+            "total_amount to the actual extracted values written BELOW each printed label — "
+            "NEVER put label names like 'Father's Name', 'Name', or 'INCOME TAX DEPARTMENT' "
+            "as values; use null if illegible), markdown (clean reading-order text), "
             "field_boxes (optional list of {label, value, bbox: [x0, y0, x1, y1] normalized 0-1})."
         )
     elif paddle_url:
@@ -1816,6 +1824,112 @@ class DocumentAIProcessor:
             )
         return boxes
 
+    def _recover_missing_pan_fields_via_roi(
+        self,
+        enhanced: Image.Image,
+        *,
+        raw_boxes: list[dict[str, Any]],
+        clean_res: Any,
+        page_num: int,
+        category: str,
+        want_vlm: bool,
+        vlm_deadline: float | None,
+    ) -> Any:
+        """Retry targeted cropped ROI strips directly below missing PAN field labels."""
+        if clean_res.document_type != "ID_PAN":
+            return clean_res
+        targets = [f for f in ("father_name", "holder_name") if f in clean_res.missing_fields]
+        if not targets or not raw_boxes:
+            return clean_res
+
+        rgb_full = enhanced.convert("RGB")
+        try:
+            bgr_full = np.asarray(rgb_full)[:, :, ::-1]
+        finally:
+            if rgb_full is not enhanced:
+                rgb_full.close()
+
+        holder_up = str(clean_res.extracted_data.get("holder_name", "")).strip().upper()
+        father_up = str(clean_res.extracted_data.get("father_name", "")).strip().upper()
+
+        def _is_valid_roi_name(cand: str, fld: str) -> bool:
+            if not cand or is_garbled_ocr_token(cand, 0.85) or is_field_label_echo(fld, cand):
+                return False
+            cand_up = cand.upper()
+            if _PAN_RE.search(cand_up) or re.search(r"\b\d{2}[/-]\d{2}[/-]\d{4}\b", cand):
+                return False
+            if fld == "father_name" and holder_up and cand_up == holder_up:
+                return False
+            if fld == "holder_name" and father_up and cand_up == father_up:
+                return False
+            return bool(re.fullmatch(r"[A-Za-z][A-Za-z .'-]{2,48}", cand))
+
+        recovered: dict[str, str] = {}
+        for target_field in targets:
+            label_box = None
+            for box in raw_boxes:
+                btxt = str(box.get("text", "")).lower()
+                coords = box.get("bbox")
+                if not isinstance(coords, list) or len(coords) != 4:
+                    continue
+                if target_field == "father_name" and ("father" in btxt or "पिता" in btxt):
+                    label_box = coords
+                    break
+                if (
+                    target_field == "holder_name"
+                    and ("नाम" in btxt or re.search(r"\bname\b", btxt))
+                    and "father" not in btxt
+                    and "account" not in btxt
+                    and "income" not in btxt
+                ):
+                    label_box = coords
+                    break
+            if label_box is None:
+                continue
+
+            roi_bgr = crop_field_roi_below_label(bgr_full, label_box, upscale=3.5)
+            if roi_bgr is None:
+                continue
+            roi_im = Image.fromarray(roi_bgr[:, :, ::-1])
+            try:
+                roi_txt, _eng, _roi_boxes = self._run_ocr_with_boxes(
+                    roi_im, page=page_num, already_enhanced=True
+                )
+                cand_name = ""
+                for raw_ln in roi_txt.splitlines():
+                    ln = normalize_ocr_line(raw_ln)
+                    if _is_valid_roi_name(ln, target_field):
+                        cand_name = ln
+                        break
+                if not cand_name and want_vlm:
+                    roi_vlm = (
+                        self._vlm_caller(roi_im, category)
+                        if self._vlm_caller is not None
+                        else _route_openai_vlm_endpoint(
+                            image=roi_im, category=category, deadline=vlm_deadline
+                        )
+                    )
+                    if isinstance(roi_vlm, dict):
+                        v_fields = roi_vlm.get("vlm_fields") or {}
+                        for vk in (target_field, "name", "full_name", "fathers_name"):
+                            raw_v = str(v_fields.get(vk, "")).strip()
+                            norm_v = normalize_ocr_line(raw_v) if raw_v else ""
+                            if _is_valid_roi_name(norm_v, target_field):
+                                cand_name = norm_v
+                                break
+                        if not cand_name:
+                            for raw_ln in str(roi_vlm.get("text", "")).splitlines():
+                                ln = normalize_ocr_line(raw_ln)
+                                if _is_valid_roi_name(ln, target_field):
+                                    cand_name = ln
+                                    break
+                if _is_valid_roi_name(cand_name, target_field):
+                    recovered[target_field] = cand_name
+            finally:
+                roi_im.close()
+
+        return merge_vlm_extracted_fields(clean_res, recovered) if recovered else clean_res
+
     def _run_clean_ocr_and_vlm(
         self,
         enhanced: Image.Image,
@@ -1931,6 +2045,17 @@ class DocumentAIProcessor:
                 if filtered_vlm_boxes:
                     clean_boxes = filtered_vlm_boxes
 
+        if not unrecoverable_tiny:
+            clean_res = self._recover_missing_pan_fields_via_roi(
+                enhanced,
+                raw_boxes=raw_boxes,
+                clean_res=clean_res,
+                page_num=page_num,
+                category=cat,
+                want_vlm=want_vlm,
+                vlm_deadline=vlm_deadline,
+            )
+
         gpu_tag = (
             "rtx_cuda_rapidocr+glm_ocr"
             if vlm_used and ("glm_ocr" in engine_used or "cuda" in ocr_eng.lower())
@@ -1944,6 +2069,8 @@ class DocumentAIProcessor:
             "document_type": clean_res.document_type,
             "extracted_data": clean_res.extracted_data,
             "missing_fields": clean_res.missing_fields,
+            "missing_details": clean_res.missing_details,
+            "clean_plain_text": clean_res.clean_plain_text,
             "dropped_garbage_count": clean_res.dropped_garbage_count,
             "low_dpi_note": (
                 getattr(low_dpi_prep, "quality_note", None)
@@ -2574,6 +2701,7 @@ class DocumentAIProcessor:
         filename: str,
         domain: str,
         vlm_deadline: float | None = None,
+        force_auto_crop: bool = True,
     ) -> tuple[
         str,
         int,
@@ -2599,8 +2727,16 @@ class DocumentAIProcessor:
                     rgb_im = im.convert("RGB")
                     bgr_arr = np.asarray(rgb_im)[:, :, ::-1].copy()
                     rgb_im.close()
-                    low_dpi_prep = prepare_low_dpi_image(bgr_arr, declared_dpi=declared_dpi)
-                    if low_dpi_prep.low_dpi_detected:
+                    low_dpi_prep = prepare_low_dpi_image(
+                        bgr_arr,
+                        declared_dpi=declared_dpi,
+                        enable_auto_crop=force_auto_crop,
+                    )
+                    if (
+                        low_dpi_prep.low_dpi_detected
+                        or low_dpi_prep.was_auto_cropped
+                        or low_dpi_prep.upscale_factor > 1.0
+                    ):
                         work_im = Image.fromarray(low_dpi_prep.image[:, :, ::-1])
                         try:
                             enhanced, q_report = enhance_document_image(work_im)
@@ -2610,13 +2746,17 @@ class DocumentAIProcessor:
                         enhanced, q_report = enhance_document_image(im)
 
                     q_dict = q_report.to_dict()
-                    if low_dpi_prep.low_dpi_detected:
-                        q_dict["low_dpi_detected"] = True
+                    q_dict["auto_cropped"] = low_dpi_prep.was_auto_cropped
+                    q_dict["was_auto_cropped"] = low_dpi_prep.was_auto_cropped
+                    if low_dpi_prep.low_dpi_detected or low_dpi_prep.quality_note:
+                        q_dict["low_dpi_detected"] = low_dpi_prep.low_dpi_detected
                         q_dict["estimated_dpi"] = low_dpi_prep.estimated_dpi
                         q_dict["upscale_factor"] = low_dpi_prep.upscale_factor
                         q_dict["low_dpi_note"] = low_dpi_prep.quality_note
                         enhs = list(q_dict.get("enhancements_applied") or [])
-                        if "low_dpi_upscale" not in enhs:
+                        if low_dpi_prep.was_auto_cropped and "auto_crop" not in enhs:
+                            enhs.append("auto_crop")
+                        if low_dpi_prep.low_dpi_detected and "low_dpi_upscale" not in enhs:
                             enhs.append("low_dpi_upscale")
                         q_dict["enhancements_applied"] = enhs
 
@@ -2716,6 +2856,7 @@ class DocumentAIProcessor:
         domain: str,
         page_range: str | None = None,
         vlm_deadline: float | None = None,
+        force_auto_crop: bool = True,
     ) -> tuple[
         str,
         int,
@@ -2776,7 +2917,12 @@ class DocumentAIProcessor:
                 [],
             )
         return self._extract_image_content(
-            data, fmt=fmt, filename=filename, domain=domain, vlm_deadline=vlm_deadline
+            data,
+            fmt=fmt,
+            filename=filename,
+            domain=domain,
+            vlm_deadline=vlm_deadline,
+            force_auto_crop=force_auto_crop,
         )
 
     @staticmethod
@@ -3037,6 +3183,8 @@ class DocumentAIProcessor:
         if isinstance(clean_meta, dict) and clean_meta.get("extracted_data") is not None:
             clean_ext_data = dict(clean_meta.get("extracted_data") or {})
             clean_missing = list(clean_meta.get("missing_fields") or [])
+            clean_missing_details = list(clean_meta.get("missing_details") or [])
+            clean_plain = str(clean_meta.get("clean_plain_text") or "")
             dropped_garbage = int(clean_meta.get("dropped_garbage_count") or 0)
             low_dpi_note = clean_meta.get("low_dpi_note") or quality_clean.get("low_dpi_note")
             gpu_engine_used = str(clean_meta.get("gpu_engine_used") or "")
@@ -3052,6 +3200,8 @@ class DocumentAIProcessor:
             )
             clean_ext_data = dict(fallback_clean.extracted_data)
             clean_missing = list(fallback_clean.missing_fields)
+            clean_missing_details = list(fallback_clean.missing_details)
+            clean_plain = fallback_clean.clean_plain_text
             dropped_garbage = (
                 int(clean_meta.get("dropped_garbage_count", 0))
                 if isinstance(clean_meta, dict)
@@ -3071,6 +3221,20 @@ class DocumentAIProcessor:
 
         if not clean_missing and clean_doc_kind:
             clean_missing = compute_missing_fields(clean_doc_kind, clean_ext_data)
+        if not clean_missing_details and clean_missing:
+            clean_missing_details = [
+                {
+                    "field": mk,
+                    "label": mk.replace("_", " ").title(),
+                    "reason": f"{mk.replace('_', ' ').title()} was not found or unreadable.",
+                }
+                for mk in clean_missing
+            ]
+        # Deterministic PAN lock overrides any ambiguous fallback (e.g. ID_PASSPORT_DL)
+        if clean_doc_kind == "ID_PAN" or clean_ext_data.get("pan_number"):
+            doc_category = "ID_PAN"
+        if not clean_plain:
+            clean_plain = format_clean_summary(clean_doc_kind, clean_ext_data, clean_missing)
 
         blocks_pre, fields_pre, doc_type_pre = parse_document_layout(raw_text)
         tables_pre = [
@@ -3092,6 +3256,7 @@ class DocumentAIProcessor:
                     else:
                         redacted_kv[ek] = ev
                 clean_ext_data = redacted_kv
+                clean_plain = format_clean_summary(clean_doc_kind, clean_ext_data, clean_missing)
             if scene_details:
                 scrubbed_scene: dict[str, Any] = {}
                 for sk, sv in scene_details.items():
@@ -3223,6 +3388,8 @@ class DocumentAIProcessor:
             page_previews=page_previews,
             extracted_data=clean_ext_data,
             missing_fields=clean_missing,
+            missing_details=clean_missing_details,
+            clean_plain_text=clean_plain,
             dropped_garbage_count=dropped_garbage,
             low_dpi_note=str(low_dpi_note) if low_dpi_note else None,
             gpu_engine_used=gpu_engine_used or ocr_engine,
@@ -3243,6 +3410,7 @@ class DocumentAIProcessor:
         mt_stage: BaseMT | None = None,
         tts_stage: BaseTTS | None = None,
         vlm_deadline: float | None = None,
+        force_auto_crop: bool = True,
     ) -> DocumentAnalysisResult:
         """Ingest, enhance, classify, OCR/VLM, validate checksums, redact PII & translate."""
         t0 = time.perf_counter()
@@ -3261,6 +3429,7 @@ class DocumentAIProcessor:
             domain=domain_clean,
             page_range=page_range,
             vlm_deadline=vlm_deadline,
+            force_auto_crop=force_auto_crop,
         )
         return self._finalize_extracted_to_result(
             t0=t0,
@@ -3292,6 +3461,7 @@ class DocumentAIProcessor:
         mt_stage: BaseMT | None = None,
         tts_stage: BaseTTS | None = None,
         vlm_deadline: float | None = None,
+        force_auto_crop: bool = True,
     ) -> DocumentAnalysisResult:
         """Process either a single document or a multi-document ZIP bundle cleanly."""
         if data.startswith(b"PK\x03\x04") and filename.lower().endswith(".zip"):
@@ -3335,6 +3505,7 @@ class DocumentAIProcessor:
             mt_stage=mt_stage,
             tts_stage=tts_stage,
             vlm_deadline=vlm_deadline,
+            force_auto_crop=force_auto_crop,
         )
 
 
@@ -4099,7 +4270,23 @@ _FIELD_ALIAS_MAP: dict[str, tuple[str, ...]] = {
     "cgst": ("cgst", "central gst"),
     "sgst": ("sgst", "state gst"),
     "hsn_code": ("hsn", "hsn/sac", "hsn code", "sac code"),
-    "full_name": ("name", "full name", "cardholder", "applicant", "patient", "taxpayer"),
+    "full_name": (
+        "name",
+        "full name",
+        "holder_name",
+        "holder name",
+        "cardholder",
+        "applicant",
+        "patient",
+        "taxpayer",
+    ),
+    "fathers_name": (
+        "father_name",
+        "father name",
+        "father's name",
+        "fathers name",
+        "father",
+    ),
     "patient_name": ("patient", "patient name", "name"),
     "doctor_name": ("doctor", "dr.", "physician", "consultant"),
     "clinic_name": ("clinic", "hospital", "phc", "medical centre"),
@@ -4107,7 +4294,7 @@ _FIELD_ALIAS_MAP: dict[str, tuple[str, ...]] = {
     "follow_up_date": ("follow up", "follow-up", "review", "next visit"),
     "pan_number": ("pan", "pan number", "permanent account number"),
     "aadhaar_number": ("aadhaar", "aadhar", "uid", "aadhaar number"),
-    "dob": ("dob", "date of birth", "birth date"),
+    "dob": ("dob", "date_of_birth", "date of birth", "birth date"),
     "dob_or_yob": ("dob", "yob", "date of birth", "year of birth"),
     "pin_code": ("pin", "pincode", "pin code", "postal code"),
     "ifsc_code": ("ifsc", "ifsc code"),
@@ -4435,6 +4622,9 @@ def _extract_field_from_analysis(
             line_kvs=line_kvs_cache,
         )
 
+    if matched_val is not None and is_field_label_echo(norm_name, matched_val):
+        matched_val = None
+        confidence = 0.0
     if matched_val is not None and redact_pii:
         matched_val = normalize_redacted_placeholders(redact_document_pii(matched_val)[0])
         snippet = normalize_redacted_placeholders(redact_document_pii(snippet)[0])
@@ -4505,6 +4695,7 @@ def extract_structured_schema(
     domain: str = "general",
     redact_pii: bool = False,
     page_range: str | None = None,
+    force_auto_crop: bool = True,
 ) -> dict[str, Any]:
     """Extract schema fields in RAM, auto-inferring the template when omitted or 'auto'."""
     t0 = time.perf_counter()
@@ -4556,6 +4747,7 @@ def extract_structured_schema(
         redact_pii=redact_pii,
         translate=False,
         generate_audio=False,
+        force_auto_crop=force_auto_crop,
     )
 
     auto_inferred_template = False
@@ -4607,6 +4799,8 @@ def extract_structured_schema(
         "extracted": extracted,
         "extracted_data": analysis.extracted_data,
         "missing_fields": analysis.missing_fields,
+        "missing_details": analysis.missing_details,
+        "clean_plain_text": analysis.clean_plain_text,
         "dropped_garbage_count": analysis.dropped_garbage_count,
         "low_dpi_note": analysis.low_dpi_note,
         "gpu_engine_used": analysis.gpu_engine_used,

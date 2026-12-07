@@ -512,6 +512,7 @@ export class VaaniApiClient {
       pillar: string;
       templateId?: string;
       extractedMarkdown?: string;
+      forceAutoCrop?: boolean;
       signal?: AbortSignal;
     },
   ): Promise<Record<string, unknown>> {
@@ -538,6 +539,7 @@ export class VaaniApiClient {
       fd.append('target_lang', opts.targetLang);
       fd.append('domain', opts.domain);
       fd.append('redact_pii', String(opts.redactPii));
+      fd.append('force_auto_crop', String(opts.forceAutoCrop ?? true));
       if (opts.templateId) {
         fd.append('template_id', opts.templateId);
       }
@@ -555,6 +557,7 @@ export class VaaniApiClient {
     fd.append('domain', opts.domain);
     fd.append('redact_pii', String(opts.redactPii));
     fd.append('translate', String(opts.translate));
+    fd.append('force_auto_crop', String(opts.forceAutoCrop ?? true));
     return this.requestJson('/v1/documents/process', { method: 'POST', body: fd, signal: opts.signal }, 95000);
   }
 
@@ -565,6 +568,7 @@ export class VaaniApiClient {
       domain: string;
       redactPii: boolean;
       translate: boolean;
+      forceAutoCrop?: boolean;
       signal?: AbortSignal;
     },
     onPage?: (pageEv: {
@@ -584,6 +588,7 @@ export class VaaniApiClient {
     fd.append('domain', opts.domain);
     fd.append('redact_pii', String(opts.redactPii));
     fd.append('translate', String(opts.translate));
+    fd.append('force_auto_crop', String(opts.forceAutoCrop ?? true));
 
     const parseSseBlock = (
       rawBlock: string,

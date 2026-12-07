@@ -831,6 +831,126 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.2.0-web)', () => {
     unmount();
   });
 
+  it('hides redundant legacy boxes on uploaded PAN Extract, supports Clean Text & Auto-Crop Retry', async () => {
+    localStorage.setItem(STORAGE_KEYS.backendWsOverride, 'wss://mock-rtx.trycloudflare.com');
+    let extractCall = 0;
+    let sawForceAutoCrop = '';
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = String(input);
+      if (url.includes('/runtime-config.json')) {
+        return new Response(JSON.stringify({ backend_ws_url: 'wss://mock-rtx.trycloudflare.com' }), { status: 200 });
+      }
+      if (url.includes('/health')) {
+        return new Response(JSON.stringify({ status: 'ok', platform_version: '2.2.0' }), { status: 200 });
+      }
+      if (url.includes('/api/v1/user/speech-preferences')) {
+        return new Response(JSON.stringify({ target_lang: 'hi' }), { status: 200 });
+      }
+      if (url.includes('/v1/documents/extract')) {
+        extractCall += 1;
+        if (init?.body instanceof FormData) {
+          sawForceAutoCrop = String(init.body.get('force_auto_crop') || '');
+        }
+        return new Response(
+          JSON.stringify(
+            extractCall === 1
+              ? {
+                  doc_category: 'ID_PAN',
+                  template_id: 'pan_card',
+                  fields_found: 4,
+                  fields_total: 5,
+                  extracted_data: {
+                    document_type: 'PAN Card',
+                    pan_number: 'GKEPD5429N',
+                    holder_name: 'SURUCHI DAS',
+                    date_of_birth: '01/02/1960',
+                  },
+                  missing_fields: ['father_name'],
+                  missing_details: [
+                    {
+                      field: 'father_name',
+                      label: 'Father Name',
+                      reason: "Father's Name could not be read reliably (label echoed or blurred). Try cropping closer to the card.",
+                    },
+                  ],
+                  clean_plain_text:
+                    'Document Category: ID PAN\nDocument Type: PAN Card\nPan Number: GKEPD5429N\nHolder Name: SURUCHI DAS\nDate Of Birth: 01/02/1960\nMissing Information: Father Name',
+                  dropped_garbage_count: 3,
+                  low_dpi_note: 'Auto-cropped document card cleanly (1240x2772 -> 1160x740).',
+                  field_details: [
+                    { name: 'pan_number', value: 'GKEPD5429N', found: true },
+                    { name: 'fathers_name', value: null, found: false },
+                  ],
+                  markdown: 'GKEPD5429N\nSURUCHI DAS\n01/02/1960',
+                }
+              : {
+                  doc_category: 'ID_PAN',
+                  template_id: 'pan_card',
+                  fields_found: 5,
+                  fields_total: 5,
+                  extracted_data: {
+                    document_type: 'PAN Card',
+                    pan_number: 'GKEPD5429N',
+                    holder_name: 'SURUCHI DAS',
+                    father_name: 'NANPI DAS',
+                    date_of_birth: '01/02/1960',
+                  },
+                  missing_fields: [],
+                  missing_details: [],
+                  clean_plain_text:
+                    'Document Category: ID PAN\nDocument Type: PAN Card\nPan Number: GKEPD5429N\nHolder Name: SURUCHI DAS\nFather Name: NANPI DAS\nDate Of Birth: 01/02/1960',
+                  dropped_garbage_count: 2,
+                  markdown: 'GKEPD5429N\nSURUCHI DAS\nNANPI DAS\n01/02/1960',
+                },
+          ),
+          { status: 200 },
+        );
+      }
+      return new Response('{}', { status: 200 });
+    });
+
+    const { container, unmount } = renderAt('/products/document-ai');
+    await waitFor(() => {
+      expect(screen.getByText(/Live AI Ready/i)).toBeInTheDocument();
+    });
+
+    const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement;
+    const phoneShot = new File([new Uint8Array([137, 80, 78, 71])], 'Screenshot_pan.png', { type: 'image/png' });
+    fireEvent.change(fileInput, { target: { files: [phoneShot] } });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('doc-structured-extract-card').textContent).toContain('SURUCHI DAS');
+    });
+
+    // Redundant legacy boxes & raw markdown source textarea MUST NOT render on uploaded Extract
+    expect(screen.queryByTestId('doc-output-editor')).not.toBeInTheDocument();
+    expect(screen.queryByText(/EXTRACTED RAW MARKDOWN/i)).not.toBeInTheDocument();
+    expect(document.body.textContent).not.toContain('###');
+    expect(document.body.textContent).not.toContain('**');
+    expect(document.body.textContent).not.toContain('Father Name: Father');
+
+    // Verify missing_details + Clean Text tab
+    expect(screen.getByTestId('doc-missing-fields-panel').textContent).toContain(
+      "Father's Name could not be read reliably",
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Clean Text' }));
+    const cleanPre = screen.getByTestId('doc-clean-plain-text');
+    expect(cleanPre.textContent).toContain('Holder Name: SURUCHI DAS');
+    expect(cleanPre.textContent).not.toContain('###');
+    expect(cleanPre.textContent).not.toContain('**');
+
+    // Trigger Auto-Crop & Retry and verify force_auto_crop & NANPI DAS update
+    fireEvent.click(screen.getByRole('button', { name: /Auto-Crop & Retry/i }));
+    await waitFor(() => {
+      expect(screen.getByTestId('doc-structured-extract-card').textContent).toContain('NANPI DAS');
+    });
+    expect(sawForceAutoCrop).toBe('true');
+
+    fetchSpy.mockRestore();
+    localStorage.clear();
+    unmount();
+  });
+
   it('renders non-hospital Logistics Dispatch graph nodes and allows dynamic domain selection on Voice Agents', async () => {
     let sentDomain = '';
     localStorage.setItem(STORAGE_KEYS.backendWsOverride, 'wss://mock-rtx.trycloudflare.com');

@@ -443,21 +443,61 @@ export function mapBackendFieldsToBBox(
     });
   }
 
+  const cleanData =
+    res.extracted_data && typeof res.extracted_data === 'object'
+      ? (res.extracted_data as Record<string, unknown>)
+      : null;
+
+  const lookupCleanAlias = (fieldKey: string): string | null => {
+    if (!cleanData) return null;
+    const norm = fieldKey.toLowerCase();
+    const aliasCandidates: Record<string, string[]> = {
+      fathers_name: ['father_name', 'fathers_name'],
+      father_name: ['father_name', 'fathers_name'],
+      full_name: ['holder_name', 'full_name', 'patient_name'],
+      dob: ['date_of_birth', 'dob'],
+      date_of_birth: ['date_of_birth', 'dob'],
+      pan_number: ['pan_number'],
+    };
+    const keysToTry = aliasCandidates[norm] ?? [norm];
+    for (const k of keysToTry) {
+      const val = cleanData[k];
+      if (val !== null && val !== undefined && String(val).trim() !== '') {
+        return String(val).trim();
+      }
+    }
+    return null;
+  };
+
+  const hasPan = Boolean(cleanData?.pan_number);
+  const ignoredDupKeys = new Set(['field', 'value', 'label', 'bbox', 'page', 'confidence']);
+  if (hasPan) ignoredDupKeys.add('id');
+
   const fieldDetails = Array.isArray(res.field_details) ? (res.field_details as Array<Record<string, unknown>>) : null;
   if (fieldDetails && fieldDetails.length > 0) {
-    return fieldDetails.slice(0, 8).map((item, idx) => {
-      const rect = toCssBoxRect(item.bbox, boxes[idx % boxes.length]);
-      return {
-        id: fallbackFields[idx]?.id || `field_${idx}`,
-        label: String(item.name || `Field ${idx + 1}`).replace(/_/g, ' '),
-        value: item.value !== null && item.value !== undefined && String(item.value).trim() ? String(item.value) : 'null (absent)',
-        confidence: Number(item.confidence ?? (item.found ? 0.94 : 0.0)),
-        checksumBadge: item.found ? 'Schema Grounded ✓' : undefined,
-        page: Number(item.page ?? 1),
-        hasRealCoords: rect.hasRealCoords,
-        box: rect.box,
-      };
-    });
+    return fieldDetails
+      .filter((item) => !ignoredDupKeys.has(String(item.name || '').toLowerCase()))
+      .slice(0, 8)
+      .map((item, idx) => {
+        const fieldName = String(item.name || `Field ${idx + 1}`);
+        const fallbackVal = lookupCleanAlias(fieldName);
+        const resolvedVal =
+          item.value !== null && item.value !== undefined && String(item.value).trim()
+            ? String(item.value)
+            : fallbackVal ?? 'null (absent)';
+        const isPresent = Boolean(item.found || (fallbackVal && fallbackVal.length > 0));
+        const rect = toCssBoxRect(item.bbox, boxes[idx % boxes.length]);
+        return {
+          id: fallbackFields[idx]?.id || `field_${idx}`,
+          label: fieldName.replace(/_/g, ' '),
+          value: resolvedVal,
+          confidence: Number(item.confidence ?? (isPresent ? 0.94 : 0.0)),
+          checksumBadge: isPresent ? 'Schema Grounded ✓' : undefined,
+          page: Number(item.page ?? 1),
+          hasRealCoords: rect.hasRealCoords,
+          box: rect.box,
+        };
+      });
   }
 
   const bboxes = Array.isArray(res.bounding_boxes) ? (res.bounding_boxes as Array<Record<string, unknown>>) : [];
@@ -472,6 +512,7 @@ export function mapBackendFieldsToBBox(
   ) as Record<string, unknown> | null;
   if (rawFields && Object.keys(rawFields).length > 0) {
     return Object.entries(rawFields)
+      .filter(([k]) => !ignoredDupKeys.has(k.toLowerCase()))
       .slice(0, 8)
       .map(([k, v], idx) => {
         const valStr = String(v ?? 'null');
@@ -576,11 +617,11 @@ export function buildPreviewPillarOutput(
         : sample.translatedHi;
   if (pillar === 'extract') {
     const schemaSummary = activeFields
-      .map((f) => `- **${f.label}**: ${f.value} (${Math.round(f.confidence * 100)}%)`)
+      .map((f) => `${f.label}: ${f.value} (${Math.round(f.confidence * 100)}%)`)
       .join('\n');
     return {
       banner: `Schema Extraction (${sample.templateId}) · ${activeFields.length}/${activeFields.length} grounded fields · Null on absent ✓`,
-      mdOut: `### Extracted Schema (${sample.templateId})\n${schemaSummary}\n\n---\n${nativeTx}`,
+      mdOut: `Extracted Schema (${sample.templateId})\n${schemaSummary}\n\n${nativeTx}`,
       fields: activeFields,
     };
   }
@@ -588,14 +629,14 @@ export function buildPreviewPillarOutput(
     const cls = sample.classification;
     return {
       banner: `Classified as ${cls.predictedType} (${Math.round(cls.confidence * 100)}% confidence) · Signals: ${cls.signals.join(', ')}`,
-      mdOut: `### Classification Verdict: \`${cls.predictedType}\` (${Math.round(cls.confidence * 100)}%)\n**Reasoning:** ${cls.reasoning}\n**Matched Signals:** ${cls.signals.join(', ')}\n\n${extractedMd}`,
+      mdOut: `Classification Verdict: ${cls.predictedType} (${Math.round(cls.confidence * 100)}%)\nReasoning: ${cls.reasoning}\nMatched Signals: ${cls.signals.join(', ')}\n\n${extractedMd}`,
       fields: activeFields,
     };
   }
   if (pillar === 'split') {
     return {
       banner: `Split Bundle Complete · 2 logical segments detected (0 B stored on server)`,
-      mdOut: `### Multi-Document Bundle Split (2 Segments)\n1. **Page 1 — ${sample.classification.predictedType}** (${Math.round(sample.classification.confidence * 100)}%)\n   - Summary: ${activeFields[0]?.value} · ${activeFields[4]?.value || activeFields[2]?.value}\n2. **Supporting Annexure / Fee Receipt** (92%)\n   - Tax / Total Reconciliation Checked ✓`,
+      mdOut: `Multi-Document Bundle Split (2 Segments)\n1. Page 1 — ${sample.classification.predictedType} (${Math.round(sample.classification.confidence * 100)}%)\nSummary: ${activeFields[0]?.value} · ${activeFields[4]?.value || activeFields[2]?.value}\n2. Supporting Annexure / Fee Receipt (92%)\nTax / Total Reconciliation Checked ✓`,
       fields: activeFields,
     };
   }

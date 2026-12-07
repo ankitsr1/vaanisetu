@@ -342,6 +342,7 @@ def create_document_ai_router(
         redact_pii: Annotated[bool, Form()] = False,
         translate: Annotated[bool, Form()] = False,
         generate_audio: Annotated[bool, Form()] = False,
+        force_auto_crop: Annotated[bool, Form()] = True,
     ) -> dict[str, Any]:
         _guard_http(request, route_class="heavy_doc")
         fmt_norm = output_format.strip().lower()
@@ -377,6 +378,7 @@ def create_document_ai_router(
                             mt_stage=rt.mt,
                             tts_stage=rt.tts,
                             vlm_deadline=zip_vlm_deadline,
+                            force_auto_crop=force_auto_crop,
                         )
                         return sub_res.to_dict(output_format=fmt_norm)
 
@@ -402,6 +404,7 @@ def create_document_ai_router(
                     generate_audio=generate_audio,
                     mt_stage=rt.mt,
                     tts_stage=rt.tts,
+                    force_auto_crop=force_auto_crop,
                 )
         except DocumentValidationError as exc:
             raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
@@ -422,6 +425,7 @@ def create_document_ai_router(
         redact_pii: Annotated[bool, Form()] = False,
         translate: Annotated[bool, Form()] = False,
         generate_audio: Annotated[bool, Form()] = False,
+        force_auto_crop: Annotated[bool, Form()] = True,
     ) -> StreamingResponse:
         """Stream progressive SSE events (page previews <200ms + final full payload) in RAM."""
         _guard_http(request, route_class="heavy_doc")
@@ -559,6 +563,7 @@ def create_document_ai_router(
                                     mt_stage=rt.mt,
                                     tts_stage=rt.tts,
                                     vlm_deadline=zip_vlm_deadline,
+                                    force_auto_crop=force_auto_crop,
                                 )
                                 sub_dict = sub_res.to_dict(output_format=fmt_norm)
                                 previews = sub_dict.get("page_previews") or []
@@ -607,6 +612,7 @@ def create_document_ai_router(
                                 generate_audio=generate_audio,
                                 mt_stage=rt.mt,
                                 tts_stage=rt.tts,
+                                force_auto_crop=force_auto_crop,
                             )
                             res_dict = res.to_dict(output_format=fmt_norm)
                             previews = res_dict.get("page_previews") or []
@@ -685,6 +691,7 @@ def create_document_ai_router(
         domain: Annotated[str, Form()] = "general",
         page_range: Annotated[str, Form()] = "",
         redact_pii: Annotated[bool, Form()] = False,
+        force_auto_crop: Annotated[bool, Form()] = True,
     ) -> dict[str, Any]:
         _guard_http(request)
         raw_bytes = await _read_upload_limited(file)
@@ -704,6 +711,7 @@ def create_document_ai_router(
                     domain=domain,
                     redact_pii=redact_pii,
                     page_range=page_range or None,
+                    force_auto_crop=force_auto_crop,
                 )
         except DocumentValidationError as exc:
             raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc

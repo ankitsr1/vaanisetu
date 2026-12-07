@@ -3,7 +3,7 @@ import { Download, FileUp, Loader2, MessageSquare, Sparkles, Square, Volume2, X 
 import { LanguageMeta } from '../../data/languages';
 import { usePlatform } from '../../context/usePlatform';
 import { DEFAULT_PUBLIC_API_HTTP } from '../../lib/runtimeOrigin';
-import { DocStructuredExtractCard } from './DocStructuredExtractCard';
+import { DocStructuredExtractCard, MissingFieldDetail } from './DocStructuredExtractCard';
 
 export interface DocBBoxField {
   id: string;
@@ -45,8 +45,12 @@ interface DocResultAndExportPanelProps {
   documentType: string;
   extractedData: Record<string, unknown>;
   missingFields: string[];
+  missingDetails?: MissingFieldDetail[];
+  cleanPlainText?: string;
   droppedGarbageCount: number;
   lowDpiNote?: string | null;
+  isUploadedFile?: boolean;
+  onAutoCropRescan?: () => void;
 }
 
 export const DocResultAndExportPanel: React.FC<DocResultAndExportPanelProps> = ({
@@ -78,11 +82,16 @@ export const DocResultAndExportPanel: React.FC<DocResultAndExportPanelProps> = (
   documentType,
   extractedData,
   missingFields,
+  missingDetails = [],
+  cleanPlainText,
   droppedGarbageCount,
   lowDpiNote,
+  isUploadedFile = false,
+  onAutoCropRescan,
 }) => {
   const { backendHttp, backendStatus, refreshKV } = usePlatform();
   const apiBase = backendHttp || DEFAULT_PUBLIC_API_HTTP;
+  const hideLegacyExtractBoxes = Boolean(isUploadedFile && pillar === 'extract');
   const gpuOfflineMsg =
     backendStatus === 'connecting'
       ? 'Connecting to your Laptop RTX 4060 GPU daemon... Live GLM-OCR & 15–30 DPI extraction will unlock once linked.'
@@ -152,88 +161,95 @@ export const DocResultAndExportPanel: React.FC<DocResultAndExportPanelProps> = (
           gpuOnline={backendStatus === 'live'}
           gpuMessage={gpuOfflineMsg}
           onRetryGpu={() => void refreshKV(true)}
+          onAutoCropRescan={onAutoCropRescan}
           documentType={documentType}
           extractedData={extractedData}
           missingFields={missingFields}
+          missingDetails={missingDetails}
+          cleanPlainText={cleanPlainText}
           droppedGarbageCount={droppedGarbageCount}
           lowDpiNote={lowDpiNote}
           redacted={redactPii}
         />
 
-        {/* Interactive Synchronized Field Chips */}
-        <div className="mb-4 grid gap-2 sm:grid-cols-2">
-          {fields.map((f) => {
-            const isAct = f.id === activeFieldId;
-            return (
-              <div
-                key={f.id}
-                onClick={() => setActiveFieldId(f.id)}
-                className="cursor-pointer rounded-xl border p-2.5 transition-[transform,border-color,box-shadow,opacity]"
-                style={{
-                  backgroundColor: isAct ? 'var(--brand-saffron-soft)' : 'var(--bg-subtle)',
-                  borderColor: isAct ? 'var(--brand-saffron)' : 'var(--border-hairline)',
-                }}
-              >
-                <div className="flex items-center justify-between text-[11px] font-bold" style={{ color: 'var(--ink-muted)' }}>
-                  <span>{f.label}</span>
-                  <span className="font-mono-tabular" style={{ color: 'var(--brand-emerald)' }}>
-                    {Math.round(f.confidence * 100)}%
-                  </span>
-                </div>
-                <textarea
-                  aria-label={`Edit ${f.label}`}
-                  value={f.value}
-                  rows={2}
-                  onChange={(e) =>
-                    setFields((prev) => prev.map((x) => (x.id === f.id ? { ...x, value: e.target.value } : x)))
-                  }
-                  className="mt-1 w-full resize-none whitespace-normal break-words bg-transparent text-xs font-bold leading-snug focus:outline-none"
-                  style={{ color: 'var(--ink-primary)' }}
-                />
-                {f.checksumBadge && (
-                  <div className="mt-1 text-[10px] font-bold" style={{ color: 'var(--brand-emerald)' }}>
-                    {f.checksumBadge}
+        {!hideLegacyExtractBoxes && (
+          <>
+            {/* Interactive Synchronized Field Chips */}
+            <div className="mb-4 grid gap-2 sm:grid-cols-2">
+              {fields.map((f) => {
+                const isAct = f.id === activeFieldId;
+                return (
+                  <div
+                    key={f.id}
+                    onClick={() => setActiveFieldId(f.id)}
+                    className="cursor-pointer rounded-xl border p-2.5 transition-[transform,border-color,box-shadow,opacity]"
+                    style={{
+                      backgroundColor: isAct ? 'var(--brand-saffron-soft)' : 'var(--bg-subtle)',
+                      borderColor: isAct ? 'var(--brand-saffron)' : 'var(--border-hairline)',
+                    }}
+                  >
+                    <div className="flex items-center justify-between text-[11px] font-bold" style={{ color: 'var(--ink-muted)' }}>
+                      <span>{f.label}</span>
+                      <span className="font-mono-tabular" style={{ color: 'var(--brand-emerald)' }}>
+                        {Math.round(f.confidence * 100)}%
+                      </span>
+                    </div>
+                    <textarea
+                      aria-label={`Edit ${f.label}`}
+                      value={f.value}
+                      rows={2}
+                      onChange={(e) =>
+                        setFields((prev) => prev.map((x) => (x.id === f.id ? { ...x, value: e.target.value } : x)))
+                      }
+                      className="mt-1 w-full resize-none whitespace-normal break-words bg-transparent text-xs font-bold leading-snug focus:outline-none"
+                      style={{ color: 'var(--ink-primary)' }}
+                    />
+                    {f.checksumBadge && (
+                      <div className="mt-1 text-[10px] font-bold" style={{ color: 'var(--brand-emerald)' }}>
+                        {f.checksumBadge}
+                      </div>
+                    )}
                   </div>
-                )}
-              </div>
-            );
-          })}
-        </div>
+                );
+              })}
+            </div>
 
-        {/* Translated / Pillar Output Card */}
-        <div className="mb-4 rounded-2xl border p-4" style={{ background: 'var(--bg-subtle)', borderColor: 'var(--border-hairline)' }}>
-          <div className="mb-1.5 flex items-center justify-between">
-            <span className="text-[11px] font-extrabold uppercase tracking-wider" style={{ color: 'var(--brand-emerald)' }}>
-              {pillar === 'extract' && !translateDoc
-                ? 'Extracted Raw Markdown (Source)'
-                : pillar !== 'parse'
-                  ? `${pillar.toUpperCase()} Output (${tgtMeta.nativeName})`
-                  : translateDoc
-                    ? `Translated Output (${tgtMeta.nativeName})`
-                    : 'Parsed Original Text'}
-            </span>
-            <span className="font-mono-tabular text-[11px]" style={{ color: 'var(--ink-muted)' }}>
-              Null on absent fields ✓
-            </span>
-          </div>
-          <textarea
-            aria-label="Editable document output"
-            data-testid="doc-output-editor"
-            value={
-              pillar === 'translate' || ((pillar !== 'extract' || Boolean(translatedMd)) && (pillar !== 'parse' || translateDoc))
-                ? translatedMd
-                : extractedMd
-            }
-            onChange={(e) =>
-              pillar === 'translate' || ((pillar !== 'extract' || Boolean(translatedMd)) && (pillar !== 'parse' || translateDoc))
-                ? setTranslatedMd(e.target.value)
-                : setExtractedMd(e.target.value)
-            }
-            rows={5}
-            className="indic-safe scrollbar-sleek min-h-[160px] max-h-[340px] w-full resize-y bg-transparent text-sm focus:outline-none"
-            style={{ color: 'var(--ink-primary)', direction: tgtMeta.rtl ? 'rtl' : 'ltr' }}
-          />
-        </div>
+            {/* Translated / Pillar Output Card */}
+            <div className="mb-4 rounded-2xl border p-4" style={{ background: 'var(--bg-subtle)', borderColor: 'var(--border-hairline)' }}>
+              <div className="mb-1.5 flex items-center justify-between">
+                <span className="text-[11px] font-extrabold uppercase tracking-wider" style={{ color: 'var(--brand-emerald)' }}>
+                  {pillar === 'extract' && !translateDoc
+                    ? 'Extracted Clean Summary'
+                    : pillar !== 'parse'
+                      ? `${pillar.toUpperCase()} Output (${tgtMeta.nativeName})`
+                      : translateDoc
+                        ? `Translated Output (${tgtMeta.nativeName})`
+                        : 'Parsed Original Text'}
+                </span>
+                <span className="font-mono-tabular text-[11px]" style={{ color: 'var(--ink-muted)' }}>
+                  Null on absent fields ✓
+                </span>
+              </div>
+              <textarea
+                aria-label="Editable document output"
+                data-testid="doc-output-editor"
+                value={
+                  pillar === 'translate' || ((pillar !== 'extract' || Boolean(translatedMd)) && (pillar !== 'parse' || translateDoc))
+                    ? translatedMd
+                    : extractedMd
+                }
+                onChange={(e) =>
+                  pillar === 'translate' || ((pillar !== 'extract' || Boolean(translatedMd)) && (pillar !== 'parse' || translateDoc))
+                    ? setTranslatedMd(e.target.value)
+                    : setExtractedMd(e.target.value)
+                }
+                rows={5}
+                className="indic-safe scrollbar-sleek min-h-[160px] max-h-[340px] w-full resize-y bg-transparent text-sm focus:outline-none"
+                style={{ color: 'var(--ink-primary)', direction: tgtMeta.rtl ? 'rtl' : 'ltr' }}
+              />
+            </div>
+          </>
+        )}
 
         {/* Ask This Document (Grounded Q&A) */}
         <div className="mb-4 flex gap-2">

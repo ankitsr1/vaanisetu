@@ -5,6 +5,7 @@ import { usePlatform } from '../context/usePlatform';
 import { isAbortError } from '../lib/apiClient';
 import { preprocessImageForOcr } from '../lib/imagePreprocess';
 import { DocBBoxField, DocResultAndExportPanel } from '../components/doc/DocResultAndExportPanel';
+import { MissingFieldDetail } from '../components/doc/DocStructuredExtractCard';
 import {
   DOC_SAMPLES,
   DocPillar,
@@ -87,6 +88,8 @@ export const DocumentAiPage: React.FC = () => {
     documentType: string;
     extractedData: Record<string, unknown>;
     missingFields: string[];
+    missingDetails: MissingFieldDetail[];
+    cleanPlainText: string;
     droppedGarbageCount: number;
     lowDpiNote: string | null;
   } | null>(null);
@@ -304,6 +307,14 @@ export const DocumentAiPage: React.FC = () => {
         : Object.entries((res.extracted as Record<string, unknown>) || {})
             .filter(([, val]) => val === null || val === undefined || String(val).trim() === '')
             .map(([k]) => k);
+      const rawMissingDetails: MissingFieldDetail[] = Array.isArray(res.missing_details)
+        ? (res.missing_details as Array<Record<string, unknown>>).map((item) => ({
+            field: String(item.field || ''),
+            label: String(item.label || String(item.field || '').replace(/_/g, ' ')),
+            reason: String(item.reason || 'Not clearly legible in this image.'),
+          }))
+        : [];
+      const rawCleanPlainText = typeof res.clean_plain_text === 'string' ? res.clean_plain_text : '';
       const iq = res.image_quality as Record<string, unknown> | undefined;
       const resolvedLowDpiNote =
         typeof res.low_dpi_note === 'string' && res.low_dpi_note.trim()
@@ -319,6 +330,8 @@ export const DocumentAiPage: React.FC = () => {
           ),
           extractedData: rawCleanData,
           missingFields: rawMissingFields,
+          missingDetails: rawMissingDetails,
+          cleanPlainText: rawCleanPlainText,
           droppedGarbageCount: Number(res.dropped_garbage_count ?? 0),
           lowDpiNote: resolvedLowDpiNote,
         });
@@ -328,9 +341,9 @@ export const DocumentAiPage: React.FC = () => {
         const schemaEntries = Object.entries((res.extracted as Record<string, unknown>) || {});
         const kvEntries = Object.entries(rawCleanData);
         const displayEntries = kvEntries.length > 0 ? kvEntries : schemaEntries;
-        const mdFromRes = String(res.markdown || curExtracted);
+        const mdFromRes = String(res.markdown || rawCleanPlainText || curExtracted);
         const summary = displayEntries
-          .map(([k, v]) => `- **${k}**: ${v === null ? 'null' : String(v)}`)
+          .map(([k, v]) => `${k.replace(/_/g, ' ')}: ${v === null ? 'Not Found' : String(v)}`)
           .join('\n');
         const foundCount = Number(res.fields_found ?? kvEntries.length);
         const totalCount = Number(res.fields_total ?? Math.max(displayEntries.length, foundCount));
@@ -338,7 +351,7 @@ export const DocumentAiPage: React.FC = () => {
         setPillarBanner(banner);
         updateExtractedMd(mdFromRes, sigArg);
         updateTranslatedMd(
-          summary ? `### Extracted Data (${String(res.template_id || resolvedTpl || sample.templateId)})\n${summary}\n\n---\n${mdFromRes}` : mdFromRes,
+          rawCleanPlainText || (summary ? `Extracted Data (${String(res.template_id || resolvedTpl || sample.templateId)})\n${summary}` : mdFromRes),
           sigArg,
           targetPillar,
         );
@@ -353,13 +366,13 @@ export const DocumentAiPage: React.FC = () => {
         const scores = Array.isArray(res.scores)
           ? (res.scores as Array<{ type?: string; confidence?: number }>)
               .slice(0, 4)
-              .map((s) => `- \`${s.type}\`: ${Math.round(Number(s.confidence ?? 0) * 100)}%`)
+              .map((s) => `${s.type}: ${Math.round(Number(s.confidence ?? 0) * 100)}%`)
               .join('\n')
           : '';
         const banner = `Classified: ${pred} (${confPct}% confidence)${signals ? ` · Signals: ${signals}` : ''}`;
         setPillarBanner(banner);
         updateTranslatedMd(
-          `### Classification Verdict: \`${pred}\` (${confPct}%)\n**Reasoning:** ${reason}\n\n${scores ? `**Top Scores:**\n${scores}\n\n` : ''}${curExtracted}`,
+          `Classification Verdict: ${pred} (${confPct}%)\nReasoning: ${reason}\n\n${scores ? `Top Scores:\n${scores}\n\n` : ''}${curExtracted}`,
           sigArg,
           targetPillar,
         );
@@ -372,13 +385,13 @@ export const DocumentAiPage: React.FC = () => {
         const segList = segs
           .map(
             (s, idx) =>
-              `${idx + 1}. **${String(s.document_type || s.doc_type || 'document')}** (Pages ${String(s.start_page ?? 1)}–${String(s.end_page ?? 1)} · ${Math.round(Number(s.confidence ?? 0.95) * 100)}%)\n   - ${String(s.summary || s.reasoning || s.preview_text || '')}`,
+              `${idx + 1}. ${String(s.document_type || s.doc_type || 'document')} (Pages ${String(s.start_page ?? 1)}–${String(s.end_page ?? 1)} · ${Math.round(Number(s.confidence ?? 0.95) * 100)}%)\n   ${String(s.summary || s.reasoning || s.preview_text || '')}`,
           )
           .join('\n');
         const banner = `Split Bundle Complete · ${segCount} segment${segCount === 1 ? '' : 's'} detected (${String(res.total_pages ?? 1)} page(s))`;
         setPillarBanner(banner);
         updateTranslatedMd(
-          segList ? `### Logical Document Segments (${segCount})\n${segList}` : String(res.markdown || curExtracted),
+          segList ? `Logical Document Segments (${segCount})\n${segList}` : String(res.markdown || curExtracted),
           sigArg,
           targetPillar,
         );
@@ -440,6 +453,7 @@ export const DocumentAiPage: React.FC = () => {
             pillar,
             templateId: detectedTemplateId || 'auto',
             extractedMarkdown: mdStateRef.current.extracted,
+            forceAutoCrop: true,
             signal: ctrl.signal,
           })
           .then((res) => {
@@ -511,7 +525,7 @@ export const DocumentAiPage: React.FC = () => {
     translateDoc,
   ]);
 
-  const executePillar = async (nextPillar: DocPillar, overrideFile?: File | null) => {
+  const executePillar = async (nextPillar: DocPillar, overrideFile?: File | null, forceAutoCrop = true) => {
     activeDocReqRef.current?.abort();
     const reqCtrl = new AbortController();
     activeDocReqRef.current = reqCtrl;
@@ -541,6 +555,7 @@ export const DocumentAiPage: React.FC = () => {
                 domain: 'general',
                 redactPii,
                 translate: translateDoc,
+                forceAutoCrop,
                 signal: reqCtrl.signal,
               },
               (pageEv) => {
@@ -583,6 +598,7 @@ export const DocumentAiPage: React.FC = () => {
                 pillar: nextPillar,
                 templateId: fileToSend ? detectedTemplateId || 'auto' : sample.templateId,
                 extractedMarkdown: textPayload,
+                forceAutoCrop,
                 signal: reqCtrl.signal,
               },
             );
@@ -1016,10 +1032,14 @@ export const DocumentAiPage: React.FC = () => {
 
           <div
             data-testid="doc-bbox-stage"
-            className="relative overflow-hidden rounded-2xl border bg-white p-5 text-slate-900"
-            style={{ borderColor: 'var(--border-strong)' }}
+            className="relative overflow-hidden rounded-2xl border p-5"
+            style={{
+              backgroundColor: 'var(--bg-surface-solid)',
+              color: 'var(--ink-primary)',
+              borderColor: 'var(--border-strong)',
+            }}
           >
-            <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-xs font-extrabold tracking-wide text-[#14244B]">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-xs font-extrabold tracking-wide" style={{ color: 'var(--brand-indigo)' }}>
               <span>{lastFile ? `UPLOADED DOCUMENT · ${lastFile.name.toUpperCase()}` : activeSample.title}</span>
               {docBadges.length > 0 && (
                 <div className="flex flex-wrap gap-1.5">
@@ -1037,7 +1057,10 @@ export const DocumentAiPage: React.FC = () => {
             </div>
 
             {pagePreviewUrl && (
-              <div className="mb-3 flex justify-center overflow-hidden rounded-xl border border-slate-200 bg-slate-50 p-1">
+              <div
+                className="mb-3 flex justify-center overflow-hidden rounded-xl border p-1"
+                style={{ borderColor: 'var(--border-hairline)', backgroundColor: 'var(--bg-subtle)' }}
+              >
                 <div className="relative inline-block max-w-full">
                   <img
                     src={pagePreviewUrl}
@@ -1187,6 +1210,12 @@ export const DocumentAiPage: React.FC = () => {
           missingFields={
             lastFile && cleanExtractMeta?.fileSig === fileSig ? cleanExtractMeta.missingFields : []
           }
+          missingDetails={
+            lastFile && cleanExtractMeta?.fileSig === fileSig ? cleanExtractMeta.missingDetails : []
+          }
+          cleanPlainText={
+            lastFile && cleanExtractMeta?.fileSig === fileSig ? cleanExtractMeta.cleanPlainText : ''
+          }
           droppedGarbageCount={
             lastFile && cleanExtractMeta?.fileSig === fileSig
               ? cleanExtractMeta.droppedGarbageCount
@@ -1195,6 +1224,8 @@ export const DocumentAiPage: React.FC = () => {
           lowDpiNote={
             lastFile && cleanExtractMeta?.fileSig === fileSig ? cleanExtractMeta.lowDpiNote : null
           }
+          isUploadedFile={Boolean(lastFile)}
+          onAutoCropRescan={lastFile ? () => void executePillar(pillar, lastFile, true) : undefined}
         />
       </div>
     </div>

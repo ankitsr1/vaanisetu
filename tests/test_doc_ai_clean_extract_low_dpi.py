@@ -7,17 +7,22 @@ import json
 
 import cv2
 import numpy as np
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from PIL import Image, ImageDraw, ImageFont
 
+from backend.api.document_ai import create_document_ai_router
 from backend.api.ws_stream import create_app
 from backend.pipeline.doc_clean_extractor import (
+    auto_crop_document_card,
     extract_clean_key_values,
+    is_field_label_echo,
     is_garbled_ocr_token,
+    merge_vlm_extracted_fields,
     normalize_ocr_line,
     prepare_low_dpi_image,
 )
-from backend.pipeline.document_ai import DocumentAIProcessor
+from backend.pipeline.document_ai import DocumentAIProcessor, extract_structured_schema
 from backend.pipeline.interfaces import BaseMT
 from backend.pipeline.local_rtx_profile import build_mock_runtime
 
@@ -296,3 +301,199 @@ def test_synthetic_15_and_30_dpi_image_enhancement_and_honest_tiny_stress() -> N
     for bad in ("fAHTOT", "/e", "RHRCPR"):
         assert bad not in tiny_res.raw_text
         assert bad not in json.dumps(tiny_res.extracted_data)
+
+
+def test_label_echo_blocked_and_id_pan_locked_with_clean_plain_text() -> None:
+    """Printed labels like Father's Name & duplicate id keys must never pollute extracted_data."""
+    base = extract_clean_key_values(
+        [
+            {"text": "INCOME TAX DEPARTMENT", "confidence": 0.96},
+            {"text": "GOVT. OF INDIA", "confidence": 0.95},
+            {"text": "GKEPD5429N", "confidence": 0.98},
+            {"text": "SURUCHI DAS", "confidence": 0.94},
+            {"text": "Father's Name", "confidence": 0.92},
+            {"text": "01/02/1960", "confidence": 0.95},
+        ],
+        doc_type_hint="ID_PASSPORT_DL",
+    )
+    assert is_field_label_echo("father_name", "Father's Name") is True
+    assert is_field_label_echo("document_type", "INCOME TAX DEPARTMENT") is True
+
+    merged = merge_vlm_extracted_fields(
+        base,
+        {
+            "document_type": "INCOME TAX DEPARTMENT",
+            "issuing_authority": "GOVT. OF INDIA",
+            "pan_number": "GKEPD5429N",
+            "holder_name": "SURUCHI DAS",
+            "father_name": "Father's Name",
+            "fathers_name": "Father's Name",
+            "date_of_birth": "01/02/1960",
+            "id": "GKEPD5429N",
+        },
+    )
+    assert merged.document_type == "ID_PAN"
+    assert merged.extracted_data["document_type"] == "PAN Card"
+    assert "id" not in merged.extracted_data
+    assert "father_name" not in merged.extracted_data
+    assert "fathers_name" not in merged.extracted_data
+    assert "father_name" in merged.missing_fields
+    assert any(d["field"] == "father_name" for d in merged.missing_details)
+    assert merged.rejected_label_echo_count >= 1
+    for sym in ("#", "*", "---", "`"):
+        assert sym not in merged.clean_plain_text
+
+    # Also verify full extract_structured_schema contract with echo-heavy mock VLM
+    def _echo_vlm(_img: Image.Image, _cat: str) -> dict[str, object]:
+        return {
+            "engine_used": "glm_ocr_http",
+            "text": "INCOME TAX DEPARTMENT\nGOVT. OF INDIA\nGKEPD5429N\nSURUCHI DAS\n01/02/1960",
+            "vlm_fields": {
+                "document_type": "INCOME TAX DEPARTMENT",
+                "pan_number": "GKEPD5429N",
+                "holder_name": "SURUCHI DAS",
+                "father_name": "Father's Name",
+                "date_of_birth": "01/02/1960",
+                "id": "GKEPD5429N",
+            },
+        }
+
+    proc = DocumentAIProcessor(vlm_caller=_echo_vlm)
+    png_bytes = _make_pan_card_png(width=1200, height=760, dpi=150, father="Father's Name")
+    res = extract_structured_schema(
+        proc, data=png_bytes, filename="echo_pan.png", template_id="auto"
+    )
+    assert res["doc_category"] == "ID_PAN"
+    assert res["template_id"] == "pan_card"
+    assert "Father's Name" not in json.dumps(res["extracted_data"])
+    assert "id" not in res["extracted_data"]
+    assert "father_name" in res["missing_fields"]
+    assert any(d["field"] == "father_name" for d in res["missing_details"])
+    for sym in ("#", "*", "---", "`"):
+        assert sym not in str(res["clean_plain_text"])
+
+
+def test_mobile_letterbox_phone_screenshot_auto_crop_and_http_extract() -> None:
+    """1240x2772 phone screenshots with dark bars must auto-crop tightly BEFORE VLM/OCR."""
+    # Construct 1240x2772 phone gallery screenshot with dark bars & phone watermark
+    canvas = Image.new("RGB", (1240, 2772), color=(4, 6, 10))
+    draw_bar = ImageDraw.Draw(canvas)
+    font_wm = ImageFont.load_default(size=32)
+    draw_bar.text((90, 2100), "REDMI NOTE 5 PRO", fill=(210, 210, 210), font=font_wm)
+
+    card_png = _make_pan_card_png(width=1160, height=740, dpi=150)
+    with Image.open(io.BytesIO(card_png)) as card_img:
+        canvas.paste(card_img.convert("RGB"), (40, 960))
+
+    shot_buf = io.BytesIO()
+    canvas.save(shot_buf, format="PNG")
+    shot_bytes = shot_buf.getvalue()
+
+    bgr = cv2.cvtColor(np.asarray(canvas), cv2.COLOR_RGB2BGR)
+    cropped = auto_crop_document_card(bgr)
+    assert cropped.was_cropped is True
+    assert cropped.image.shape[0] < 1300  # dark letterbox bars removed
+    assert cropped.image.shape[1] >= 1000  # card width preserved!
+
+    prep = prepare_low_dpi_image(bgr, enable_auto_crop=True)
+    assert prep.was_auto_cropped is True
+    assert prep.image.shape[0] < 1300
+
+    # Verify HTTP /v1/documents/extract crops black bars BEFORE sending to VLM
+    seen_sizes: list[tuple[int, int]] = []
+
+    def _mock_phone_vlm(img: Image.Image, _cat: str) -> dict[str, object]:
+        seen_sizes.append(img.size)
+        return {
+            "engine_used": "glm_ocr_http",
+            "text": (
+                "INCOME TAX DEPARTMENT\nGOVT. OF INDIA\nGKEPD5429N\n"
+                "SURUCHI DAS\nNANPI DAS\n01/02/1960"
+            ),
+            "vlm_fields": {
+                "pan_number": "GKEPD5429N",
+                "holder_name": "SURUCHI DAS",
+                "father_name": "NANPI DAS",
+                "date_of_birth": "01/02/1960",
+            },
+        }
+
+    proc = DocumentAIProcessor(vlm_caller=_mock_phone_vlm)
+    app = FastAPI()
+    app.include_router(
+        create_document_ai_router(runtime_getter=build_mock_runtime, processor=proc)
+    )
+    hdrs = {"Origin": "https://vaanisetu.pages.dev", "X-VaaniSetu-Client-Id": "mobile-shot-test"}
+    with TestClient(app) as client:
+        resp = client.post(
+            "/v1/documents/extract",
+            files={"file": ("Screenshot_pan.png", shot_bytes, "image/png")},
+            data={"force_auto_crop": "true"},
+            headers=hdrs,
+        )
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["doc_category"] == "ID_PAN"
+        assert body["extracted_data"]["pan_number"] == "GKEPD5429N"
+        assert body["extracted_data"]["holder_name"] == "SURUCHI DAS"
+        assert body["extracted_data"]["father_name"] == "NANPI DAS"
+        assert body["image_quality"].get("auto_cropped") is True
+        assert body["image_quality"].get("was_auto_cropped") is True
+        assert seen_sizes and seen_sizes[0][0] > seen_sizes[0][1]
+        for sym in ("#", "*", "---", "`"):
+            assert sym not in str(body.get("clean_plain_text", ""))
+
+
+def test_roi_crop_below_label_recovers_missing_father_name() -> None:
+    """When VLM echoes Father's Name, ROI sub-crop below label must recover NANPI DAS."""
+    # Draw PAN card with explicit 'Father's Name' label above 'NANPI DAS'
+    base = Image.new("RGB", (1200, 760), color=(236, 245, 252))
+    draw = ImageDraw.Draw(base)
+    font_lg = ImageFont.load_default(size=40)
+    font_md = ImageFont.load_default(size=32)
+    draw.text((56, 52), "INCOME TAX DEPARTMENT", fill=(20, 36, 75), font=font_lg)
+    draw.text((640, 52), "GOVT. OF INDIA", fill=(20, 36, 75), font=font_lg)
+    draw.text((56, 180), "GKEPD5429N", fill=(10, 15, 25), font=font_lg)
+    draw.text((56, 290), "SURUCHI DAS", fill=(10, 15, 25), font=font_md)
+    draw.text((56, 400), "Father's Name", fill=(30, 50, 90), font=font_md)
+    draw.text((56, 455), "NANPI DAS", fill=(10, 15, 25), font=font_md)
+    draw.text((56, 560), "01/02/1960", fill=(10, 15, 25), font=font_md)
+    buf = io.BytesIO()
+    base.save(buf, format="PNG")
+    pan_bytes = buf.getvalue()
+
+    ocr_calls: list[tuple[int, int]] = []
+
+    def _two_pass_ocr(img: Image.Image) -> tuple[str, str]:
+        ocr_calls.append(img.size)
+        # Cropped ROI strip has narrower/shorter aspect ratio (~0.5*W x 2.5*boxH upscaled)
+        if len(ocr_calls) == 1:
+            return (
+                "INCOME TAX DEPARTMENT\nGOVT. OF INDIA\nGKEPD5429N\n"
+                "SURUCHI DAS\nFather's Name\n01/02/1960",
+                "rapidocr_onnx",
+            )
+        return ("Father's Name\nNANPI DAS", "rapidocr_roi")
+
+    proc = DocumentAIProcessor(
+        ocr_fn=_two_pass_ocr,
+        vlm_caller=lambda _im, _c: {
+            "engine_used": "glm_ocr_http",
+            "text": "INCOME TAX DEPARTMENT\nGKEPD5429N\nSURUCHI DAS\nFather's Name\n01/02/1960",
+            "vlm_fields": {
+                "pan_number": "GKEPD5429N",
+                "holder_name": "SURUCHI DAS",
+                "father_name": "Father's Name",
+                "date_of_birth": "01/02/1960",
+            },
+        },
+    )
+    res = extract_structured_schema(
+        proc, data=pan_bytes, filename="roi_pan.png", template_id="auto"
+    )
+    assert res["doc_category"] == "ID_PAN"
+    assert res["extracted_data"]["pan_number"] == "GKEPD5429N"
+    assert res["extracted_data"]["holder_name"] == "SURUCHI DAS"
+    assert res["extracted_data"]["father_name"] == "NANPI DAS"
+    assert res["missing_fields"] == []
+    assert len(ocr_calls) >= 2

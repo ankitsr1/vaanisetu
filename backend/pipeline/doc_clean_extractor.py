@@ -1,4 +1,4 @@
-"""Garbage-free Key-Value / JSON Document Extractor, Missing-Field Tracker & 15-30 DPI Enhancer."""
+"""Auto-crop, 15-30 DPI enhancer, label-echo blocker, and clean Key-Value/JSON extractor."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ except ImportError:  # pragma: no cover - optional fallback for stripped headles
     cv2 = None  # type: ignore[assignment]
     _CV2_AVAILABLE = False
 
-# O(1) single-pass Indian OCR spacing & character-confusion normalizer
+# O(1) single-pass OCR spacing & character-confusion normalizer
 _OCR_FIX_MAP: dict[str, str] = {
     "incometaxdepartment": "INCOME TAX DEPARTMENT",
     "incometaxdept": "INCOME TAX DEPARTMENT",
@@ -39,7 +39,52 @@ _OCR_FIX_RE = re.compile(
     re.IGNORECASE,
 )
 
-# Unwanted camera watermarks, fold guides, and non-data card boilerplate
+# Strictly rejected field values (printed form labels, placeholders, headers, watermarks)
+_LABEL_ECHO_SET: frozenset[str] = frozenset(
+    {
+        "name",
+        "full name",
+        "holder name",
+        "father name",
+        "father's name",
+        "fathers name",
+        "mother name",
+        "mother's name",
+        "date of birth",
+        "dob",
+        "birth date",
+        "signature",
+        "signaturo",
+        "photo",
+        "photograph",
+        "permanent account number",
+        "permanent account number card",
+        "e-permanent account number card",
+        "e permanent account number card",
+        "pan",
+        "pan card",
+        "pan number",
+        "income tax department",
+        "govt. of india",
+        "govt of india",
+        "government of india",
+        "company name",
+        "fold",
+        "cut",
+        "null",
+        "none",
+        "n/a",
+        "na",
+        "absent",
+        "null (absent)",
+        "not found",
+        "unknown",
+        "-",
+        "--",
+        "---",
+    }
+)
+
 _NOISE_EXACT_RE = re.compile(
     r"^(?:"
     r"fold|cut|photo|signature|signaturo|bre[r]?/signatur\w*|"
@@ -49,13 +94,18 @@ _NOISE_EXACT_RE = re.compile(
     re.IGNORECASE,
 )
 
-# Valid domain patterns (always preserved even if short)
+# Markdown / decorative garbage stripper for clean plain-text presentation
+_MD_PREFIX_RE = re.compile(r"^\s*(?:#{1,6}\s*|[-*•]+\s+|>\s*)")
+_MD_RULE_RE = re.compile(r"^\s*[-*_]{3,}\s*$")
+_MD_INLINE_RE = re.compile(r"[`*_~#]+")
+
 _PAN_RE = re.compile(r"\b([A-Z]{5}[0-9]{4}[A-Z])\b")
 _DATE_RE = re.compile(r"\b(\d{2}[/-]\d{2}[/-]\d{4})\b")
 _GSTIN_RE = re.compile(r"\b(\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z])\b")
 _AADHAAR_RE = re.compile(r"\b(\d{4}\s?\d{4}\s?\d{4})\b")
 _AMOUNT_RE = re.compile(
-    r"(?:Total(?:\s+Amount)?|Grand\s+Total|Net\s+Payable|Fee|Amount|Rs\.?|INR|₹)\s*[:\-]?\s*(?:Rs\.?|INR|₹)?\s*([0-9,]+(?:\.\d{1,2})?)",
+    r"(?:Total(?:\s+Amount)?|Grand\s+Total|Net\s+Payable|Fee|Amount|Rs\.?|INR|₹)"
+    r"\s*[:\-]?\s*(?:Rs\.?|INR|₹)?\s*([0-9,]+(?:\.\d{1,2})?)",
     re.IGNORECASE,
 )
 _CURRENCY_SYMBOL_RE = re.compile(r"(?:₹|Rs\.?|INR)\s*([0-9,]+(?:\.\d{1,2})?)", re.IGNORECASE)
@@ -65,7 +115,6 @@ _INVOICE_NO_RE = re.compile(
 )
 _KV_RE = re.compile(r"^([A-Za-z][A-Za-z0-9 '&()/.-]{1,42})\s*[:\-]\s+(.+)$")
 
-# Expected schema fields per document type for explicit Missing Information tracking
 SCHEMA_FIELDS: dict[str, tuple[str, ...]] = {
     "ID_PAN": (
         "document_type",
@@ -103,7 +152,6 @@ SCHEMA_FIELDS: dict[str, tuple[str, ...]] = {
         "title",
         "date",
         "reference_number",
-        "key_entities",
         "summary_text",
     ),
 }
@@ -121,6 +169,28 @@ _PAN_4TH_CHAR_MAP: dict[str, str] = {
     "G": "Government",
 }
 
+_MISSING_HINTS: dict[str, str] = {
+    "father_name": (
+        "Father's Name could not be read reliably (label echoed or blurred). "
+        "Try cropping closer to the card."
+    ),
+    "holder_name": "Holder Name was not clearly legible in the uploaded image.",
+    "pan_number": "10-character PAN number was not detected clearly.",
+    "date_of_birth": "Date of Birth (DD/MM/YYYY) was not readable.",
+    "supplier_gstin": "15-character Supplier GSTIN was not found.",
+    "buyer_gstin": "Buyer GSTIN was not present on the invoice.",
+    "total_amount": "Invoice grand total amount was not detected.",
+}
+
+
+@dataclass
+class AutoCropResult:
+    image: np.ndarray
+    was_cropped: bool
+    original_size: tuple[int, int]
+    cropped_size: tuple[int, int]
+    crop_note: str | None = None
+
 
 @dataclass
 class LowDpiPrepResult:
@@ -131,96 +201,343 @@ class LowDpiPrepResult:
     upscale_factor: float
     low_dpi_detected: bool
     force_vlm_fusion: bool
+    was_auto_cropped: bool = False
     quality_note: str | None = None
+
+
+@dataclass
+class MissingFieldDetail:
+    field: str
+    label: str
+    reason: str
+
+
+@dataclass
+class CleanExtractionResult:
+    document_type: str
+    extracted_data: dict[str, Any] = field(default_factory=dict)
+    missing_fields: list[str] = field(default_factory=list)
+    missing_details: list[dict[str, str]] = field(default_factory=list)
+    clean_lines: list[dict[str, Any]] = field(default_factory=list)
+    clean_plain_text: str = ""
+    dropped_garbage_count: int = 0
+    rejected_label_echo_count: int = 0
+    needs_vlm_refinement: bool = False
+
+
+def auto_crop_document_card(image: np.ndarray) -> AutoCropResult:
+    """Strip mobile screenshot black letterbox bars & crop tightly to the document card."""
+    orig_h, orig_w = image.shape[:2]
+    if orig_h < 80 or orig_w < 80 or not _CV2_AVAILABLE or cv2 is None:
+        return AutoCropResult(image, False, (orig_w, orig_h), (orig_w, orig_h))
+
+    gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) if image.ndim == 3 else image
+
+    # Step 1: Remove solid dark phone-gallery letterbox strips (top/bottom/left/right)
+    row_means = gray.mean(axis=1)
+    row_stds = gray.std(axis=1)
+    active_rows = np.where((row_means > 24.0) | (row_stds > 18.0))[0]
+
+    col_means = gray.mean(axis=0)
+    col_stds = gray.std(axis=0)
+    active_cols = np.where((col_means > 24.0) | (col_stds > 18.0))[0]
+
+    y0, y1 = 0, orig_h
+    x0, x1 = 0, orig_w
+    letterbox_trimmed = False
+
+    if len(active_rows) > 40 and len(active_cols) > 40:
+        cand_y0 = int(active_rows[0])
+        cand_y1 = int(active_rows[-1]) + 1
+        # Find largest contiguous vertical non-black band (isolates photo inside phone screenshot)
+        non_black = (row_means > 24.0) | (row_stds > 18.0)
+        best_start, best_len = 0, 0
+        cur_start, cur_len = 0, 0
+        for idx, flag in enumerate(non_black):
+            if flag:
+                if cur_len == 0:
+                    cur_start = idx
+                cur_len += 1
+                if cur_len > best_len:
+                    best_start, best_len = cur_start, cur_len
+            else:
+                cur_len = 0
+        if best_len >= int(orig_h * 0.22) and best_len < int(orig_h * 0.88):
+            y0, y1 = best_start, best_start + best_len
+            letterbox_trimmed = True
+        elif (cand_y1 - cand_y0) < int(orig_h * 0.92):
+            y0, y1 = cand_y0, cand_y1
+            letterbox_trimmed = True
+
+        cand_x0, cand_x1 = int(active_cols[0]), int(active_cols[-1]) + 1
+        if (cand_x1 - cand_x0) < int(orig_w * 0.94):
+            x0, x1 = cand_x0, cand_x1
+            letterbox_trimmed = True
+
+    cropped = image[y0:y1, x0:x1]
+    ch, cw = cropped.shape[:2]
+
+    # Step 2: Strip bottom camera watermark bar (e.g., "REDMI NOTE 5 PRO") if inside dark edge
+    if letterbox_trimmed and ch > 200:
+        sub_gray = cv2.cvtColor(cropped, cv2.COLOR_BGR2GRAY) if cropped.ndim == 3 else cropped
+        bottom_band = sub_gray[int(ch * 0.88) :, :]
+        if bottom_band.mean() < 65.0:
+            cropped = cropped[: int(ch * 0.90), :]
+            ch, cw = cropped.shape[:2]
+
+    # Step 3: Optional inner card-contour crop if card sits on a uniform background
+    card_cropped = False
+    if ch > 160 and cw > 160:
+        sub_gray = cv2.cvtColor(cropped, cv2.COLOR_BGR2GRAY) if cropped.ndim == 3 else cropped
+        blurred = cv2.GaussianBlur(sub_gray, (5, 5), 0)
+        edges = cv2.Canny(blurred, 40, 140)
+        kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (9, 9))
+        closed = cv2.morphologyEx(edges, cv2.MORPH_CLOSE, kernel)
+        contours, _ = cv2.findContours(closed, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        if contours:
+            largest = max(contours, key=cv2.contourArea)
+            bx, by, bw, bh = cv2.boundingRect(largest)
+            area_ratio = (bw * bh) / float(cw * ch)
+            if 0.30 <= area_ratio <= 0.86 and bw >= 160 and bh >= 100:
+                pad_x = max(8, int(bw * 0.025))
+                pad_y = max(8, int(bh * 0.025))
+                nx0, ny0 = max(0, bx - pad_x), max(0, by - pad_y)
+                nx1, ny1 = min(cw, bx + bw + pad_x), min(ch, by + bh + pad_y)
+                cropped = cropped[ny0:ny1, nx0:nx1]
+                ch, cw = cropped.shape[:2]
+                card_cropped = True
+
+    was_cropped = letterbox_trimmed or card_cropped
+    note = (
+        f"Auto-cropped document frame ({orig_w}x{orig_h} -> {cw}x{ch}px) "
+        "to remove borders/watermarks."
+        if was_cropped
+        else None
+    )
+    return AutoCropResult(cropped, was_cropped, (orig_w, orig_h), (cw, ch), note)
 
 
 def prepare_low_dpi_image(
     image: np.ndarray,
     declared_dpi: float | None = None,
-    target_min_width: int = 1280,
+    target_min_width: int = 1360,
+    enable_auto_crop: bool = True,
 ) -> LowDpiPrepResult:
-    """Adaptively upscale & sharpen 15-30 DPI / small images for crisp OCR & VLM fusion."""
-    h, w = image.shape[:2]
+    """Auto-crop screenshot borders first, then upscale & sharpen 15-30 DPI / blurry images."""
+    crop_res = (
+        auto_crop_document_card(image)
+        if enable_auto_crop
+        else AutoCropResult(
+            image,
+            False,
+            (image.shape[1], image.shape[0]),
+            (image.shape[1], image.shape[0]),
+        )
+    )
+    work_img = crop_res.image
+    h, w = work_img.shape[:2]
     longest = max(h, w)
-    # Estimate effective DPI assuming standard ID (3.375 in) or A4 (8.27 in)
+
     inferred_dpi = (
         int(round(declared_dpi))
         if declared_dpi and declared_dpi > 0
-        else (int(round(w / 3.375)) if longest < 650 else int(round(w / 8.27)))
+        else (int(round(w / 3.375)) if longest < 680 else int(round(w / 8.27)))
     )
     is_low_dpi = (declared_dpi is not None and declared_dpi <= 60.0) or (longest < 640)
+    is_blurry = False
+    if _CV2_AVAILABLE and cv2 is not None:
+        gray = cv2.cvtColor(work_img, cv2.COLOR_BGR2GRAY) if work_img.ndim == 3 else work_img
+        lap_var = float(cv2.Laplacian(gray, cv2.CV_64F).var())
+        # Do not misclassify tiny blank/uniform cards (< 140px handled separately by low-DPI branch)
+        is_blurry = 1.0 < lap_var < 55.0 and longest >= 140
 
-    if not is_low_dpi:
+    if not is_low_dpi and not is_blurry:
         return LowDpiPrepResult(
-            image=image,
+            image=work_img,
             original_width=w,
             original_height=h,
             estimated_dpi=max(inferred_dpi, 72),
             upscale_factor=1.0,
             low_dpi_detected=False,
-            force_vlm_fusion=False,
+            force_vlm_fusion=crop_res.was_cropped,
+            was_auto_cropped=crop_res.was_cropped,
+            quality_note=crop_res.crop_note,
         )
 
-    # Scale smoothly into 1280-1600px range (capped at 6x to avoid amplifying block artifacts)
-    scale = min(6.0, max(2.0, target_min_width / max(1, longest)))
+    base_scale = 1.5 if (is_blurry and not is_low_dpi) else 2.0
+    scale = min(6.0, max(base_scale, target_min_width / max(1, longest)))
     new_w, new_h = int(round(w * scale)), int(round(h * scale))
-
     if _CV2_AVAILABLE and cv2 is not None:
-        upscaled = cv2.resize(image, (new_w, new_h), interpolation=cv2.INTER_LANCZOS4)
-        # Edge-preserving denoise + gentle LAB contrast + unsharp mask for tiny glyphs
+        upscaled = cv2.resize(work_img, (new_w, new_h), interpolation=cv2.INTER_LANCZOS4)
         if upscaled.ndim == 3 and upscaled.shape[2] == 3:
             denoised = cv2.fastNlMeansDenoisingColored(upscaled, None, 5, 5, 7, 15)
             lab = cv2.cvtColor(denoised, cv2.COLOR_BGR2LAB)
             l_ch, a_ch, b_ch = cv2.split(lab)
-            clahe = cv2.createCLAHE(clipLimit=1.8, tileGridSize=(8, 8))
+            clahe = cv2.createCLAHE(clipLimit=1.9, tileGridSize=(8, 8))
             l_eq = clahe.apply(l_ch)
             enhanced = cv2.cvtColor(cv2.merge((l_eq, a_ch, b_ch)), cv2.COLOR_LAB2BGR)
         else:
             enhanced = cv2.fastNlMeansDenoising(upscaled, None, 5, 7, 15)
-        blurred = cv2.GaussianBlur(enhanced, (0, 0), sigmaX=1.2)
-        sharpened = cv2.addWeighted(enhanced, 1.45, blurred, -0.45, 0)
-    else:  # pragma: no cover - Pillow fallback if OpenCV is absent
+        blurred = cv2.GaussianBlur(enhanced, (0, 0), sigmaX=1.15)
+        sharpened = cv2.addWeighted(enhanced, 1.50, blurred, -0.50, 0)
+    else:  # pragma: no cover - Pillow fallback
         from PIL import Image, ImageFilter  # noqa: PLC0415
 
-        pil_src = Image.fromarray(image[:, :, ::-1] if image.ndim == 3 else image)
+        pil_src = Image.fromarray(work_img[:, :, ::-1] if work_img.ndim == 3 else work_img)
         pil_up = pil_src.resize((new_w, new_h), Image.Resampling.LANCZOS)
         pil_sharp = pil_up.filter(ImageFilter.UnsharpMask(radius=1.2, percent=145, threshold=2))
         arr = np.asarray(pil_sharp)
         sharpened = arr[:, :, ::-1].copy() if arr.ndim == 3 else arr.copy()
 
-    note = (
-        f"Low-resolution/DPI input ({w}x{h}px, ~{inferred_dpi} DPI) enhanced {scale:.1f}x."
-        if longest >= 140
-        else (
+    parts: list[str] = []
+    if crop_res.crop_note:
+        parts.append(crop_res.crop_note)
+    if longest < 140:
+        parts.append(
             f"Extremely low resolution ({w}x{h}px, ~{inferred_dpi} DPI): "
-            "unreadable fields are listed under Missing Information instead of guessing."
+            "unreadable fields are reported under Missing Information instead of guessing."
         )
-    )
+    else:
+        parts.append(
+            f"Low-resolution/DPI input ({w}x{h}px -> {new_w}x{new_h}px, "
+            f"{scale:.1f}x, ~{inferred_dpi} DPI) enhanced."
+        )
+
     return LowDpiPrepResult(
         image=sharpened,
         original_width=w,
         original_height=h,
         estimated_dpi=inferred_dpi,
         upscale_factor=round(scale, 2),
-        low_dpi_detected=True,
-        force_vlm_fusion=longest >= 140,
-        quality_note=note,
+        low_dpi_detected=is_low_dpi,
+        force_vlm_fusion=(longest >= 140),
+        was_auto_cropped=crop_res.was_cropped,
+        quality_note=" ".join(parts),
     )
 
 
+def crop_field_roi_below_label(
+    image: np.ndarray,
+    label_bbox: list[float],
+    upscale: float = 3.5,
+) -> np.ndarray | None:
+    """Crop & enhance the strip directly below a field label bbox for 2nd-pass OCR."""
+    if len(label_bbox) != 4 or not _CV2_AVAILABLE or cv2 is None:
+        return None
+    h, w = image.shape[:2]
+    x0, y0, x1, y1 = label_bbox
+    if max(x1, y1) <= 1.05:
+        px0, py0, px1, py1 = int(x0 * w), int(y0 * h), int(x1 * w), int(y1 * h)
+    else:
+        px0, py0, px1, py1 = int(x0), int(y0), int(x1), int(y1)
+    box_h = max(16, py1 - py0)
+    roi_x0 = max(0, px0 - int(w * 0.04))
+    roi_x1 = min(w, max(px1 + int(w * 0.16), px0 + int(w * 0.45)))
+    roi_y0 = max(0, py1 - int(box_h * 0.15))
+    roi_y1 = min(h, py1 + int(box_h * 2.4))
+    if roi_x1 - roi_x0 < 20 or roi_y1 - roi_y0 < 12:
+        return None
+    roi = image[roi_y0:roi_y1, roi_x0:roi_x1]
+    enlarged = cv2.resize(
+        roi,
+        (int(roi.shape[1] * upscale), int(roi.shape[0] * upscale)),
+        interpolation=cv2.INTER_LANCZOS4,
+    )
+    blur = cv2.GaussianBlur(enlarged, (0, 0), sigmaX=1.0)
+    return cv2.addWeighted(enlarged, 1.55, blur, -0.55, 0)
+
+
+def sanitize_plain_display_text(raw: str) -> str:
+    """Strip Markdown punctuation (#, *, -, ---, backticks) into clean human-readable text."""
+    clean_rows: list[str] = []
+    for line in (raw or "").splitlines():
+        if _MD_RULE_RE.match(line):
+            continue
+        stripped = _MD_PREFIX_RE.sub("", line).strip()
+        stripped = _MD_INLINE_RE.sub("", stripped).strip()
+        stripped = re.sub(r"\s{2,}", " ", stripped)
+        if stripped:
+            clean_rows.append(stripped)
+    return "\n".join(clean_rows)
+
+
+def is_field_label_echo(field_key: str, value: Any) -> bool:
+    """Return True if value echoes a printed card label, header, or null placeholder."""
+    if value is None:
+        return True
+    text = sanitize_plain_display_text(str(value)).strip()
+    if not text:
+        return True
+    low = re.sub(r"[:/\-\s]+", " ", text.lower()).strip()
+    if field_key == "document_type":
+        return low in {
+            "document type",
+            "income tax department",
+            "incometaxdepartment",
+            "govt of india",
+            "govt. of india",
+            "government of india",
+            "fold",
+            "cut",
+            "photo",
+            "signature",
+            "null",
+            "none",
+            "n/a",
+            "na",
+            "absent",
+            "null (absent)",
+            "not found",
+            "unknown",
+            "-",
+            "--",
+            "---",
+        }
+    if low in _LABEL_ECHO_SET:
+        return True
+    if field_key in {
+        "holder_name",
+        "father_name",
+        "patient_name",
+        "supplier_name",
+        "buyer_name",
+    }:
+        if any(
+            cue in low
+            for cue in (
+                "father's name",
+                "father name",
+                "fathers name",
+                "income tax",
+                "incometax",
+                "department",
+                "govt of india",
+                "govt. of india",
+                "permanent account",
+                "date of birth",
+                "signature",
+                "पिता का नाम",
+                "नाम name",
+            )
+        ):
+            return True
+        if _NOISE_EXACT_RE.match(text):
+            return True
+    return False
+
+
 def normalize_ocr_line(text: str) -> str:
-    """Fix merged OCR words and common Latin character confusions in O(L)."""
-    cleaned = re.sub(r"\s+", " ", (text or "").strip())
+    """Fix merged OCR words and Latin character confusions in O(L)."""
+    cleaned = re.sub(r"\s+", " ", sanitize_plain_display_text(text))
     if not cleaned:
         return ""
     cleaned = _OCR_FIX_RE.sub(lambda m: _OCR_FIX_MAP[m.group(0).lower()], cleaned)
-    # Restore spacing before common Indian surname/word merges (e.g., NANPIDAS -> NANPI DAS)
     cleaned = re.sub(r"\b([A-Z]{3,})DAS\b", r"\1 DAS", cleaned)
     return cleaned.strip()
 
 
 def is_garbled_ocr_token(text: str, confidence: float | None = None) -> bool:
-    """Reject OCR gibberish (fAHTOT, Brea, RHRCPR, /e, BreR/Signaturo, watermarks)."""
+    """Reject OCR gibberish, watermarks, and low-confidence Devanagari-as-Latin noise."""
     s = (text or "").strip()
     if not s:
         return True
@@ -235,16 +552,15 @@ def is_garbled_ocr_token(text: str, confidence: float | None = None) -> bool:
     if conf < 0.62:
         return True
 
-    # Reject mixed-case gibberish like "fAHTOT", "BreR/Signaturo", "aBcDeF"
     letters = [c for c in s if c.isalpha()]
     if len(letters) >= 4 and all("A" <= c <= "Z" or "a" <= c <= "z" for c in letters):
         vowels = sum(1 for c in letters if c.lower() in "aeiouy")
         if vowels == 0 and not s.isupper():
             return True
         if vowels == 0 and len(letters) >= 5 and conf < 0.85:
-            return True  # Catches "RHRCPR" at 52%
+            return True
         if s[0].islower() and any(c.isupper() for c in s[1:]) and "/" not in s:
-            return True  # Catches "fAHTOT"
+            return True
         if "/" in s and conf < 0.82 and any(
             frag in s.lower() for frag in ("brer", "signaturo", "hsta")
         ):
@@ -252,20 +568,33 @@ def is_garbled_ocr_token(text: str, confidence: float | None = None) -> bool:
     return False
 
 
-@dataclass
-class CleanExtractionResult:
-    document_type: str
-    extracted_data: dict[str, Any] = field(default_factory=dict)
-    missing_fields: list[str] = field(default_factory=list)
-    clean_lines: list[dict[str, Any]] = field(default_factory=list)
-    dropped_garbage_count: int = 0
-    needs_vlm_refinement: bool = False
+def format_clean_summary(
+    document_type: str, data: dict[str, Any], missing: list[str]
+) -> str:
+    """Produce a clean, well-mannered plain-text summary with ZERO #, *, or --- symbols."""
+    lines: list[str] = [f"Document Category: {document_type.replace('_', ' ')}"]
+    for k, v in data.items():
+        if v is None or str(v).strip() == "":
+            continue
+        pretty_k = k.replace("_", " ").title()
+        lines.append(f"{pretty_k}: {v}")
+    if missing:
+        pretty_missing = ", ".join(m.replace("_", " ").title() for m in missing)
+        lines.append(f"Missing Information: {pretty_missing}")
+    return "\n".join(lines)
 
 
 def compute_missing_fields(doc_type: str, data: dict[str, Any]) -> list[str]:
     """Return expected schema keys that are absent/empty for a given document type."""
+    missing, _ = _compute_missing_details(doc_type, data)
+    return missing
+
+
+def _compute_missing_details(
+    doc_type: str, data: dict[str, Any]
+) -> tuple[list[str], list[dict[str, str]]]:
     expected = SCHEMA_FIELDS.get(doc_type, SCHEMA_FIELDS["GENERIC_DOCUMENT"])
-    effective_expected = [
+    effective = [
         k
         for k in expected
         if not (
@@ -274,7 +603,18 @@ def compute_missing_fields(doc_type: str, data: dict[str, Any]) -> list[str]:
             and k == "father_name"
         )
     ]
-    return [k for k in effective_expected if not data.get(k)]
+    missing = [k for k in effective if not data.get(k)]
+    details = [
+        {
+            "field": k,
+            "label": k.replace("_", " ").title(),
+            "reason": _MISSING_HINTS.get(
+                k, f"{k.replace('_', ' ').title()} was not found or could not be read cleanly."
+            ),
+        }
+        for k in missing
+    ]
+    return missing, details
 
 
 def extract_clean_key_values(
@@ -285,10 +625,8 @@ def extract_clean_key_values(
     clean_lines: list[dict[str, Any]] = []
     dropped = 0
     for item in ocr_lines:
-        raw = str(item.get("text", ""))
-        conf = item.get("confidence")
-        norm = normalize_ocr_line(raw)
-        if is_garbled_ocr_token(norm, conf):
+        norm = normalize_ocr_line(str(item.get("text", "")))
+        if is_garbled_ocr_token(norm, item.get("confidence")):
             dropped += 1
             continue
         clean_lines.append({**item, "text": norm})
@@ -296,7 +634,7 @@ def extract_clean_key_values(
     joined = "\n".join(line["text"] for line in clean_lines if str(line["text"]).strip())
     upper_joined = joined.upper()
 
-    # Classify cleanly (map DocumentAI categories onto canonical extractor schema keys)
+    # Deterministic classification lock: PAN never falls back to ID_PASSPORT_DL
     hint_up = (doc_type_hint or "").strip().upper()
     doc_type = (
         "GENERIC_DOCUMENT"
@@ -330,37 +668,49 @@ def extract_clean_key_values(
     else:
         data = _extract_generic_fields(clean_lines, joined)
 
-    missing = compute_missing_fields(doc_type, data)
+    # Final label-echo sweep across all keys
+    rejected_echo = 0
+    sanitized_data: dict[str, Any] = {}
+    for k, v in data.items():
+        if is_field_label_echo(k, v):
+            rejected_echo += 1
+            continue
+        sanitized_data[k] = sanitize_plain_display_text(str(v))
+
+    missing, missing_details = _compute_missing_details(doc_type, sanitized_data)
     return CleanExtractionResult(
         document_type=doc_type,
-        extracted_data=data,
+        extracted_data=sanitized_data,
         missing_fields=missing,
+        missing_details=missing_details,
         clean_lines=clean_lines,
+        clean_plain_text=format_clean_summary(doc_type, sanitized_data, missing),
         dropped_garbage_count=dropped,
-        needs_vlm_refinement=(dropped >= 2 or len(missing) >= 2),
+        rejected_label_echo_count=rejected_echo,
+        needs_vlm_refinement=(dropped >= 2 or len(missing) >= 1 or rejected_echo >= 1),
     )
 
 
 def merge_vlm_extracted_fields(
-    clean_res: CleanExtractionResult,
+    base: CleanExtractionResult,
     vlm_fields: dict[str, Any] | None,
 ) -> CleanExtractionResult:
-    """Merge verified VLM JSON fields into clean extraction and recompute missing_fields."""
-    if not vlm_fields:
-        return clean_res
+    """Merge VLM JSON fields safely while blocking label echoes, metadata keys, and duplicates."""
+    merged = dict(base.extracted_data)
+    rejected = base.rejected_label_echo_count
 
-    merged_data = dict(clean_res.extracted_data)
-    alias_to_canonical = {
-        "pan": "pan_number",
-        "pan_no": "pan_number",
-        "permanent_account_number": "pan_number",
-        "name": "holder_name",
+    key_alias = {
         "full_name": "holder_name",
+        "name": "holder_name",
         "company_name": "holder_name",
         "fathers_name": "father_name",
         "father_s_name": "father_name",
+        "father": "father_name",
         "dob": "date_of_birth",
         "date_of_incorporation": "date_of_birth",
+        "pan": "pan_number",
+        "pan_no": "pan_number",
+        "permanent_account_number": "pan_number",
         "entity_type": "pan_entity_type",
         "inv_no": "invoice_number",
         "gstin": "supplier_gstin",
@@ -371,8 +721,8 @@ def merge_vlm_extracted_fields(
         "follow_up": "follow_up_date",
         "aadhaar": "aadhaar_number",
     }
-
-    skip_meta_keys = {
+    ignored_meta = {
+        "id",
         "field",
         "value",
         "label",
@@ -384,42 +734,69 @@ def merge_vlm_extracted_fields(
         "markdown",
         "text",
         "content",
+        "redacted",
     }
-    boilerplate_names = ("DEPARTMENT", "GOVT", "INCOME TAX", "INDIA", "INDLA", "COMPANY NAME")
 
-    for raw_k, raw_v in vlm_fields.items():
+    for raw_k, raw_v in (vlm_fields or {}).items():
         if raw_v is None:
             continue
         k_norm = re.sub(r"[^a-z0-9]+", "_", str(raw_k).strip().lower()).strip("_")
-        if not k_norm or k_norm in skip_meta_keys:
+        norm_k = key_alias.get(k_norm, k_norm)
+        if not norm_k or norm_k in ignored_meta:
             continue
-        canonical_k = alias_to_canonical.get(k_norm, k_norm)
-        v_str = normalize_ocr_line(str(raw_v))
-        if not v_str or v_str.lower() in {"null", "none", "n/a", "not found"}:
+        if is_field_label_echo(norm_k, raw_v):
+            rejected += 1
             continue
-        if is_garbled_ocr_token(v_str, 0.90):
-            continue
-        if canonical_k in {"holder_name", "father_name"} and any(
-            bp in v_str.upper() for bp in boilerplate_names
+        clean_v = normalize_ocr_line(str(raw_v))
+        if (
+            not clean_v
+            or is_garbled_ocr_token(clean_v, 0.90)
+            or is_field_label_echo(norm_k, clean_v)
         ):
+            rejected += 1
             continue
-        if canonical_k == "pan_number":
-            if pan_m := _PAN_RE.search(v_str.upper()):
-                pan_val = pan_m.group(1)
-                merged_data["pan_number"] = pan_val
-                entity_label = _PAN_4TH_CHAR_MAP.get(pan_val[3], "Other")
-                merged_data["pan_entity_type"] = entity_label
-            continue
-        merged_data[canonical_k] = v_str
+        if norm_k == "pan_number":
+            m = _PAN_RE.search(clean_v.upper())
+            if not m:
+                continue
+            clean_v = m.group(1)
+            merged["pan_entity_type"] = _PAN_4TH_CHAR_MAP.get(clean_v[3], "Other")
+        # Prefer sharper OCR name if VLM dropped a vowel (e.g., SURICH DAS vs SURUCHI DAS)
+        if norm_k in {"holder_name", "father_name"} and norm_k in merged:
+            existing = str(merged[norm_k])
+            if len(existing) > len(clean_v) and existing.replace(" ", "").startswith(
+                clean_v[:4]
+            ):
+                continue
+        merged[norm_k] = clean_v
 
-    missing = compute_missing_fields(clean_res.document_type, merged_data)
+    # Scrub any invalid/echo fields even if they came from base before merge
+    for key in list(merged.keys()):
+        if key in ignored_meta or is_field_label_echo(key, merged[key]):
+            merged.pop(key, None)
+            rejected += 1
+
+    # Enforce deterministic PAN doc_type & issuing_authority
+    doc_type = "ID_PAN" if merged.get("pan_number") else base.document_type
+    if doc_type == "ID_PAN":
+        cur_dt = str(merged.get("document_type", "")).strip()
+        if not cur_dt or is_field_label_echo("document_type", cur_dt):
+            merged["document_type"] = "PAN Card"
+        merged.setdefault("issuing_authority", "Income Tax Department, Govt. of India")
+        if pan_str := merged.get("pan_number"):
+            merged.setdefault("pan_entity_type", _PAN_4TH_CHAR_MAP.get(str(pan_str)[3], "Other"))
+
+    missing, missing_details = _compute_missing_details(doc_type, merged)
     return CleanExtractionResult(
-        document_type=clean_res.document_type,
-        extracted_data=merged_data,
+        document_type=doc_type,
+        extracted_data=merged,
         missing_fields=missing,
-        clean_lines=clean_res.clean_lines,
-        dropped_garbage_count=clean_res.dropped_garbage_count,
-        needs_vlm_refinement=clean_res.needs_vlm_refinement,
+        missing_details=missing_details,
+        clean_lines=base.clean_lines,
+        clean_plain_text=format_clean_summary(doc_type, merged, missing),
+        dropped_garbage_count=base.dropped_garbage_count,
+        rejected_label_echo_count=rejected,
+        needs_vlm_refinement=False,
     )
 
 
@@ -434,17 +811,14 @@ def _extract_pan_fields(clean_lines: list[dict[str, Any]], upper_joined: str) ->
     if "INCOME TAX DEPARTMENT" in upper_joined or "GOVT. OF INDIA" in upper_joined:
         out["issuing_authority"] = "Income Tax Department, Govt. of India"
 
-    pan_match = _PAN_RE.search(upper_joined)
-    if pan_match:
+    if pan_match := _PAN_RE.search(upper_joined):
         pan = pan_match.group(1)
         out["pan_number"] = pan
         out["pan_entity_type"] = _PAN_4TH_CHAR_MAP.get(pan[3], "Other")
 
-    dob_match = _DATE_RE.search(upper_joined)
-    if dob_match:
+    if dob_match := _DATE_RE.search(upper_joined):
         out["date_of_birth"] = dob_match.group(1)
 
-    # Pass 1: parse explicit Key: Value PAN lines when present
     for line in clean_lines:
         txt = line["text"].strip()
         kv = _KV_RE.match(txt)
@@ -454,11 +828,15 @@ def _extract_pan_fields(clean_lines: list[dict[str, Any]], upper_joined: str) ->
         val = kv.group(2).strip()
         if not val:
             continue
-        if "father" in k_low and not out.get("father_name"):
+        if (
+            "father" in k_low
+            and not out.get("father_name")
+            and not is_field_label_echo("father_name", val)
+        ):
             out["father_name"] = val
         elif (
             "holder" in k_low or "company" in k_low or k_low in {"name", "full name"}
-        ) and not out.get("holder_name"):
+        ) and not out.get("holder_name") and not is_field_label_echo("holder_name", val):
             out["holder_name"] = val
         elif (
             ("birth" in k_low or "dob" in k_low)
@@ -467,7 +845,6 @@ def _extract_pan_fields(clean_lines: list[dict[str, Any]], upper_joined: str) ->
         ):
             out["date_of_birth"] = dm.group(1)
 
-    # Pass 2: positional clean name lines (excluding headers, labels, PAN, dates)
     skip_tokens = (
         "INCOME TAX",
         "INCOMETAX",
@@ -494,7 +871,7 @@ def _extract_pan_fields(clean_lines: list[dict[str, Any]], upper_joined: str) ->
         u = txt.upper()
         if _PAN_RE.search(u) or _DATE_RE.search(u):
             continue
-        if any(tok in u for tok in skip_tokens):
+        if any(tok in u for tok in skip_tokens) or is_field_label_echo("holder_name", txt):
             continue
         if re.fullmatch(r"[A-Za-z][A-Za-z .'-]{2,56}", txt):
             name_candidates.append(txt)
@@ -506,7 +883,6 @@ def _extract_pan_fields(clean_lines: list[dict[str, Any]], upper_joined: str) ->
         and len(name_candidates) >= 2
         and out.get("pan_entity_type") != "Company"
     ):
-        # Avoid duplicating holder_name into father_name
         cand = name_candidates[1]
         if cand != out.get("holder_name"):
             out["father_name"] = cand
@@ -537,7 +913,7 @@ def _extract_aadhaar_fields(clean_lines: list[dict[str, Any]], upper_joined: str
     for line in clean_lines:
         txt = line["text"].strip()
         kv = _KV_RE.match(txt)
-        if kv and ("name" in kv.group(1).lower()):
+        if kv and "name" in kv.group(1).lower():
             out["holder_name"] = kv.group(2).strip()
             break
         u = txt.upper()
@@ -629,7 +1005,6 @@ def _extract_opd_fields(
 
 def _extract_generic_fields(clean_lines: list[dict[str, Any]], joined: str) -> dict[str, Any]:
     out: dict[str, Any] = {}
-    # Never fabricate summary fields from empty/internal placeholder captions
     usable = [
         ln
         for ln in clean_lines
@@ -642,5 +1017,5 @@ def _extract_generic_fields(clean_lines: list[dict[str, Any]], joined: str) -> d
         out["date"] = dt.group(1)
     clean_body = "\n".join(str(ln["text"]) for ln in usable).strip()
     if clean_body:
-        out["summary_text"] = clean_body
+        out["summary_text"] = sanitize_plain_display_text(clean_body)
     return out
