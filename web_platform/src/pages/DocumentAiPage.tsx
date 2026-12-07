@@ -14,6 +14,7 @@ import {
   extractDocQualityBadges,
   mapBackendFieldsToBBox,
   resolveTemplateForDocCategory,
+  resolveUiCategoryForDocument,
   splitSpeechChunks,
 } from '../data/docSamples';
 
@@ -282,6 +283,13 @@ export const DocumentAiPage: React.FC = () => {
         setDetectedTemplateId(resolvedTpl);
         if (typeof res.doc_category === 'string' && res.doc_category) {
           setDetectedDocCategory(res.doc_category);
+        }
+        const autoCategory = resolveUiCategoryForDocument(
+          res,
+          targetFileSig ? targetFileSig.replace(/:\d+$/, '') : undefined,
+        );
+        if (autoCategory) {
+          setSelectedTemplate(autoCategory);
         }
       }
       const previews = Array.isArray(res.page_previews) ? (res.page_previews as Array<Record<string, unknown>>) : [];
@@ -928,7 +936,7 @@ export const DocumentAiPage: React.FC = () => {
         className="mb-4 rounded-2xl border px-4 py-2.5 text-xs font-semibold"
         style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-hairline)', color: 'var(--ink-secondary)' }}
       >
-        <strong style={{ color: 'var(--brand-saffron)' }}>Quick Flow:</strong> 1. Upload Photo/PDF/Doc or Pick Demo → 2. View Clean Key-Value / JSON &amp; Missing Info → 3. Copy or Export
+        <strong style={{ color: 'var(--brand-saffron)' }}>Quick Flow:</strong> 1. Upload Photo/PDF/Doc or Pick Demo → 2. Auto-Select Category &amp; View Clean Text (or switch to Key-Value / JSON) → 3. Copy Text, Copy JSON, or Export
       </div>
 
       {/* 5-Pillar Mode Selector — Extract Key-Value & JSON Default */}
@@ -964,6 +972,7 @@ export const DocumentAiPage: React.FC = () => {
           <button
             key={tpl}
             type="button"
+            aria-pressed={selectedTemplate === tpl}
             onClick={() => loadSample(tpl)}
             className="shrink-0 rounded-full border px-3 py-1.5 text-xs font-semibold transition-[transform,border-color,box-shadow,opacity]"
             style={{

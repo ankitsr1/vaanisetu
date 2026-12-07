@@ -356,6 +356,202 @@ export function resolveTemplateForDocCategory(
   return DOC_CATEGORY_TO_TEMPLATE_ID[clean] ?? fallbackTemplateId;
 }
 
+export function resolveUiCategoryForDocument(
+  res: Record<string, unknown>,
+  fallbackFilename?: string,
+): (typeof TEMPLATES_12)[number] | null {
+  const docCat = String(res.doc_category || '').trim().toUpperCase();
+  const predType = String(res.predicted_type || '').trim().toLowerCase();
+  const tplId = String(res.template_id || '').trim().toLowerCase();
+  const corpus = [
+    res.clean_plain_text,
+    res.raw_text,
+    res.markdown,
+    res.reasoning,
+    res.filename,
+    fallbackFilename,
+    res.extracted_data ? JSON.stringify(res.extracted_data) : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+  const low = corpus.toLowerCase();
+  const up = corpus.toUpperCase();
+
+  // 1. Identity / KYC (PAN, Aadhaar, Passport/DL)
+  if (
+    docCat === 'ID_PAN' ||
+    docCat === 'ID_AADHAAR' ||
+    docCat === 'ID_KYC' ||
+    docCat === 'ID_PASSPORT_DL' ||
+    predType === 'kyc_identity' ||
+    tplId === 'pan_card' ||
+    tplId === 'aadhaar_kyc' ||
+    tplId === 'passport_dl' ||
+    /\b[A-Z]{5}[0-9]{4}[A-Z]\b/.test(up) ||
+    low.includes('income tax department') ||
+    low.includes('permanent account number') ||
+    low.includes('aadhaar') ||
+    low.includes('uidai') ||
+    low.includes('driving licence')
+  ) {
+    return 'Aadhaar / PAN KYC';
+  }
+
+  // 2. Logistics / Lorry Receipt (LR / Bilty)
+  if (
+    predType === 'lorry_receipt' ||
+    low.includes('lorry receipt') ||
+    low.includes('bilty') ||
+    low.includes('consignor') ||
+    low.includes('consignee') ||
+    /\blr[-_ ]?\d{3,}\b/.test(low)
+  ) {
+    return 'Lorry Receipt (LR)';
+  }
+
+  // 3. Railway Ticket / PNR
+  if (
+    predType === 'railway_ticket' ||
+    low.includes('irctc') ||
+    low.includes('indian railways') ||
+    low.includes('electronic reservation') ||
+    low.includes('shatabdi') ||
+    low.includes('rajdhani') ||
+    /\bpnr\b/.test(low)
+  ) {
+    return 'Railway Ticket / PNR';
+  }
+
+  // 4. Insurance Claim Form
+  if (
+    predType === 'insurance_claim' ||
+    low.includes('irdai') ||
+    low.includes('insurance claim') ||
+    low.includes('claim ref') ||
+    low.includes('policy id') ||
+    (low.includes('cashless') && low.includes('claim'))
+  ) {
+    return 'Insurance Claim Form';
+  }
+
+  // 5. Discharge Summary (check before generic OPD prescription)
+  if (
+    predType === 'medical_discharge' ||
+    low.includes('discharge summary') ||
+    low.includes('discharge meds') ||
+    low.includes('ipd no') ||
+    low.includes('admitted:')
+  ) {
+    return 'Discharge Summary';
+  }
+
+  // 6. Lab Diagnostic Report
+  if (
+    docCat === 'LAB_REPORT' ||
+    predType === 'lab_report' ||
+    tplId === 'lab_report' ||
+    low.includes('hemoglobin') ||
+    low.includes('hba1c') ||
+    low.includes('pathology') ||
+    low.includes('nabl') ||
+    low.includes('diagnostic report') ||
+    low.includes('lab report')
+  ) {
+    return 'Lab Diagnostic Report';
+  }
+
+  // 7. OPD Prescription
+  if (
+    docCat === 'MEDICAL_PRESCRIPTION' ||
+    docCat === 'MEDICAL_OPD' ||
+    predType === 'medical_prescription' ||
+    tplId === 'medical_rx' ||
+    low.includes('prescription') ||
+    low.includes('paracetamol') ||
+    /\bopd\b/.test(low) ||
+    /\brx\b/.test(low)
+  ) {
+    return 'OPD Prescription';
+  }
+
+  // 8. Utility Electricity Bill (check before generic invoice/receipt)
+  if (
+    predType === 'utility_bill' ||
+    low.includes('electricity bill') ||
+    low.includes('power corp') ||
+    low.includes('uppcl') ||
+    low.includes('smart meter') ||
+    low.includes('units consumed') ||
+    /\bkwh\b/.test(low) ||
+    low.includes('utility bill')
+  ) {
+    return 'Utility Electricity Bill';
+  }
+
+  // 9. Rental / Lease Deed
+  if (
+    predType === 'lease_deed' ||
+    tplId === 'rent_agreement' ||
+    low.includes('leave and license') ||
+    low.includes('rent agreement') ||
+    low.includes('lease deed') ||
+    low.includes('lessor') ||
+    low.includes('lessee') ||
+    low.includes('landlord') ||
+    low.includes('monthly rent')
+  ) {
+    return 'Rental / Lease Deed';
+  }
+
+  // 10. Court Circular
+  if (
+    docCat === 'GOVT_CIRCULAR' ||
+    predType === 'legal_circular' ||
+    tplId === 'govt_circular' ||
+    low.includes('high court') ||
+    low.includes('supreme court') ||
+    low.includes('writ petition') ||
+    low.includes('w.p.(c)') ||
+    low.includes('division bench') ||
+    low.includes('gazette') ||
+    low.includes('court circular') ||
+    low.includes('office memorandum')
+  ) {
+    return 'Court Circular';
+  }
+
+  // 11. Bank Passbook
+  if (
+    docCat === 'BANK_STATEMENT' ||
+    predType === 'bank_statement' ||
+    tplId === 'bank_statement' ||
+    low.includes('passbook') ||
+    low.includes('bank statement') ||
+    low.includes('ifsc') ||
+    low.includes('opening balance') ||
+    low.includes('closing balance')
+  ) {
+    return 'Bank Passbook';
+  }
+
+  // 12. GST Tax Invoice
+  if (
+    docCat === 'GST_INVOICE' ||
+    predType === 'gst_invoice' ||
+    tplId === 'gst_invoice' ||
+    low.includes('gstin') ||
+    low.includes('tax invoice') ||
+    low.includes('cgst') ||
+    low.includes('sgst')
+  ) {
+    return 'GST Tax Invoice';
+  }
+
+  if (docCat === 'LEGAL_AGREEMENT') return 'Rental / Lease Deed';
+  if (tplId === 'purchase_order') return 'Lorry Receipt (LR)';
+  return null;
+}
+
 export function extractDocQualityBadges(res: Record<string, unknown>): string[] {
   const badges: string[] = [];
   if (res.ocr_engine) {

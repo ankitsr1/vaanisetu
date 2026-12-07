@@ -60,8 +60,8 @@ export const DocStructuredExtractCard: React.FC<DocStructuredExtractProps> = ({
   lowDpiNote,
   redacted = false,
 }) => {
-  const [viewMode, setViewMode] = useState<'kv' | 'json' | 'text'>('kv');
-  const [copied, setCopied] = useState(false);
+  const [viewMode, setViewMode] = useState<'kv' | 'json' | 'text'>('text');
+  const [copiedTarget, setCopiedTarget] = useState<'text' | 'json' | null>(null);
 
   const entries = Object.entries(extractedData)
     .map(([k, v]) => [k, cleanValueText(v)] as const)
@@ -95,14 +95,14 @@ export const DocStructuredExtractCard: React.FC<DocStructuredExtractProps> = ({
 
   const detailByField = new Map(missingDetails.map((d) => [d.field, d]));
 
-  const handleCopy = async () => {
-    const content = viewMode === 'text' ? formattedPlainText : jsonPayload;
+  const handleCopy = async (kind: 'text' | 'json') => {
+    const content = kind === 'text' ? formattedPlainText : jsonPayload;
     try {
       await navigator.clipboard.writeText(content);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
+      setCopiedTarget(kind);
+      setTimeout(() => setCopiedTarget((prev) => (prev === kind ? null : prev)), 2000);
     } catch {
-      setCopied(false);
+      setCopiedTarget(null);
     }
   };
 
@@ -190,14 +190,15 @@ export const DocStructuredExtractCard: React.FC<DocStructuredExtractProps> = ({
           <div className="flex flex-wrap items-center gap-1.5">
             {(
               [
+                { id: 'text', label: 'Clean Text', Icon: FileText },
                 { id: 'kv', label: 'Key-Value', Icon: ListChecks },
                 { id: 'json', label: 'JSON', Icon: FileJson },
-                { id: 'text', label: 'Clean Text', Icon: FileText },
               ] as const
             ).map(({ id, label, Icon }) => (
               <button
                 key={id}
                 type="button"
+                aria-pressed={viewMode === id}
                 onClick={() => setViewMode(id)}
                 className="inline-flex items-center gap-1 rounded-full border px-3 py-1.5 text-xs font-bold"
                 style={{
@@ -212,12 +213,31 @@ export const DocStructuredExtractCard: React.FC<DocStructuredExtractProps> = ({
             ))}
             <button
               type="button"
-              onClick={() => void handleCopy()}
+              data-testid="doc-copy-text-btn"
+              onClick={() => void handleCopy('text')}
               className="inline-flex items-center gap-1 rounded-full border border-[var(--border-hairline)] px-3 py-1.5 text-xs font-semibold text-[var(--ink-primary)]"
               style={{ backgroundColor: 'var(--bg-subtle)' }}
             >
-              {copied ? <Check className="h-3.5 w-3.5 text-emerald-600" /> : <Copy className="h-3.5 w-3.5" />}
-              {copied ? 'Copied' : viewMode === 'text' ? 'Copy Text' : 'Copy JSON'}
+              {copiedTarget === 'text' ? (
+                <Check className="h-3.5 w-3.5 text-emerald-600" />
+              ) : (
+                <Copy className="h-3.5 w-3.5" />
+              )}
+              {copiedTarget === 'text' ? 'Copied Text' : 'Copy Text'}
+            </button>
+            <button
+              type="button"
+              data-testid="doc-copy-json-btn"
+              onClick={() => void handleCopy('json')}
+              className="inline-flex items-center gap-1 rounded-full border border-[var(--border-hairline)] px-3 py-1.5 text-xs font-semibold text-[var(--ink-primary)]"
+              style={{ backgroundColor: 'var(--bg-subtle)' }}
+            >
+              {copiedTarget === 'json' ? (
+                <Check className="h-3.5 w-3.5 text-emerald-600" />
+              ) : (
+                <Copy className="h-3.5 w-3.5" />
+              )}
+              {copiedTarget === 'json' ? 'Copied JSON' : 'Copy JSON'}
             </button>
           </div>
         </div>

@@ -12,7 +12,14 @@ import {
   validateBackendUrl,
 } from '../lib/apiClient';
 import { resolveHometownOrPin } from '../data/languages';
-import { extractDocQualityBadges, mapBackendFieldsToBBox, resolveTemplateForDocCategory } from '../data/docSamples';
+import {
+  DOC_SAMPLES,
+  TEMPLATES_12,
+  extractDocQualityBadges,
+  mapBackendFieldsToBBox,
+  resolveTemplateForDocCategory,
+  resolveUiCategoryForDocument,
+} from '../data/docSamples';
 import { computeScaledDimensions, isPreprocessableRasterImage, preprocessImageForOcr } from '../lib/imagePreprocess';
 import { computeMonthlyCosts } from '../data/pricing';
 import { buildQrMatrix, buildQrSvgPath } from '../lib/qrSvg';
@@ -929,15 +936,32 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.2.0-web)', () => {
     expect(document.body.textContent).not.toContain('**');
     expect(document.body.textContent).not.toContain('Father Name: Father');
 
-    // Verify missing_details + Clean Text tab
-    expect(screen.getByTestId('doc-missing-fields-panel').textContent).toContain(
-      "Father's Name could not be read reliably",
-    );
-    fireEvent.click(screen.getByRole('button', { name: 'Clean Text' }));
+    // Verify Clean Text is shown BY DEFAULT on upload & category pill auto-selects "Aadhaar / PAN KYC"
+    const panPill = screen.getByRole('button', { name: 'Aadhaar / PAN KYC' });
+    const opdPill = screen.getByRole('button', { name: 'OPD Prescription' });
+    expect(panPill).toHaveAttribute('aria-pressed', 'true');
+    expect(opdPill).toHaveAttribute('aria-pressed', 'false');
+
+    const cleanBtn = screen.getByRole('button', { name: 'Clean Text' });
+    expect(cleanBtn).toHaveAttribute('aria-pressed', 'true');
     const cleanPre = screen.getByTestId('doc-clean-plain-text');
     expect(cleanPre.textContent).toContain('Holder Name: SURUCHI DAS');
     expect(cleanPre.textContent).not.toContain('###');
     expect(cleanPre.textContent).not.toContain('**');
+
+    // Verify manual toggle between Key-Value, JSON, plus both Copy Text and Copy JSON buttons
+    expect(screen.getByTestId('doc-copy-text-btn')).toHaveTextContent('Copy Text');
+    expect(screen.getByTestId('doc-copy-json-btn')).toHaveTextContent('Copy JSON');
+    fireEvent.click(screen.getByRole('button', { name: 'Key-Value' }));
+    expect(screen.getByTestId('doc-structured-extract-card').textContent).toContain('GKEPD5429N');
+    fireEvent.click(screen.getByRole('button', { name: 'JSON' }));
+    expect(screen.getByTestId('doc-extracted-json-pre').textContent).toContain('"document_type": "ID_PAN"');
+    fireEvent.click(screen.getByRole('button', { name: 'Clean Text' }));
+
+    // Verify missing_details panel
+    expect(screen.getByTestId('doc-missing-fields-panel').textContent).toContain(
+      "Father's Name could not be read reliably",
+    );
 
     // Trigger Auto-Crop & Retry and verify force_auto_crop & NANPI DAS update
     fireEvent.click(screen.getByRole('button', { name: /Auto-Crop & Retry/i }));
@@ -945,6 +969,17 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.2.0-web)', () => {
       expect(screen.getByTestId('doc-structured-extract-card').textContent).toContain('NANPI DAS');
     });
     expect(sawForceAutoCrop).toBe('true');
+
+    // Verify deterministic 1-to-1 auto-selection for all 12 workflow categories
+    for (const tplName of TEMPLATES_12) {
+      const sample = DOC_SAMPLES[tplName];
+      const detected = resolveUiCategoryForDocument({
+        predicted_type: sample.classification.predictedType,
+        template_id: sample.templateId,
+        raw_text: sample.unredactedRaw,
+      });
+      expect(detected).toBe(tplName);
+    }
 
     fetchSpy.mockRestore();
     localStorage.clear();
