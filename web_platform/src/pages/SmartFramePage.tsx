@@ -27,6 +27,11 @@ function parsePillarParam(raw: string | null): SmartFramePillar {
 export const SmartFramePage: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
   const { targetLang, setTargetLang, hometownLabel, toast } = usePlatform();
+  const initialPillar = parsePillarParam(searchParams.get('pillar'));
+  const [qVisionLangOverride, setQVisionLangOverride] = useState<string | null>(
+    initialPillar === 'q-vision' ? 'en' : null,
+  );
+  const effectiveTargetLang = qVisionLangOverride ?? targetLang;
   const [scenarioId, setScenarioId] = useState<SmartFrameScenarioId>('industrial');
   const [pinQuery, setPinQuery] = useState(hometownLabel || 'Ahmedabad');
   const [bridgeRoomCode, setBridgeRoomCode] = useState('');
@@ -40,7 +45,7 @@ export const SmartFramePage: React.FC = () => {
 
   const activePillar = parsePillarParam(searchParams.get('pillar'));
   const activeScenario = getSmartFrameScenario(scenarioId);
-  const tgtMeta = getLanguageMeta(targetLang);
+  const tgtMeta = getLanguageMeta(effectiveTargetLang);
 
   const handleSelectPillar = (pillar: SmartFramePillar) => {
     const next = new URLSearchParams(searchParams);
@@ -59,6 +64,7 @@ export const SmartFramePage: React.FC = () => {
       toast('Enter any Indian city (Ahmedabad, Madurai, Hyderabad) or 6-digit PIN');
       return;
     }
+    setQVisionLangOverride(null);
     setTargetLang(match.lang, match.label);
     pushSyncLog('Q-Translate AI', `HUD output switched to ${match.label} (${match.lang.toUpperCase()})`);
     toast(`Smart AI Frame language updated: ${match.label}`);
@@ -139,6 +145,7 @@ export const SmartFramePage: React.FC = () => {
                 type="button"
                 onClick={() => {
                   setPinQuery(preset.city);
+                  setQVisionLangOverride(null);
                   setTargetLang(preset.lang, preset.city);
                   setAnalysis(null);
                 }}
@@ -164,10 +171,11 @@ export const SmartFramePage: React.FC = () => {
           </label>
           <select
             aria-label="Smart Frame target language"
-            value={targetLang}
+            value={effectiveTargetLang}
             onChange={(e) => {
               const code = e.target.value;
               const match = HOMETOWN_PRESETS.find((h) => h.lang === code);
+              setQVisionLangOverride(null);
               setTargetLang(code, match?.city ?? code.toUpperCase());
               setAnalysis(null);
             }}
@@ -206,7 +214,7 @@ export const SmartFramePage: React.FC = () => {
       />
 
       {activePillar === 'q-translate' && (
-        <QTranslatePillarPanel targetLang={targetLang} showDevControls={showDevControls} />
+        <QTranslatePillarPanel targetLang={effectiveTargetLang} showDevControls={showDevControls} />
       )}
 
       {activePillar === 'q-vision' && (
@@ -216,7 +224,7 @@ export const SmartFramePage: React.FC = () => {
             setScenarioId(id);
             setAnalysis(null);
           }}
-          targetLang={targetLang}
+          targetLang={effectiveTargetLang}
           analysis={analysis}
           onAnalysisResult={(res) => setAnalysis(res)}
           onPushSyncLog={pushSyncLog}
@@ -232,7 +240,7 @@ export const SmartFramePage: React.FC = () => {
               setScenarioId(id);
               setAnalysis(null);
             }}
-            targetLang={targetLang}
+            targetLang={effectiveTargetLang}
             bridgeRoomCode={bridgeRoomCode}
             analysis={analysis}
             analyzing={false}
@@ -242,7 +250,7 @@ export const SmartFramePage: React.FC = () => {
           />
           <SmartFrameMeshSidebar
             scenario={activeScenario}
-            targetLang={targetLang}
+            targetLang={effectiveTargetLang}
             analysis={analysis}
             syncLogs={syncLogs}
             onPushSyncLog={pushSyncLog}

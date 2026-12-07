@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import json
 import logging
+import threading
 import time
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from typing import Annotated, Any
 
 from fastapi import (
@@ -21,15 +23,15 @@ from fastapi import (
     WebSocket,
     WebSocketDisconnect,
 )
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from backend.core.hometown_resolver import HometownResolver
 from backend.core.model_gateway import InferenceGateway
 from backend.pipeline.audio_ingest import encode_pcm16_to_wav_bytes
-from backend.pipeline.document_ai import redact_document_pii
+from backend.pipeline.document_ai import DocumentAIProcessor, redact_document_pii
 from backend.pipeline.register_agent import RegisterToneAdapter, normalize_indian_asr_text
 from backend.pipeline.smart_frame import (
-    MAX_FRAME_BYTES,
     MAX_WS_HUD_FRAME_BYTES,
     SMART_FRAME_SCENARIOS,
     SmartFrameValidationError,
@@ -38,11 +40,17 @@ from backend.pipeline.smart_frame import (
     invoke_wearable_agent_mesh,
     resolve_vision_detector_info,
 )
+from backend.pipeline.smart_frame_vision_bridge import (
+    MAX_QVISION_UPLOAD_BYTES,
+    _decode_qvision_bytes_in_ram,
+    run_unified_qvision_extraction,
+)
 from backend.security.guard import (
     SecurityPolicy,
     SessionAdmissionGuard,
     SlidingWindowRateLimiter,
 )
+from backend.storage.category_store import DocumentCategoryStore
 
 logger = logging.getLogger(__name__)
 
@@ -72,12 +80,37 @@ def create_smart_frame_router(
     gpu_semaphore: asyncio.Semaphore | None = None,
     rate_limiter: SlidingWindowRateLimiter | None = None,
     session_guard: SessionAdmissionGuard | None = None,
+    doc_processor: DocumentAIProcessor | None = None,
+    category_store: DocumentCategoryStore | None = None,
 ) -> APIRouter:
     """Create FastAPI router exposing Smart AI Frame multimodal REST and AR HUD WebSocket."""
     router = APIRouter(prefix="/api/v1/smart-frame", tags=["smart-frame"])
     sf_rl = rate_limiter or SlidingWindowRateLimiter(max_requests=120, window_seconds=60.0)
     hud_guard = session_guard or SessionAdmissionGuard(max_sessions=32, max_per_ip=4)
     shared_gpu_sem = gpu_semaphore or asyncio.Semaphore(1)
+    shared_proc = doc_processor or DocumentAIProcessor(
+        resolver=resolver, tone_adapter=tone_adapter
+    )
+    shared_cat_store = category_store or DocumentCategoryStore()
+
+    async def _read_validated_frame(upload: UploadFile | None) -> tuple[bytes, str]:
+        if upload is None:
+            raise HTTPException(status_code=400, detail="Missing frame upload file")
+        raw = await upload.read(MAX_QVISION_UPLOAD_BYTES + 1)
+        if len(raw) > MAX_QVISION_UPLOAD_BYTES:
+            raise HTTPException(
+                status_code=413,
+                detail=f"Frame exceeds {MAX_QVISION_UPLOAD_BYTES // (1024 * 1024)} MiB RAM limit",
+            )
+        fname = upload.filename or "frame.jpg"
+        return raw, fname
+
+    def _parse_bool_flag(raw_val: str | bool | None, default: bool) -> bool:
+        if isinstance(raw_val, bool):
+            return raw_val
+        if raw_val is None or str(raw_val).strip() == "":
+            return default
+        return str(raw_val).strip().lower() in ("1", "true", "yes", "on")
 
     def _guard_http(request: Request) -> None:
         security_policy.enforce_http_guard(
@@ -99,7 +132,7 @@ def create_smart_frame_router(
             "dpdp_pii_redaction": True,
             "third_party_ai_proxies": 0,
             "agpl_engines": 0,
-            "max_frame_bytes": MAX_FRAME_BYTES,
+            "max_frame_bytes": MAX_QVISION_UPLOAD_BYTES,
             "ws_frame_cap_bytes": MAX_WS_HUD_FRAME_BYTES,
             "hardware_profiles": [
                 {
@@ -120,37 +153,44 @@ def create_smart_frame_router(
     @router.post("/analyze-frame")
     async def analyze_frame_endpoint(
         request: Request,
-        file: Annotated[UploadFile, File(...)],
-        target_lang: Annotated[str, Form()] = "hi",
+        file: Annotated[UploadFile | None, File()] = None,
+        image: Annotated[UploadFile | None, File()] = None,
+        target_lang: Annotated[str, Form()] = "en",
         hometown: Annotated[str, Form()] = "",
         scenario: Annotated[str, Form()] = "auto",
-        redact_pii: Annotated[bool, Form()] = True,
-        speak_cue: Annotated[bool, Form()] = False,
+        scenario_id: Annotated[str, Form()] = "",
+        redact_pii: Annotated[str, Form()] = "false",
+        translate_enabled: Annotated[str, Form()] = "true",
+        force_auto_crop: Annotated[str, Form()] = "true",
+        speak_cue: Annotated[str, Form()] = "false",
     ) -> dict[str, Any]:
         _guard_http(request)
-        raw = await file.read(MAX_FRAME_BYTES + 1)
-        if len(raw) > MAX_FRAME_BYTES:
-            raise HTTPException(
-                status_code=413,
-                detail=f"Frame exceeds {MAX_FRAME_BYTES // (1024 * 1024)} MiB RAM limit",
-            )
+        raw, fname = await _read_validated_frame(file or image)
         rt = runtime_getter()
+        eff_scenario = (scenario_id or scenario or "auto").strip()
+        eff_redact = _parse_bool_flag(redact_pii, False)
+        eff_translate = _parse_bool_flag(translate_enabled, True)
+        eff_crop = _parse_bool_flag(force_auto_crop, True)
+        eff_speak = _parse_bool_flag(speak_cue, False)
 
         def _run_frame() -> dict[str, Any]:
-            res = analyze_ar_frame(
-                raw,
-                filename=file.filename or "frame.jpg",
-                target_lang=target_lang,
-                hometown=hometown,
-                scenario=scenario,
-                redact_pii=redact_pii,
-                speak_cue=speak_cue,
+            return run_unified_qvision_extraction(
+                image_bytes=raw,
+                filename=fname,
+                scenario=eff_scenario,
+                doc_processor=shared_proc,
+                category_store=shared_cat_store,
                 mt_stage=rt.mt,
-                tts_stage=rt.tts if speak_cue else None,
+                tts_stage=rt.tts if eff_speak else None,
                 resolver=resolver,
                 tone_adapter=tone_adapter,
+                target_lang=target_lang,
+                hometown=hometown,
+                translate_enabled=eff_translate,
+                redact_pii=eff_redact,
+                speak_cue=eff_speak,
+                force_auto_crop=eff_crop,
             )
-            return res.to_dict()
 
         try:
             async with shared_gpu_sem:
@@ -166,71 +206,142 @@ def create_smart_frame_router(
     @router.post("/analyze-frame-stream")
     async def analyze_smart_frame_stream_endpoint(
         request: Request,
-        image: UploadFile = File(...),  # noqa: B008
-        scenario_id: str = Form(default="industrial"),
-        target_lang: str = Form(default="en"),
-        translate_enabled: str = Form(default="false"),
-        pii_mask: str = Form(default="false"),
-    ) -> Any:
-        from fastapi.responses import StreamingResponse
-
-        from backend.pipeline.smart_frame_vision_bridge import (
-            MAX_QVISION_IMAGE_PIXELS,
-            run_unified_qvision_extraction,
-        )
-
+        file: Annotated[UploadFile | None, File()] = None,
+        image: Annotated[UploadFile | None, File()] = None,
+        target_lang: Annotated[str, Form()] = "en",
+        hometown: Annotated[str, Form()] = "",
+        scenario: Annotated[str, Form()] = "auto",
+        scenario_id: Annotated[str, Form()] = "",
+        redact_pii: Annotated[str, Form()] = "false",
+        pii_mask: Annotated[str, Form()] = "",
+        translate_enabled: Annotated[str, Form()] = "true",
+        force_auto_crop: Annotated[str, Form()] = "true",
+        speak_cue: Annotated[str, Form()] = "false",
+    ) -> StreamingResponse:
         _guard_http(request)
-        raw_bytes = await image.read()
-        if not raw_bytes:
-            raise HTTPException(status_code=400, detail="Empty image upload")
+        raw_bytes, fname = await _read_validated_frame(file or image)
 
-        # Validate image dimensions upfront so 24MP+ bombs return 413/415 before streaming
-        import io as _io
-
-        from PIL import Image as _Image
-
+        # Validate magic bytes + pre-decode dimensions (24MP / 10,000px) upfront before streaming
         try:
-            with _Image.open(_io.BytesIO(raw_bytes)) as opened:
-                w, h = opened.size
-                if w * h > MAX_QVISION_IMAGE_PIXELS:
-                    raise HTTPException(status_code=413, detail="Image exceeds 24 MP safety limit")
-        except HTTPException:
-            raise
-        except Exception as exc:
-            raise HTTPException(status_code=415, detail="Unsupported or corrupted image") from exc
+            bgr_arr, _fmt, parsed_dpi = await asyncio.to_thread(
+                _decode_qvision_bytes_in_ram, raw_bytes, filename=fname
+            )
+        except SmartFrameValidationError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
-        tx_on = translate_enabled.strip().lower() in ("1", "true", "yes", "on")
-        mask_on = pii_mask.strip().lower() in ("1", "true", "yes", "on")
-        fname = image.filename or "frame.jpg"
+        eff_scenario = (scenario_id or scenario or "auto").strip()
+        eff_redact = _parse_bool_flag(pii_mask if pii_mask.strip() else redact_pii, False)
+        eff_translate = _parse_bool_flag(translate_enabled, True)
+        eff_crop = _parse_bool_flag(force_auto_crop, True)
+        eff_speak = _parse_bool_flag(speak_cue, False)
+        rt = runtime_getter()
 
-        async def _event_gen():
-            events: list[str] = []
+        def _fmt_sse(ev_name: str, payload_obj: dict[str, Any]) -> str:
+            return f"event: {ev_name}\ndata: {json.dumps(payload_obj, ensure_ascii=False)}\n\n"
 
-            def _cb(stage: str, pct: int, msg: str, extra: dict[str, Any] | None) -> None:
-                payload: dict[str, Any] = {
-                    "stage": stage,
-                    "percent": pct,
+        async def _event_stream() -> AsyncIterator[str]:
+            t0 = time.perf_counter()
+            loop = asyncio.get_running_loop()
+            queue: asyncio.Queue[tuple[str, dict[str, Any]] | None] = asyncio.Queue()
+            cancel_event = threading.Event()
+
+            def _cb(
+                stage_name: str, pct: int, msg: str, dur_ms: float | None = None
+            ) -> None:
+                if cancel_event.is_set() or stage_name == "completed":
+                    return
+                ev_payload: dict[str, Any] = {
+                    "stage": stage_name,
+                    "percent": int(pct),
                     "message": msg,
+                    "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
                 }
-                if extra is not None:
-                    payload["result"] = extra
-                events.append(f"data: {json.dumps(payload, ensure_ascii=False)}\n\n")
+                if dur_ms is not None:
+                    ev_payload["duration_ms"] = dur_ms
+                loop.call_soon_threadsafe(queue.put_nowait, ("stage", ev_payload))
 
-            async with shared_gpu_sem:
-                await asyncio.to_thread(
-                    run_unified_qvision_extraction,
-                    image_bytes=raw_bytes,
-                    filename=fname,
-                    scenario_id=scenario_id,
-                    target_lang=target_lang,
-                    translate_enabled=tx_on,
-                    pii_mask=mask_on,
-                    progress_cb=_cb,
-                )
-            for ev in events:
-                yield ev
+            async def _produce() -> None:
+                try:
+                    async with shared_gpu_sem:
+                        out = await asyncio.to_thread(
+                            run_unified_qvision_extraction,
+                            image_bgr=bgr_arr,
+                            filename=fname,
+                            scenario=eff_scenario,
+                            doc_processor=shared_proc,
+                            category_store=shared_cat_store,
+                            mt_stage=rt.mt,
+                            tts_stage=rt.tts if eff_speak else None,
+                            resolver=resolver,
+                            tone_adapter=tone_adapter,
+                            declared_dpi=parsed_dpi,
+                            target_lang=target_lang,
+                            hometown=hometown,
+                            translate_enabled=eff_translate,
+                            redact_pii=eff_redact,
+                            speak_cue=eff_speak,
+                            force_auto_crop=eff_crop,
+                            progress_cb=_cb,
+                        )
+                    gateway.registry.record_call(
+                        "vision_q_vision_edge", out["stage_ms"]["ocr_ms"]
+                    )
+                    gateway.registry.record_call(
+                        "ar_nexus_fusion", out["stage_ms"]["total_ms"]
+                    )
+                    loop.call_soon_threadsafe(
+                        queue.put_nowait,
+                        (
+                            "complete",
+                            {
+                                **out,
+                                "stage": "completed",
+                                "percent": 100,
+                                "message": "Extraction complete · Clean Output Ready",
+                                "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+                                "result": out,
+                            },
+                        ),
+                    )
+                except SmartFrameValidationError as exc:
+                    loop.call_soon_threadsafe(
+                        queue.put_nowait,
+                        ("error", {"detail": exc.detail, "status_code": exc.status_code}),
+                    )
+                except Exception as exc:
+                    loop.call_soon_threadsafe(
+                        queue.put_nowait,
+                        ("error", {"detail": str(exc), "status_code": 500}),
+                    )
+                finally:
+                    loop.call_soon_threadsafe(queue.put_nowait, None)
 
-        return StreamingResponse(_event_gen(), media_type="text/event-stream")
+            prod_task = asyncio.create_task(_produce())
+            try:
+                while True:
+                    if await request.is_disconnected():
+                        cancel_event.set()
+                        break
+                    item = await queue.get()
+                    if item is None:
+                        break
+                    ev_name, payload_obj = item
+                    yield _fmt_sse(ev_name, payload_obj)
+            finally:
+                cancel_event.set()
+                if not prod_task.done():
+                    prod_task.cancel()
+                    with contextlib.suppress(asyncio.CancelledError, Exception):
+                        await prod_task
+
+        return StreamingResponse(
+            _event_stream(),
+            media_type="text/event-stream",
+            headers={
+                "Cache-Control": "no-cache, no-store",
+                "X-Accel-Buffering": "no",
+            },
+        )
 
     @router.post("/agent-mesh")
     async def wearable_agent_mesh_endpoint(

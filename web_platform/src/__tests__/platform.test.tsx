@@ -1639,53 +1639,106 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.2.0-web)', () => {
     unmount();
   });
 
-  it('QVisionPillarPanel defaults Mask PII OFF, Translate OFF (English), and renders DocStructuredExtractCard', async () => {
-    const { QVisionPillarPanel } = await import('../components/smartframe/QVisionPillarPanel');
-    const { SMART_FRAME_SCENARIOS } = await import('../data/smartFrameScenarios');
-    const { PlatformProvider } = await import('../context/PlatformContext');
-    const mockAnalysis = {
-      status: 'ok',
-      scenario_id: 'industrial',
-      engine: 'glm_ocr_http',
-      latency_ms: 48,
-      document_type: 'pan_card',
-      extracted_data: {
-        pan_number: 'GKEPD5429N',
-        holder_name: 'SURUCHI DAS',
-        father_name: 'NANPI DAS',
-        date_of_birth: '01/02/1960',
-      },
-      missing_fields: [],
-      clean_plain_text: 'Document Category: ID PAN\nPan Number: GKEPD5429N\nHolder Name: SURUCHI DAS',
-      dropped_garbage_count: 5,
-      auto_cropped: true,
-      detected_objects: [{ object_id: 'pan-1', label: 'PAN Card', confidence: 0.96, bbox: [0.1, 0.1, 0.9, 0.9] }],
-      text_anchors: [],
-      contextual_grounding: {
-        safety_summary: 'PAN Card verified for SURUCHI DAS (GKEPD5429N).',
-        workflow_tip: 'Verify DOB 01/02/1960 against KYC record.',
-      },
-    } as unknown as import('../lib/apiClient').SmartFrameAnalysisResponse;
+  it('Q-Vision AI defaults to English ON + Mask PII OFF, toggles Translate OFF, streams SSE 100%, and renders Document AI parity card', async () => {
+    localStorage.setItem(STORAGE_KEYS.backendWsOverride, 'wss://mock-rtx.trycloudflare.com');
+    let capturedTranslateFlag = '';
+    let capturedRedactFlag = '';
 
-    const { unmount } = render(
-      <PlatformProvider>
-        <QVisionPillarPanel
-          scenario={SMART_FRAME_SCENARIOS[0]}
-          onSelectScenario={vi.fn()}
-          targetLang="ta"
-          analysis={mockAnalysis}
-          onAnalysisResult={vi.fn()}
-          onPushSyncLog={vi.fn()}
-          showDevControls={false}
-        />
-      </PlatformProvider>,
-    );
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const url = String(input);
+      if (url.includes('/runtime-config.json')) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ backend_ws_url: 'wss://mock-rtx.trycloudflare.com' }), { status: 200 }),
+        );
+      }
+      if (url.endsWith('/health')) {
+        return Promise.resolve(new Response(JSON.stringify({ status: 'ok', platform_version: '2.6.0' }), { status: 200 }));
+      }
+      if (url.includes('/api/v1/smart-frame/analyze-frame-stream')) {
+        const fd = init?.body as FormData;
+        capturedTranslateFlag = String(fd?.get('translate_enabled') ?? '');
+        capturedRedactFlag = String(fd?.get('redact_pii') ?? '');
+        const finalPayload = {
+          brand: 'Smart AI Frame',
+          scenario: 'document_kyc',
+          scene_type: 'Aadhaar / PAN KYC',
+          detected_format: 'jpeg',
+          document_type: 'ID_PAN',
+          target_lang: 'en',
+          target_language_name: 'Original',
+          ocr_engine: 'rtx_cuda_rapidocr+glm_ocr',
+          gpu_engine_used: 'rtx_cuda_rapidocr+glm_ocr',
+          objects: [{ object_id: 'doc_1', label: 'Indian KYC ID Card', confidence: 0.96, bbox: [0.02, 0.02, 0.98, 0.98] }],
+          ocr_anchors: [{ anchor_id: 'anc_01', bbox: [0.08, 0.14, 0.92, 0.23], source_text: 'Pan Number: GKEPD5429N', translated_text: 'Pan Number: GKEPD5429N', confidence: 0.96, z_depth_m: 1.4 }],
+          spatial_cues: [{ cue_id: 'cue_doc_grounding', severity: 'ok', title: 'Aadhaar / PAN KYC Extraction', detail: 'PAN GKEPD5429N' }],
+          extracted_data: {
+            pan_number: 'GKEPD5429N',
+            holder_name: 'SURUCHI DAS',
+            father_name: 'NANPI DAS',
+            date_of_birth: '01/02/1960',
+          },
+          missing_fields: [],
+          clean_plain_text: 'Document Category: Aadhaar / PAN KYC\nPan Number: GKEPD5429N\nHolder Name: SURUCHI DAS\nFather Name: NANPI DAS\nDate Of Birth: 01/02/1960',
+          dropped_garbage_count: 6,
+          low_dpi_note: 'Low-resolution input enhanced (20 DPI -> ~72 DPI).',
+          cropped_preview_b64: 'data:image/jpeg;base64,/9j/croppedmock',
+          contextual_grounding: 'Aadhaar / PAN KYC verified — PAN GKEPD5429N · Holder: SURUCHI DAS · Father: NANPI DAS.',
+          scene_summary: 'Pan Number: GKEPD5429N',
+          translated_summary: 'Pan Number: GKEPD5429N',
+          redacted_count: 0,
+          stage_ms: { enhance_ms: 18, ocr_ms: 120, mt_ms: 0, total_ms: 210 },
+          bytes_stored_on_disk: 0,
+        };
+        const sse = [
+          'event: stage\ndata: {"stage":"enhancing","percent":38,"message":"Auto-cropping borders"}\n\n',
+          `event: complete\ndata: ${JSON.stringify({ ...finalPayload, stage: 'completed', percent: 100, result: finalPayload })}\n\n`,
+        ].join('');
+        const stream = new ReadableStream({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode(sse));
+            controller.close();
+          },
+        });
+        return Promise.resolve(new Response(stream, { status: 200, headers: { 'Content-Type': 'text/event-stream' } }));
+      }
+      return Promise.resolve(new Response(JSON.stringify({ categories: [] }), { status: 200 }));
+    });
+
+    const { container, unmount } = renderAt('/products/smart-frame?pillar=q-vision');
+    expect(await screen.findByTestId('qvision-pillar-panel')).toBeInTheDocument();
+    await waitFor(() => {
+      expect(document.body.textContent).toContain('Live AI Ready');
+    });
+
+    const langSelect = screen.getByLabelText('Smart Frame target language') as HTMLSelectElement;
+    expect(langSelect.value).toBe('en');
 
     const translateBtn = screen.getByTestId('qvision-translate-toggle');
-    expect(translateBtn.textContent).toContain('OFF');
-    expect(screen.getByTestId('qvision-pii-toggle').textContent).toContain('OFF');
-    expect(screen.getAllByText(/GKEPD5429N/).length).toBeGreaterThanOrEqual(2);
+    expect(translateBtn.textContent).toContain('Translate: ON (English (India))');
+    expect(screen.getByTestId('qvision-pii-toggle').textContent).toContain('Mask PII: OFF');
+
+    // Toggle Translate OFF before uploading
+    fireEvent.click(translateBtn);
+    expect(screen.getByTestId('qvision-translate-toggle').textContent).toContain('Translate: OFF (Original)');
+
+    const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement;
+    const mockFile = new File([new Uint8Array([0xff, 0xd8, 0xff, 0xd9])], '1000533904.jpg', { type: 'image/jpeg' });
+    fireEvent.change(fileInput, { target: { files: [mockFile] } });
+
+    expect(await screen.findByTestId('doc-structured-extract-card')).toBeInTheDocument();
+    expect(capturedTranslateFlag).toBe('false');
+    expect(capturedRedactFlag).toBe('false');
+    expect(screen.getByTestId('doc-progress-percent').textContent).toBe('100%');
+
+    const visorImg = container.querySelector('img[alt="Auto-cropped optical scene preview"]') as HTMLImageElement;
+    expect(visorImg?.getAttribute('src')).toBe('data:image/jpeg;base64,/9j/croppedmock');
+    expect(screen.getByText(/Indian KYC ID Card/i)).toBeInTheDocument();
+    expect(screen.queryByText(/control panel/i)).not.toBeInTheDocument();
+    expect(screen.getByTestId('qvision-contextual-insight').textContent).toContain('SURUCHI DAS');
     expect(screen.queryByText(/415V/i)).not.toBeInTheDocument();
+    expect(screen.getByText(/MISSING \/ UNREADABLE INFORMATION \(0\)/i)).toBeInTheDocument();
+
+    fetchSpy.mockRestore();
     unmount();
   });
 });

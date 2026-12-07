@@ -9,18 +9,42 @@ export interface SmartFrameAnchor {
 
 export interface SmartFrameAnalysisResponse {
   scenario: string;
+  scene_type?: string;
   detected_format: string;
+  document_type?: string;
   target_lang: string;
   target_language_name: string;
   ocr_engine: string;
+  gpu_engine_used?: string;
   objects: Array<{ object_id: string; label: string; confidence: number; bbox: [number, number, number, number] }>;
   ocr_anchors: SmartFrameAnchor[];
   spatial_cues: Array<{ cue_id: string; severity: string; title: string; detail: string }>;
   scene_summary: string;
   translated_summary: string;
   redacted_count: number;
+  redacted?: boolean;
+  translate_enabled?: boolean;
+  resolved_category?: {
+    slug: string;
+    label: string;
+    schema_fields?: string[];
+    is_builtin?: boolean;
+    is_newly_created?: boolean;
+    usage_count?: number;
+  };
+  extracted_data?: Record<string, unknown>;
+  missing_fields?: string[];
+  missing_details?: Array<{ field: string; label: string; reason: string }>;
+  clean_plain_text?: string;
+  original_plain_text?: string;
+  dropped_garbage_count?: number;
+  low_dpi_note?: string | null;
+  was_auto_cropped?: boolean;
+  cropped_preview_b64?: string;
+  contextual_grounding?: string;
+  image_quality?: Record<string, unknown>;
   ar_cog_sync_log?: Array<{ tag: string; msg: string }>;
-  stage_ms: { preprocess_ms?: number; detect_ms?: number; ocr_ms?: number; mt_ms?: number; total_ms: number };
+  stage_ms: { preprocess_ms?: number; enhance_ms?: number; detect_ms?: number; ocr_ms?: number; mt_ms?: number; total_ms: number };
   audio_wav_b64?: string;
   bytes_stored_on_disk: number;
 }
@@ -1043,16 +1067,140 @@ export class VaaniApiClient {
 
   async analyzeSmartFrame(
     file: File | Blob,
-    opts: { targetLang: string; hometown?: string; scenario?: string; redactPii?: boolean; speakCue?: boolean; signal?: AbortSignal },
+    opts: {
+      targetLang: string;
+      hometown?: string;
+      scenario?: string;
+      redactPii?: boolean;
+      translateEnabled?: boolean;
+      forceAutoCrop?: boolean;
+      speakCue?: boolean;
+      signal?: AbortSignal;
+    },
   ): Promise<SmartFrameAnalysisResponse> {
     const fd = new FormData();
     fd.append('file', file, file instanceof File ? file.name : 'hud_frame.jpg');
     fd.append('target_lang', opts.targetLang);
     if (opts.hometown) fd.append('hometown', opts.hometown);
     fd.append('scenario', opts.scenario ?? 'auto');
-    fd.append('redact_pii', opts.redactPii === false ? 'false' : 'true');
+    fd.append('redact_pii', opts.redactPii ? 'true' : 'false');
+    fd.append('translate_enabled', opts.translateEnabled === false ? 'false' : 'true');
+    fd.append('force_auto_crop', opts.forceAutoCrop === false ? 'false' : 'true');
     fd.append('speak_cue', opts.speakCue === true ? 'true' : 'false');
-    return this.requestJson('/api/v1/smart-frame/analyze-frame', { method: 'POST', body: fd, signal: opts.signal }, 45000);
+    return this.requestJson('/api/v1/smart-frame/analyze-frame', { method: 'POST', body: fd, signal: opts.signal }, 60000);
+  }
+
+  async analyzeSmartFrameStream(
+    file: File | Blob,
+    opts: {
+      targetLang: string;
+      hometown?: string;
+      scenario?: string;
+      redactPii?: boolean;
+      translateEnabled?: boolean;
+      forceAutoCrop?: boolean;
+      speakCue?: boolean;
+      signal?: AbortSignal;
+      onStage?: (ev: {
+        stage?: string;
+        percent?: number;
+        message?: string;
+        elapsed_ms?: number;
+        duration_ms?: number;
+      }) => void;
+    },
+  ): Promise<SmartFrameAnalysisResponse> {
+    const fd = new FormData();
+    fd.append('file', file, file instanceof File ? file.name : 'hud_frame.jpg');
+    fd.append('target_lang', opts.targetLang);
+    if (opts.hometown) fd.append('hometown', opts.hometown);
+    fd.append('scenario', opts.scenario ?? 'auto');
+    fd.append('redact_pii', opts.redactPii ? 'true' : 'false');
+    fd.append('translate_enabled', opts.translateEnabled === false ? 'false' : 'true');
+    fd.append('force_auto_crop', opts.forceAutoCrop === false ? 'false' : 'true');
+    fd.append('speak_cue', opts.speakCue === true ? 'true' : 'false');
+
+    const parseBlock = (raw: string): { eventName: string; data: Record<string, unknown> } | null => {
+      let eventName = 'message';
+      const lines: string[] = [];
+      for (const ln of raw.split(/\r?\n/)) {
+        if (ln.startsWith('event:')) eventName = ln.slice(6).trim();
+        else if (ln.startsWith('data:')) lines.push(ln.slice(5).trim());
+      }
+      if (!lines.length) return null;
+      try {
+        return { eventName, data: JSON.parse(lines.join('\n')) as Record<string, unknown> };
+      } catch {
+        return null;
+      }
+    };
+
+    try {
+      const resp = await this.requestWithSelfHeal(
+        '/api/v1/smart-frame/analyze-frame-stream',
+        { method: 'POST', body: fd, signal: opts.signal },
+        120000,
+      );
+      const ctype = (resp.headers.get('content-type') || '').toLowerCase();
+      if (!ctype.includes('text/event-stream') || !resp.body || typeof resp.body.getReader !== 'function') {
+        return (await resp.json()) as SmartFrameAnalysisResponse;
+      }
+      const reader = resp.body.getReader();
+      const onAbort = () => {
+        void reader.cancel();
+      };
+      if (opts.signal?.aborted) {
+        void reader.cancel();
+        throw new DOMException('Aborted', 'AbortError');
+      }
+      opts.signal?.addEventListener('abort', onAbort, { once: true });
+      const decoder = new TextDecoder();
+      let buf = '';
+      let finalRes: SmartFrameAnalysisResponse | null = null;
+      try {
+        while (true) {
+          if (opts.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+          const { value, done } = await reader.read();
+          if (value) buf += decoder.decode(value, { stream: !done });
+          const parts = buf.split(/\r?\n\r?\n/);
+          buf = parts.pop() || '';
+          for (const block of parts) {
+            const parsed = parseBlock(block);
+            if (!parsed) continue;
+            if (parsed.eventName === 'stage') {
+              opts.onStage?.(parsed.data as Parameters<NonNullable<typeof opts.onStage>>[0]);
+            } else if (parsed.eventName === 'error') {
+              throw new Error(String(parsed.data.detail || 'Q-Vision streaming error'));
+            } else if (parsed.eventName === 'complete' || parsed.data.stage === 'completed') {
+              finalRes = (parsed.data.result ?? parsed.data) as unknown as SmartFrameAnalysisResponse;
+            }
+          }
+          if (done) break;
+        }
+        if (buf.trim()) {
+          const tail = parseBlock(buf);
+          if (tail?.eventName === 'complete' || tail?.data.stage === 'completed') {
+            finalRes = (tail.data.result ?? tail.data) as unknown as SmartFrameAnalysisResponse;
+          } else if (tail?.eventName === 'error') {
+            throw new Error(String(tail.data.detail || 'Q-Vision streaming error'));
+          }
+        }
+      } finally {
+        opts.signal?.removeEventListener('abort', onAbort);
+        reader.releaseLock();
+      }
+      if (finalRes) return finalRes;
+      return await this.analyzeSmartFrame(file, opts);
+    } catch (err) {
+      if (opts.signal?.aborted || isAbortError(err)) {
+        throw err instanceof Error ? err : new DOMException('Aborted', 'AbortError');
+      }
+      const msg = err instanceof Error ? err.message : '';
+      if (msg.includes('HTTP 404') || msg.includes('HTTP 405')) {
+        return this.analyzeSmartFrame(file, opts);
+      }
+      throw err;
+    }
   }
 
   async askSmartFrameMesh(payload: {

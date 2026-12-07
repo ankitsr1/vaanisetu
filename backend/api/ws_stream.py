@@ -343,8 +343,8 @@ def create_app(
     app.include_router(
         create_smart_frame_router(
             runtime_getter=_get_runtime, gateway=gateway, resolver=shared_resolver,
-            security_policy=shared_sec, tone_adapter=shared_tone,
-            gpu_semaphore=shared_gpu_sem, rate_limiter=http_rl,
+            security_policy=shared_sec, tone_adapter=shared_tone, gpu_semaphore=shared_gpu_sem,
+            rate_limiter=http_rl, doc_processor=shared_doc_proc, category_store=shared_cat_store,
         )
     )
 

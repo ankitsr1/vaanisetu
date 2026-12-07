@@ -418,8 +418,13 @@ def recover_multi_id_names_and_fields(
         ):
             data["father_name"] = nxt
 
-    if not data.get("date_of_birth") and (d := _DATE_RE.search(upper)):
-        data["date_of_birth"] = d.group(1)
+    if not data.get("date_of_birth"):
+        valid_till_val = str(data.get("valid_till") or "").strip()
+        for d in _DATE_RE.finditer(upper):
+            cand_date = d.group(1)
+            if cand_date != valid_till_val:
+                data["date_of_birth"] = cand_date
+                break
 
     return data
 

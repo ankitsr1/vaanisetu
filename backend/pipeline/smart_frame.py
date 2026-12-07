@@ -261,20 +261,27 @@ def _detect_salient_objects(img: Image.Image, *, scenario: str) -> list[dict[str
                 label = "ar_signage_region" if aspect >= 1.5 else "salient_object"
             scored.append((ratio, x, y, x + bw, y + bh, label))
         scored.sort(key=lambda item: -item[0])
-        for idx, (ratio, x0, y0, x1, y1, label) in enumerate(scored[:MAX_OBJECT_BOXES]):
-            boxes.append(
+        candidates: list[dict[str, Any]] = []
+        for idx, (ratio, x0, y0, x1, y1, label) in enumerate(scored):
+            cand_box = [
+                round(x0 / w, 4),
+                round(y0 / h, 4),
+                round(x1 / w, 4),
+                round(y1 / h, 4),
+            ]
+            if any(_iou(cand_box, prev["bbox"]) > 0.45 for prev in candidates):
+                continue
+            candidates.append(
                 {
                     "object_id": f"obj_{idx + 1}",
                     "label": label,
                     "confidence": round(min(0.96, 0.72 + ratio * 0.4), 3),
-                    "bbox": [
-                        round(x0 / w, 4),
-                        round(y0 / h, 4),
-                        round(x1 / w, 4),
-                        round(y1 / h, 4),
-                    ],
+                    "bbox": cand_box,
                 }
             )
+            if len(candidates) >= min(8, MAX_OBJECT_BOXES):
+                break
+        boxes.extend(candidates)
     except ImportError:
         logger.debug("OpenCV unavailable; using NumPy brightness-region proposal fallback")
     return boxes

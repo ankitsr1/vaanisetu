@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Camera, CameraOff, Eye, ScanLine, ShieldCheck, Sparkles, Upload, Volume2 } from 'lucide-react';
+import { Eye, Sparkles, Volume2 } from 'lucide-react';
 import { formatLanguageDisplayName, getLanguageMeta } from '../../data/languages';
 import {
   SmartFrameScenarioId,
@@ -7,7 +7,7 @@ import {
   drawScenarioCanvas,
 } from '../../data/smartFrameScenarios';
 import { SCENARIO_ENRICHMENTS } from '../../data/smartFrameTranslatePresets';
-import { SmartFrameAnalysisResponse } from '../../lib/apiClient';
+import { SmartFrameAnalysisResponse, isAbortError } from '../../lib/apiClient';
 import { usePlatform } from '../../context/usePlatform';
 import {
   buildQVisionPreviewAnchors,
@@ -16,12 +16,19 @@ import {
   playSmartFrameTts,
   useLocalizedScenarioCopy,
 } from './smartFrameHudHelpers';
+import {
+  INITIAL_QVISION_PROGRESS,
+  QVisionProgressState,
+  resolveQVisionGroundingText,
+  runLiveQVisionStreamScan,
+  shouldSuppressDuplicateAnchor,
+  toDocProgressStage,
+} from './qvisionScanHelpers';
 import { SmartFrameScenarioStrip } from './SmartFramePillarTabs';
 import { SmartGlasses3DFrame } from './SmartGlasses3DFrame';
-import { DocProcessingProgressBar, DocProgressStage } from '../doc/DocProcessingProgressBar';
+import { DocProcessingProgressBar } from '../doc/DocProcessingProgressBar';
 import { DocStructuredExtractCard } from '../doc/DocStructuredExtractCard';
-
-type QVisionAnalysis = SmartFrameAnalysisResponse & Record<string, any>;
+import { QVisionToolbar } from './QVisionToolbar';
 
 interface QVisionPillarPanelProps {
   scenario: SmartFrameScenarioSpec;
@@ -42,22 +49,19 @@ export const QVisionPillarPanel: React.FC<QVisionPillarPanelProps> = ({
   onPushSyncLog,
   showDevControls,
 }) => {
-  const { api, audio, backendStatus, toast, use3D } = usePlatform();
+  const { api, audio, backendStatus, refreshKV, toast, use3D } = usePlatform();
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
+  const scanAbortRef = useRef<AbortController | null>(null);
 
   const [cameraActive, setCameraActive] = useState(false);
   const [redactPii, setRedactPii] = useState(false);
-  const [translateEnabled, setTranslateEnabled] = useState(false);
-  const [scanning, setScanning] = useState(false);
-  const [progressStage, setProgressStage] = useState<DocProgressStage>('uploading');
-  const [progressPct, setProgressPct] = useState<number>(0);
-  const [progressCompleted, setProgressCompleted] = useState(false);
+  const [translateEnabled, setTranslateEnabled] = useState(true);
+  const [progress, setProgress] = useState<QVisionProgressState>(INITIAL_QVISION_PROGRESS);
   const [selectedObjId, setSelectedObjId] = useState<string>('');
   const [uploadedPreviewUrl, setUploadedPreviewUrl] = useState<string>('');
   const [uploadedFile, setUploadedFile] = useState<File | null>(null);
-  const qAnalysis = analysis as QVisionAnalysis | null;
 
   const langMeta = getLanguageMeta(targetLang);
   const langName = formatLanguageDisplayName(langMeta);
@@ -73,8 +77,16 @@ export const QVisionPillarPanel: React.FC<QVisionPillarPanelProps> = ({
 
   useEffect(() => {
     return () => {
+      scanAbortRef.current?.abort();
       streamRef.current?.getTracks().forEach((t) => t.stop());
-      if (uploadedPreviewUrl) URL.revokeObjectURL(uploadedPreviewUrl);
+    };
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (uploadedPreviewUrl && typeof URL.revokeObjectURL === 'function') {
+        URL.revokeObjectURL(uploadedPreviewUrl);
+      }
     };
   }, [uploadedPreviewUrl]);
 
@@ -105,158 +117,133 @@ export const QVisionPillarPanel: React.FC<QVisionPillarPanelProps> = ({
 
   const previewAnchors = buildQVisionPreviewAnchors(scenario, targetLang, langMeta);
 
-  const runScan = async (overrideFile?: File) => {
-    setScanning(true);
+  const runScan = async (overrideFile?: File, forceAutoCrop = true) => {
+    scanAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    scanAbortRef.current = ctrl;
+    const targetFile = overrideFile ?? uploadedFile;
+    const runId = Date.now();
+    const t0 = performance.now();
+    setProgress({
+      active: true,
+      completed: false,
+      runKey: runId,
+      fileName: targetFile?.name || 'scene_frame.jpg',
+      stage: 'uploading',
+      percent: 14,
+      message: 'Validating frame in RAM (0 B disk)...',
+      elapsedMs: null,
+      stageTimings: {},
+    });
     audio.ensureContext();
     try {
-      const payloadBlob = overrideFile ?? uploadedFile ?? (await captureVideoOrCanvasBlob(cameraActive, videoRef.current, canvasRef.current, scenario));
+      const payloadBlob = targetFile ?? (await captureVideoOrCanvasBlob(cameraActive, videoRef.current, canvasRef.current, scenario));
       if (backendStatus === 'live' && payloadBlob) {
-        const res = await api.analyzeSmartFrame(payloadBlob, { targetLang, scenario: scenario.id, redactPii, speakCue: false });
+        const res = await runLiveQVisionStreamScan({
+          api,
+          payloadBlob,
+          targetLang,
+          scenarioId: scenario.id,
+          redactPii,
+          translateEnabled,
+          forceAutoCrop,
+          signal: ctrl.signal,
+          onStageEvent: (ev) => {
+            const st = toDocProgressStage(ev.stage);
+            setProgress((prev) => ({
+              ...prev,
+              stage: st,
+              percent: ev.percent ?? prev.percent,
+              message: ev.message || prev.message,
+              stageTimings: ev.duration_ms ? { ...prev.stageTimings, [st]: ev.duration_ms } : prev.stageTimings,
+            }));
+          },
+        });
+        if (ctrl.signal.aborted) return;
         onAnalysisResult(res);
         res.ar_cog_sync_log?.forEach((l) => onPushSyncLog(l.tag, l.msg));
-        toast(`Scanned ${res.ocr_anchors.length} signs in ${res.stage_ms.total_ms} ms`);
-        setScanning(false);
+        setProgress((prev) => ({
+          ...prev,
+          active: false,
+          completed: true,
+          stage: 'completed',
+          percent: 100,
+          elapsedMs: Math.round(res.stage_ms?.total_ms || performance.now() - t0),
+          message: 'Completed 100% · Clean Output Ready',
+        }));
+        toast(`Extracted ${Object.keys(res.extracted_data || {}).length || res.ocr_anchors.length} fields in ${Math.round(res.stage_ms.total_ms)} ms`);
         return;
       }
     } catch (err) {
+      if (isAbortError(err)) {
+        setProgress((prev) => ({ ...prev, active: false, completed: false }));
+        toast('Scan cancelled');
+        return;
+      }
       toast(err instanceof Error ? err.message : 'Used interactive preview');
     }
     const preview = buildSmartFramePreviewResult(scenario, targetLang, langMeta, previewAnchors);
     onAnalysisResult(preview.result);
     preview.logs.forEach((l) => onPushSyncLog(l.tag, l.msg));
-    setScanning(false);
+    setProgress((prev) => ({ ...prev, active: false, completed: true, stage: 'completed', percent: 100, elapsedMs: Math.round(performance.now() - t0), message: 'Interactive Preview Complete' }));
   };
 
   const hearSignAloud = async (textToSpeak: string) => {
     await playSmartFrameTts({ text: textToSpeak, targetLang, langName, backendStatus, api, audio, toast });
   };
 
-  const handleUploadChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.currentTarget.value = '';
-    if (!file) return;
-    if (uploadedPreviewUrl) URL.revokeObjectURL(uploadedPreviewUrl);
-    setUploadedPreviewUrl(URL.createObjectURL(file));
+  const handleUploadFile = (file: File) => {
+    if (uploadedPreviewUrl && typeof URL.revokeObjectURL === 'function') {
+      URL.revokeObjectURL(uploadedPreviewUrl);
+    }
+    const objUrl = typeof URL.createObjectURL === 'function' ? URL.createObjectURL(file) : '';
+    setUploadedPreviewUrl(objUrl);
     setUploadedFile(file);
     setCameraActive(false);
-    void runScan(file);
+    void runScan(file, true);
   };
 
-  const activeAnchors = qAnalysis?.text_anchors ?? qAnalysis?.ocr_anchors ?? previewAnchors;
-  const activeObjects = qAnalysis?.detected_objects ?? qAnalysis?.objects ?? scenario.detectedObjects;
-  const previewSrc = qAnalysis?.cropped_preview_b64 || uploadedPreviewUrl;
-  const groundingText = qAnalysis?.contextual_grounding?.safety_summary || localizedInsight;
+  const hasStructuredExtract = Boolean(analysis && (analysis.extracted_data || analysis.clean_plain_text));
+  const activeAnchors = analysis?.ocr_anchors ?? previewAnchors;
+  const activeObjects = analysis?.objects ?? scenario.detectedObjects;
+  const previewSrc = analysis?.cropped_preview_b64 || uploadedPreviewUrl;
+  const groundingText = resolveQVisionGroundingText(analysis, localizedInsight);
+  const statusBadge = analysis ? `${analysis.gpu_engine_used ?? analysis.ocr_engine} · ${Math.round(analysis.stage_ms?.total_ms ?? 0)} ms` : '0 AGPL · RAM-Only';
 
   return (
-    <div data-testid="qvision-pillar-panel" className="vs-card p-6">
-      <div className="mb-4 flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <h3 className="text-xl font-extrabold" style={{ color: 'var(--ink-primary)' }}>
-            Q-Vision AI™ — Camera, Photo &amp; Signage Scanner
-          </h3>
-          <p className="mt-1 text-xs" style={{ color: 'var(--ink-muted)' }}>
-            1. Pick camera, photo, or scene → 2. Tap Scan &amp; Translate → 3. Click any sign to hear it in {langName}.
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <button type="button" onClick={() => void toggleCamera()} className="inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-bold" style={{ backgroundColor: 'var(--bg-subtle)', borderColor: 'var(--border-strong)', color: 'var(--ink-primary)' }}>
-            {cameraActive ? <CameraOff className="h-3.5 w-3.5 text-rose-500" /> : <Camera className="h-3.5 w-3.5" />}
-            {cameraActive ? 'Pause Camera' : 'Enable Camera'}
-          </button>
-          <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-bold" style={{ backgroundColor: 'var(--bg-subtle)', borderColor: 'var(--border-strong)', color: 'var(--ink-primary)' }}>
-            <Upload className="h-3.5 w-3.5" /> Upload Photo
-            <input type="file" accept="image/*" className="hidden" onChange={handleUploadChange} />
-          </label>
-          <button type="button" data-testid="qvision-pii-toggle" onClick={() => setRedactPii((v) => !v)} className="inline-flex items-center gap-1 rounded-full border px-3 py-1.5 text-xs font-bold" style={{ backgroundColor: redactPii ? 'var(--brand-emerald-soft)' : 'var(--bg-subtle)', borderColor: redactPii ? 'var(--brand-emerald)' : 'var(--border-hairline)', color: redactPii ? 'var(--brand-emerald)' : 'var(--ink-muted)' }}>
-            <ShieldCheck className="h-3.5 w-3.5" /> Mask PII: {redactPii ? 'ON' : 'OFF'}
-          </button>
-          <button type="button" data-testid="qvision-translate-toggle" onClick={() => setTranslateEnabled((v) => !v)} className="inline-flex items-center gap-1 rounded-full border px-3 py-1.5 text-xs font-bold" style={{ backgroundColor: translateEnabled ? 'var(--brand-blue-soft)' : 'var(--bg-subtle)', borderColor: translateEnabled ? 'var(--brand-blue)' : 'var(--border-hairline)', color: translateEnabled ? 'var(--brand-blue)' : 'var(--ink-muted)' }}>
-            Translate: {translateEnabled ? `ON (${langName})` : 'OFF (English)'}
-          </button>
-          <button type="button" data-testid="qvision-scan-btn" onClick={() => void runScan()} disabled={scanning} className="inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-xs font-bold text-white" style={{ backgroundColor: 'var(--brand-saffron)' }}>
-            <ScanLine className="h-3.5 w-3.5" /> {scanning ? 'Scanning...' : 'Scan & Translate Scene'}
-          </button>
-        </div>
-      </div>
+    <div data-testid="qvision-pillar-panel" className="vs-card p-5 sm:p-6">
+      <QVisionToolbar cameraActive={cameraActive} onToggleCamera={() => void toggleCamera()} onFileSelected={handleUploadFile} translateEnabled={translateEnabled} onToggleTranslate={() => setTranslateEnabled((v) => !v)} langName={langName} redactPii={redactPii} onTogglePii={() => setRedactPii((v) => !v)} scanning={progress.active} onRunScan={() => void runScan()} />
 
-      <SmartFrameScenarioStrip
-        activeId={scenario.id}
-        inactive={Boolean(uploadedPreviewUrl)}
-        onSelect={(id) => {
-          setUploadedPreviewUrl('');
-          setUploadedFile(null);
-          onSelectScenario(id);
-        }}
-      />
+      <SmartFrameScenarioStrip activeId={scenario.id} inactive={Boolean(uploadedPreviewUrl || hasStructuredExtract)} onSelect={(id) => { setUploadedPreviewUrl(''); setUploadedFile(null); onSelectScenario(id); }} />
+      <DocProcessingProgressBar active={progress.active} completed={progress.completed} runKey={progress.runKey} fileName={progress.fileName} stage={progress.stage} statusMessage={progress.message} serverPercent={progress.percent} elapsedMs={progress.elapsedMs} stageTimings={progress.stageTimings} onCancel={() => scanAbortRef.current?.abort()} onDismiss={() => setProgress((p) => ({ ...p, completed: false }))} />
 
-      {(scanning || progressCompleted) && (
-        <div className="mb-4">
-          <DocProcessingProgressBar
-            active={scanning}
-            completed={progressCompleted}
-            fileName={uploadedFile?.name || 'scene.jpg'}
-            stage={progressStage}
-            serverPercent={progressPct}
-            onDismiss={() => setProgressCompleted(false)}
-          />
-        </div>
-      )}
-
-      <div className="grid gap-5 lg:grid-cols-[1.2fr_0.8fr]">
-        <SmartGlasses3DFrame
-          pillar="q-vision"
-          targetLangLabel={langName}
-          enable3D={use3D}
-          isLiveCamera={cameraActive}
-          isActiveStream={scanning}
-          statusBadge={qAnalysis ? `${qAnalysis.ocr_engine ?? 'unified_doc_ai'} · ${Math.round(qAnalysis.stage_ms?.total_ms ?? 0)} ms` : '0 AGPL · RAM-Only'}
-        >
-          <div className="relative aspect-[16/9] overflow-hidden rounded-xl bg-[#091122]">
-            {previewSrc ? (
-              <img src={previewSrc} alt="Uploaded scene preview" className="h-full w-full object-contain" />
-            ) : (
-              <>
-                <video ref={videoRef} muted playsInline className={`h-full w-full object-cover ${cameraActive ? 'block' : 'hidden'}`} />
-                <canvas ref={canvasRef} width={960} height={540} className={`h-full w-full object-cover ${cameraActive ? 'hidden' : 'block'}`} />
-              </>
-            )}
-            {scanning && (
-              <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 top-1/2 h-0.5 -translate-y-1/2 animate-pulse bg-gradient-to-r from-transparent via-sky-400 to-transparent shadow-[0_0_16px_rgba(56,189,248,0.9)]" />
-            )}
-            {selectedObjId && activeObjects.filter((o) => o.object_id === selectedObjId).map((obj) => (
-              <div key={obj.object_id} style={{ left: `${obj.bbox[0] * 100}%`, top: `${obj.bbox[1] * 100}%`, width: `${(obj.bbox[2] - obj.bbox[0]) * 100}%`, height: `${(obj.bbox[3] - obj.bbox[1]) * 100}%` }} className="pointer-events-none absolute rounded-lg border-2 border-[#F26419] bg-[#F26419]/15" />
-            ))}
-          </div>
-        </SmartGlasses3DFrame>
-
+      <div className="grid gap-5 lg:grid-cols-[1.15fr_0.85fr]">
         <div className="flex flex-col gap-3">
+          <SmartGlasses3DFrame pillar="q-vision" targetLangLabel={translateEnabled ? langName : 'Original'} enable3D={use3D} isLiveCamera={cameraActive} isActiveStream={progress.active} statusBadge={statusBadge}>
+            <div className="relative aspect-[16/9] overflow-hidden rounded-xl bg-[#091122]">
+              {previewSrc ? (
+                <img src={previewSrc} alt="Auto-cropped optical scene preview" className="h-full w-full object-contain" />
+              ) : (
+                <>
+                  <video ref={videoRef} muted playsInline className={`h-full w-full object-cover ${cameraActive ? 'block' : 'hidden'}`} />
+                  <canvas ref={canvasRef} width={960} height={540} className={`h-full w-full object-cover ${cameraActive ? 'hidden' : 'block'}`} />
+                </>
+              )}
+              {progress.active && <div aria-hidden="true" className="pointer-events-none absolute inset-x-0 top-1/2 h-0.5 -translate-y-1/2 animate-pulse bg-gradient-to-r from-transparent via-sky-400 to-transparent shadow-[0_0_16px_rgba(56,189,248,0.9)]" />}
+              {selectedObjId && activeObjects.filter((o) => o.object_id === selectedObjId).map((obj) => (
+                <div key={obj.object_id} style={{ left: `${obj.bbox[0] * 100}%`, top: `${obj.bbox[1] * 100}%`, width: `${(obj.bbox[2] - obj.bbox[0]) * 100}%`, height: `${(obj.bbox[3] - obj.bbox[1]) * 100}%` }} className="pointer-events-none absolute rounded-lg border-2 border-[#F26419] bg-[#F26419]/15" />
+              ))}
+            </div>
+          </SmartGlasses3DFrame>
+
           <div className="flex flex-wrap items-center gap-1.5">
-            <span className="inline-flex items-center gap-1 text-xs font-bold" style={{ color: 'var(--ink-muted)' }}>
-              <Eye className="h-3.5 w-3.5" /> Detected Objects:
-            </span>
+            <span className="inline-flex items-center gap-1 text-xs font-bold" style={{ color: 'var(--ink-muted)' }}><Eye className="h-3.5 w-3.5" /> Detected Objects:</span>
             {activeObjects.map((o) => {
               const selected = selectedObjId === o.object_id;
               return (
                 <button key={o.object_id} type="button" onClick={() => setSelectedObjId((prev) => (prev === o.object_id ? '' : o.object_id))} className="rounded-full border px-2.5 py-0.5 text-[11px] font-bold transition" style={{ backgroundColor: selected ? 'var(--brand-saffron-soft)' : 'var(--brand-blue-soft)', borderColor: selected ? 'var(--brand-saffron)' : 'transparent', color: selected ? 'var(--brand-saffron)' : 'var(--brand-blue)' }}>
                   {o.label.replace(/_/g, ' ')} ({Math.round(o.confidence * 100)}%)
                 </button>
-              );
-            })}
-          </div>
-
-          <div className="space-y-2.5">
-            {activeAnchors.map((anc, idx) => {
-              const displaySource = isEnglishTarget && !analysis ? (enrich.indicSources[idx] ?? anc.source_text) : anc.source_text;
-              return (
-                <div key={anc.anchor_id} className="rounded-xl border p-3" style={{ backgroundColor: 'var(--bg-subtle)', borderColor: 'var(--border-hairline)' }}>
-                  <div className="mb-1 flex items-center justify-between gap-2 text-[11px] font-bold">
-                    <span className="indic-safe" style={{ color: 'var(--ink-muted)' }}>{displaySource}</span>
-                    <button type="button" onClick={() => void hearSignAloud(anc.translated_text)} className="inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-bold" style={{ backgroundColor: 'var(--brand-emerald-soft)', color: 'var(--brand-emerald)' }}>
-                      <Volume2 className="h-3 w-3" /> Hear Aloud
-                    </button>
-                  </div>
-                  <div className="indic-safe text-sm font-extrabold" style={{ color: 'var(--ink-primary)' }}>{anc.translated_text}</div>
-                </div>
               );
             })}
           </div>
@@ -270,19 +257,29 @@ export const QVisionPillarPanel: React.FC<QVisionPillarPanelProps> = ({
             </div>
             <p className="indic-safe leading-relaxed font-semibold" style={{ color: 'var(--ink-primary)' }}>{groundingText}</p>
           </div>
+        </div>
 
-          {qAnalysis?.extracted_data && (
-            <DocStructuredExtractCard
-              gpuOnline={backendStatus === 'live'}
-              onRetryGpu={() => void runScan()}
-              documentType={qAnalysis.document_type || 'document'}
-              extractedData={qAnalysis.extracted_data}
-              missingFields={qAnalysis.missing_fields || []}
-              cleanPlainText={qAnalysis.clean_plain_text}
-              droppedGarbageCount={qAnalysis.dropped_garbage_count || 0}
-              lowDpiNote={qAnalysis.low_dpi_note}
-              redacted={redactPii}
-            />
+        <div className="flex flex-col gap-3">
+          {hasStructuredExtract && analysis ? (
+            <DocStructuredExtractCard gpuOnline={backendStatus === 'live'} onRetryGpu={() => void refreshKV(true)} onAutoCropRescan={() => void runScan(uploadedFile ?? undefined, true)} documentType={analysis.resolved_category?.label || analysis.document_type || 'Document'} extractedData={analysis.extracted_data || {}} missingFields={analysis.missing_fields || []} missingDetails={analysis.missing_details} cleanPlainText={analysis.clean_plain_text} droppedGarbageCount={analysis.dropped_garbage_count || 0} lowDpiNote={analysis.low_dpi_note} redacted={redactPii} />
+          ) : (
+            <div className="space-y-2.5">
+              {activeAnchors.map((anc, idx) => {
+                const displaySource = isEnglishTarget && !analysis ? (enrich.indicSources[idx] ?? anc.source_text) : anc.source_text;
+                const suppressEcho = Boolean(analysis && shouldSuppressDuplicateAnchor({ source_text: displaySource, translated_text: anc.translated_text }, translateEnabled));
+                return (
+                  <div key={anc.anchor_id} className="rounded-xl border p-3" style={{ backgroundColor: 'var(--bg-subtle)', borderColor: 'var(--border-hairline)' }}>
+                    <div className="mb-1 flex items-center justify-between gap-2 text-[11px] font-bold">
+                      {!suppressEcho ? <span className="indic-safe" style={{ color: 'var(--ink-muted)' }}>{displaySource}</span> : <span />}
+                      <button type="button" onClick={() => void hearSignAloud(anc.translated_text)} className="inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-bold" style={{ backgroundColor: 'var(--brand-emerald-soft)', color: 'var(--brand-emerald)' }}>
+                        <Volume2 className="h-3 w-3" /> Hear Aloud
+                      </button>
+                    </div>
+                    <div className="indic-safe text-sm font-extrabold" style={{ color: 'var(--ink-primary)' }}>{anc.translated_text}</div>
+                  </div>
+                );
+              })}
+            </div>
           )}
 
           {showDevControls && analysis && (

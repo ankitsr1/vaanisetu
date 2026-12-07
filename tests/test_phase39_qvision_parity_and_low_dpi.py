@@ -1,7 +1,11 @@
+"""Phase 39 tests: Q-Vision AI full Document-AI parity, low-DPI matrix, SSE & security."""
+
 from __future__ import annotations
 
+import asyncio
 import io
 import json
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -10,6 +14,14 @@ from fastapi.testclient import TestClient
 from PIL import Image, ImageDraw
 
 from backend.api.smart_frame import create_smart_frame_router
+from backend.core.hometown_resolver import HometownResolver
+from backend.core.model_gateway import InferenceGateway
+from backend.pipeline.document_ai import DocumentAIProcessor
+from backend.pipeline.interfaces import BaseMT
+from backend.pipeline.register_agent import RegisterToneAdapter
+from backend.pipeline.smart_frame_vision_bridge import run_unified_qvision_extraction
+from backend.security.guard import SecurityPolicy
+from backend.storage.category_store import DocumentCategoryStore
 
 
 def _make_letterboxed_pan_image_bytes(
@@ -17,199 +29,346 @@ def _make_letterboxed_pan_image_bytes(
     height: int = 2772,
     dpi: int = 20,
 ) -> bytes:
-    """Create a synthetic letterboxed phone screenshot of a PAN card."""
-    img = Image.new("RGB", (width, height), (12, 12, 12))
+    """Create a synthetic letterboxed phone screenshot (like 1000533904.jpg)."""
+    img = Image.new("RGB", (width, height), (10, 10, 10))
     draw = ImageDraw.Draw(img)
-    # Status bar noise at top
     draw.text((40, 20), "10:53  3.00 KB/S  61  93%", fill=(220, 220, 220))
-    # PAN card in middle
-    card_x0, card_y0, card_x1, card_y1 = 120, 900, 1120, 1550
+    card_x0 = int(width * 0.1)
+    card_x1 = int(width * 0.9)
+    card_y0 = int(height * 0.34)
+    card_y1 = int(height * 0.62)
     draw.rectangle(
         [card_x0, card_y0, card_x1, card_y1],
-        fill=(205, 225, 240),
+        fill=(182, 214, 238),
         outline=(40, 90, 140),
         width=4,
     )
-    draw.text((160, 940), "INCOME TAX DEPARTMENT  GOVT. OF INDIA", fill=(20, 40, 80))
-    draw.text((160, 1020), "Permanent Account Number Card", fill=(20, 40, 80))
-    draw.text((160, 1080), "GKEPD5429N", fill=(10, 10, 10))
-    draw.text((160, 1160), "Name: SURUCHI DAS", fill=(10, 10, 10))
-    draw.text((160, 1240), "Father's Name: NANPI DAS", fill=(10, 10, 10))
-    draw.text((160, 1320), "Date of Birth: 01/02/1960", fill=(10, 10, 10))
-    # Watermark at bottom
-    draw.text((60, height - 80), "REDMI NOTE 5 PRO", fill=(210, 210, 210))
+    draw.text(
+        (card_x0 + 30, card_y0 + 30),
+        "INCOME TAX DEPARTMENT GOVT. OF INDIA",
+        fill=(20, 40, 80),
+    )
+    draw.text((card_x0 + 30, card_y0 + 80), "GKEPD5429N", fill=(10, 10, 10))
+    draw.text((card_x0 + 30, card_y0 + 130), "Name: SURUCHI DAS", fill=(10, 10, 10))
+    draw.text((card_x0 + 30, card_y0 + 180), "Father's Name: NANPI DAS", fill=(10, 10, 10))
+    draw.text((card_x0 + 30, card_y0 + 230), "Date of Birth: 01/02/1960", fill=(10, 10, 10))
+    draw.text((60, height - 70), "REDMI NOTE 5 PRO", fill=(210, 210, 210))
     buf = io.BytesIO()
     img.save(buf, format="JPEG", dpi=(dpi, dpi), quality=90)
+    img.close()
     return buf.getvalue()
 
 
-class _FakeSecurityPolicy:
-    def enforce_http_guard(self, request: Any, **kwargs: Any) -> dict[str, Any]:
-        return {"ok": True}
-
-    def validate_session_or_raise(self, session_id: str) -> None:
-        return None
-
-
-class _FakeRateLimiter:
-    def check(self, key: str) -> None:
-        return None
-
-
-class _FakeSessionGuard:
-    def validate(self, session_id: str) -> None:
-        return None
-
-
-class _FakeToneAdapter:
-    def adapt(self, text: str, **kwargs: Any) -> str:
-        return text
+def _make_card_image_bytes(
+    *,
+    width: int = 560,
+    height: int = 360,
+    dpi: int = 20,
+    fill: tuple[int, int, int] = (232, 240, 250),
+    label: str = "DOCUMENT CARD",
+) -> bytes:
+    img = Image.new("RGB", (width, height), fill)
+    draw = ImageDraw.Draw(img)
+    draw.rectangle([12, 12, width - 12, height - 12], outline=(24, 52, 92), width=3)
+    draw.text((28, 36), label, fill=(15, 23, 42))
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG", dpi=(dpi, dpi), quality=90)
+    img.close()
+    return buf.getvalue()
 
 
-class _FakeGateway:
-    async def translate_text(
-        self, text: str, src_lang: str, target_lang: str, **kwargs: Any
-    ) -> dict[str, Any]:
-        return {"output_text": f"[{target_lang}] {text}", "engine": "fake-nmt"}
+class _FakeMT(BaseMT):
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, str, str]] = []
+
+    def translate(self, text: str, src_flores: str, tgt_flores: str) -> str:
+        self.calls.append((text, src_flores, tgt_flores))
+        return f"[{tgt_flores}] {text}"
 
 
 class _FakeRuntime:
-    pass
+    def __init__(self) -> None:
+        self.mt = _FakeMT()
+        self.tts = None
 
 
-def _build_test_app() -> FastAPI:
-    import asyncio
-
+def _build_qvision_test_app(
+    *,
+    ocr_text: str,
+    vlm_fields: dict[str, Any] | None = None,
+    db_path: Path,
+) -> tuple[FastAPI, _FakeRuntime]:
+    runtime = _FakeRuntime()
+    resolver = HometownResolver()
+    tone = RegisterToneAdapter()
+    vlm_cb = (
+        (
+            lambda _im, _cat: {
+                "text": ocr_text,
+                "vlm_fields": vlm_fields or {},
+                "engine_used": "glm_ocr_http",
+            }
+        )
+        if vlm_fields is not None
+        else None
+    )
+    proc = DocumentAIProcessor(
+        resolver=resolver,
+        tone_adapter=tone,
+        ocr_fn=lambda _im: (ocr_text, "rapidocr_onnx_test"),
+        vlm_caller=vlm_cb,
+    )
+    store = DocumentCategoryStore(db_path=db_path)
     app = FastAPI()
-    router = create_smart_frame_router(
-        runtime_getter=lambda: _FakeRuntime(),
-        gateway=_FakeGateway(),
-        resolver=None,
-        security_policy=_FakeSecurityPolicy(),
-        tone_adapter=_FakeToneAdapter(),
-        gpu_semaphore=asyncio.Semaphore(2),
-        rate_limiter=_FakeRateLimiter(),
-        session_guard=_FakeSessionGuard(),
+    app.include_router(
+        create_smart_frame_router(
+            runtime_getter=lambda: runtime,
+            gateway=InferenceGateway(runtime_getter=lambda: runtime),
+            resolver=resolver,
+            security_policy=SecurityPolicy(require_origin=False),
+            tone_adapter=tone,
+            gpu_semaphore=asyncio.Semaphore(2),
+            doc_processor=proc,
+            category_store=store,
+        )
     )
-    app.include_router(router)
-    return app
+    return app, runtime
 
 
-def test_qvision_bridge_letterboxed_pan_and_no_control_panel(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    from backend.pipeline import smart_frame_vision_bridge as bridge
-
-    def _fake_ocr(img: Image.Image) -> list[dict[str, Any]]:
-        return [
-            {"text": "10:53", "confidence": 0.91, "bbox": [40, 10, 120, 40]},
-            {"text": "REDMI NOTE 5 PRO", "confidence": 0.95, "bbox": [40, 960, 340, 990]},
-            {"text": "INCOME TAX DEPARTMENT", "confidence": 0.97, "bbox": [160, 120, 640, 160]},
-            {"text": "GKEPD5429N", "confidence": 0.99, "bbox": [160, 220, 420, 260]},
-            {"text": "SURUCHI DAS", "confidence": 0.98, "bbox": [160, 300, 440, 340]},
-            {"text": "NANPI DAS", "confidence": 0.97, "bbox": [160, 380, 420, 420]},
-            {"text": "01/02/1960", "confidence": 0.98, "bbox": [160, 460, 380, 500]},
+def test_qvision_1000533904_letterbox_pan_parity(tmp_path: Path) -> None:
+    noisy_ocr = "\n".join(
+        [
+            "10:53",
+            "61 93%",
+            "KB/S",
+            "faArT",
+            "INCOME TAX DEPARTMENT",
+            "GOVT. OF INDIA",
+            "Permanent Account Number Card",
+            "GKEPD5429N",
+            "Name",
+            "SURUCHI DAS",
+            "ne",
+            "TT Father'sName",
+            "NANPI DAS",
+            "01/02/1960",
+            "REDMI NOTE 5 PRO",
         ]
-
-    monkeypatch.setattr(bridge, "run_rapidocr_on_image", _fake_ocr, raising=False)
-    raw = _make_letterboxed_pan_image_bytes(dpi=20)
-    res = bridge.run_unified_qvision_extraction(
-        image_bytes=raw,
-        filename="1000533904.jpg",
-        scenario_id="industrial",
-        target_lang="en",
-        translate_enabled=False,
-        pii_mask=False,
     )
-
-    assert res["auto_cropped"] is True
-    assert str(res.get("cropped_preview_b64", "")).startswith("data:image/")
-    extracted = res["extracted_data"]
-    assert extracted.get("pan_number") == "GKEPD5429N"
-    assert extracted.get("holder_name") == "SURUCHI DAS"
-    assert extracted.get("father_name") == "NANPI DAS"
-    assert res["missing_fields"] == []
-    clean = res["clean_plain_text"]
-    assert "#" not in clean and "*" not in clean and "---" not in clean
-    assert "REDMI NOTE 5 PRO" not in clean
-    assert "10:53" not in clean
-    labels = [str(obj.get("label", "")).lower() for obj in res.get("detected_objects", [])]
-    assert all("control panel" not in lbl for lbl in labels)
-    grounding = json.dumps(res.get("contextual_grounding", {})).lower()
-    assert "415v" not in grounding and "lockout" not in grounding
-    assert "gkepd5429n" in grounding or "suruchi das" in grounding or "pan" in grounding
-
-
-@pytest.mark.parametrize("dpi", [15, 20, 30])
-def test_qvision_low_dpi_matrix_pan(dpi: int, monkeypatch: pytest.MonkeyPatch) -> None:
-    from backend.pipeline import smart_frame_vision_bridge as bridge
-
-    monkeypatch.setattr(
-        bridge,
-        "run_rapidocr_on_image",
-        lambda img: [
-            {"text": "GKEPD5429N", "confidence": 0.99, "bbox": [100, 100, 300, 140]},
-            {"text": "SURUCHI DAS", "confidence": 0.98, "bbox": [100, 160, 300, 200]},
-            {"text": "NANPI DAS", "confidence": 0.97, "bbox": [100, 220, 300, 260]},
-            {"text": "01/02/1960", "confidence": 0.96, "bbox": [100, 280, 300, 320]},
-        ],
-        raising=False,
+    app, _ = _build_qvision_test_app(
+        ocr_text=noisy_ocr,
+        vlm_fields={
+            "pan_number": "GKEPD5429N",
+            "holder_name": "SURUCHI DAS",
+            "father_name": "NANPI DAS",
+            "date_of_birth": "01/02/1960",
+        },
+        db_path=tmp_path / "cats.db",
     )
-    raw = _make_letterboxed_pan_image_bytes(width=620, height=1200, dpi=dpi)
-    res = bridge.run_unified_qvision_extraction(
-        image_bytes=raw,
-        filename=f"pan_{dpi}dpi.jpg",
-        scenario_id="industrial",
-        target_lang="ta",
-        translate_enabled=False,
-        pii_mask=False,
-    )
-    assert res["extracted_data"].get("pan_number") == "GKEPD5429N"
-    assert res.get("low_dpi_enhanced") is True
-    assert not str(res.get("clean_plain_text", "")).startswith("[ta]")
+    raw = _make_letterboxed_pan_image_bytes(width=1240, height=2772, dpi=20)
+    with TestClient(app) as client:
+        resp = client.post(
+            "/api/v1/smart-frame/analyze-frame",
+            files={"file": ("1000533904.jpg", raw, "image/jpeg")},
+            data={"scenario": "industrial", "target_lang": "en", "translate_enabled": "true"},
+        )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["bytes_stored_on_disk"] == 0
+    assert body["was_auto_cropped"] is True
+    assert str(body.get("cropped_preview_b64", "")).startswith("data:image/jpeg;base64,")
+
+    ext = body["extracted_data"]
+    assert ext["pan_number"] == "GKEPD5429N"
+    assert ext["holder_name"] == "SURUCHI DAS"
+    assert ext["father_name"] == "NANPI DAS"
+    assert ext["date_of_birth"] == "01/02/1960"
+    assert body["missing_fields"] == []
+
+    clean_dump = body["clean_plain_text"] + "\n" + json.dumps(body["ocr_anchors"])
+    for garbage in ("61 93%", "10:53", "KB/S", "faArT", "REDMI NOTE 5 PRO"):
+        assert garbage not in clean_dump
+
+    labels = [str(o.get("label", "")).lower() for o in body["objects"]]
+    assert all("control panel" not in lbl and "control_panel" not in lbl for lbl in labels)
+    assert "indian kyc id card" in labels
+
+    grounding = str(body["contextual_grounding"]).lower()
+    assert "415v" not in grounding
+    assert "gkepd5429n" in grounding
+    assert "suruchi das" in grounding
 
 
-def test_qvision_stream_sse_and_bomb_guard(monkeypatch: pytest.MonkeyPatch) -> None:
-    app = _build_test_app()
-    client = TestClient(app)
-
-    from backend.pipeline import smart_frame_vision_bridge as bridge
-
-    monkeypatch.setattr(
-        bridge,
-        "run_rapidocr_on_image",
-        lambda img: [
-            {"text": "GKEPD5429N", "confidence": 0.99, "bbox": [100, 100, 300, 140]},
-            {"text": "SURUCHI DAS", "confidence": 0.98, "bbox": [100, 160, 300, 200]},
-            {"text": "NANPI DAS", "confidence": 0.97, "bbox": [100, 220, 300, 260]},
-            {"text": "01/02/1960", "confidence": 0.96, "bbox": [100, 280, 300, 320]},
-        ],
-        raising=False,
-    )
-
-    raw = _make_letterboxed_pan_image_bytes(width=620, height=900, dpi=30)
-    resp = client.post(
-        "/api/v1/smart-frame/analyze-frame-stream",
-        files={"image": ("1000533904.jpg", raw, "image/jpeg")},
-        data={
-            "scenario_id": "industrial",
-            "target_lang": "en",
-            "translate_enabled": "false",
-            "pii_mask": "false",
+@pytest.mark.parametrize(
+    ("doc_kind", "dpi", "ocr_text", "vlm_fields", "expected_cat", "id_key", "id_val"),
+    [
+        (
+            "pan_card",
+            15,
+            (
+                "INCOME TAX DEPARTMENT\nGKEPD5429N\n"
+                "Name: SURUCHI DAS\nFather's Name: NANPI DAS\n01/02/1960"
+            ),
+            {
+                "pan_number": "GKEPD5429N",
+                "holder_name": "SURUCHI DAS",
+                "father_name": "NANPI DAS",
+                "date_of_birth": "01/02/1960",
+            },
+            "Aadhaar / PAN KYC",
+            "pan_number",
+            "GKEPD5429N",
+        ),
+        (
+            "driving_license",
+            20,
+            (
+                "UNION OF INDIA DRIVING LICENCE\nDL No: KA0120200012345\n"
+                "Name: ARJUN MEHTA\nValid Till: 12/05/2035"
+            ),
+            {
+                "dl_number": "KA0120200012345",
+                "holder_name": "ARJUN MEHTA",
+                "valid_till": "12/05/2035",
+            },
+            "Driving License",
+            "dl_number",
+            "KA0120200012345",
+        ),
+        (
+            "indian_passport",
+            30,
+            (
+                "REPUBLIC OF INDIA PASSPORT\nP<INDKUMAR<<ANANYA<<<<<<<<<<<<<<\n"
+                "Passport No: Z4829104\nDate of Birth: 14/08/1994\nPlace of Issue: BENGALURU"
+            ),
+            {
+                "passport_number": "Z4829104",
+                "holder_name": "ANANYA KUMAR",
+                "date_of_birth": "14/08/1994",
+                "place_of_issue": "BENGALURU",
+            },
+            "Indian Passport",
+            "passport_number",
+            "Z4829104",
+        ),
+    ],
+)
+def test_qvision_low_dpi_multi_id_matrix_and_category_persistence(
+    tmp_path: Path,
+    doc_kind: str,
+    dpi: int,
+    ocr_text: str,
+    vlm_fields: dict[str, Any],
+    expected_cat: str,
+    id_key: str,
+    id_val: str,
+) -> None:
+    store = DocumentCategoryStore(db_path=tmp_path / "cats_matrix.db")
+    resolver = HometownResolver()
+    tone = RegisterToneAdapter()
+    proc = DocumentAIProcessor(
+        resolver=resolver,
+        tone_adapter=tone,
+        ocr_fn=lambda _im: (ocr_text, "rapidocr_onnx_test"),
+        vlm_caller=lambda _im, _cat: {
+            "text": ocr_text,
+            "vlm_fields": vlm_fields,
+            "engine_used": "glm_ocr_http",
         },
     )
-    assert resp.status_code == 200
-    assert "text/event-stream" in resp.headers.get("content-type", "")
-    assert '"percent": 100' in resp.text or '"percent":100' in resp.text
-    assert '"stage": "completed"' in resp.text or '"stage":"completed"' in resp.text
-
-    # 24 MP decompression bomb guard -> 413
-    bomb = Image.new("RGB", (6000, 5000), (255, 255, 255))
-    bomb_buf = io.BytesIO()
-    bomb.save(bomb_buf, format="PNG")
-    resp_bomb = client.post(
-        "/api/v1/smart-frame/analyze-frame-stream",
-        files={"image": ("bomb.png", bomb_buf.getvalue(), "image/png")},
-        data={"scenario_id": "industrial", "target_lang": "en"},
+    raw = _make_card_image_bytes(width=520, height=340, dpi=dpi, label=doc_kind.upper())
+    res = run_unified_qvision_extraction(
+        image_bytes=raw,
+        filename=f"{doc_kind}_{dpi}dpi.jpg",
+        scenario="industrial",
+        doc_processor=proc,
+        category_store=store,
+        resolver=resolver,
+        tone_adapter=tone,
+        target_lang="en",
+        translate_enabled=True,
+        redact_pii=False,
     )
-    assert resp_bomb.status_code in (413, 415)
+    assert res["low_dpi_enhanced"] is True
+    assert res["extracted_data"][id_key] == id_val
+    assert res["resolved_category"]["label"] == expected_cat
+    if doc_kind == "driving_license":
+        # father_name & date_of_birth omitted intentionally -> reported honestly in missing_fields
+        assert "father_name" in res["missing_fields"]
+        assert "date_of_birth" in res["missing_fields"]
+    saved_labels = [c["label"] for c in store.list_categories()]
+    assert expected_cat in saved_labels
+    assert "General Document" not in saved_labels
+
+
+def test_qvision_translate_toggle_sse_stream_and_security_guards(tmp_path: Path) -> None:
+    pan_ocr = (
+        "INCOME TAX DEPARTMENT\nGKEPD5429N\nName: SURUCHI DAS\n"
+        "Father's Name: NANPI DAS\n01/02/1960"
+    )
+    app, runtime = _build_qvision_test_app(
+        ocr_text=pan_ocr,
+        vlm_fields={
+            "pan_number": "GKEPD5429N",
+            "holder_name": "SURUCHI DAS",
+            "father_name": "NANPI DAS",
+            "date_of_birth": "01/02/1960",
+        },
+        db_path=tmp_path / "cats_sse.db",
+    )
+    raw = _make_card_image_bytes(width=620, height=400, dpi=30, label="PAN")
+
+    with TestClient(app) as client:
+        # 1. translate_enabled=false skips MT even when target_lang="ta"
+        r_off = client.post(
+            "/api/v1/smart-frame/analyze-frame-stream",
+            files={"file": ("pan.jpg", raw, "image/jpeg")},
+            data={
+                "scenario": "industrial",
+                "target_lang": "ta",
+                "translate_enabled": "false",
+                "redact_pii": "false",
+            },
+        )
+        assert r_off.status_code == 200
+        assert "text/event-stream" in r_off.headers.get("content-type", "")
+        assert '"percent": 100' in r_off.text
+        assert '"stage": "completed"' in r_off.text
+        assert "[tam_Taml]" not in r_off.text
+        assert len(runtime.mt.calls) == 0
+
+        # 2. translate_enabled=true translates cleanly into target_lang="ta"
+        r_on = client.post(
+            "/api/v1/smart-frame/analyze-frame-stream",
+            files={"file": ("pan.jpg", raw, "image/jpeg")},
+            data={
+                "scenario": "industrial",
+                "target_lang": "ta",
+                "translate_enabled": "true",
+                "redact_pii": "false",
+            },
+        )
+        assert r_on.status_code == 200
+        assert "[tam_Taml]" in r_on.text
+        assert len(runtime.mt.calls) > 0
+
+        # 3. 24 MP decompression bomb rejected with 413 on stream endpoint
+        bomb = Image.new("1", (6001, 4001))
+        bomb_buf = io.BytesIO()
+        bomb.save(bomb_buf, format="PNG")
+        bomb.close()
+        r_bomb = client.post(
+            "/api/v1/smart-frame/analyze-frame-stream",
+            files={"file": ("bomb.png", bomb_buf.getvalue(), "image/png")},
+            data={"target_lang": "en"},
+        )
+        assert r_bomb.status_code == 413
+
+        # 4. Spoofed PDF bytes with .png extension rejected with 415
+        r_spoof = client.post(
+            "/api/v1/smart-frame/analyze-frame-stream",
+            files={"file": ("spoof.png", b"%PDF-1.4\nFAKE_IMAGE", "image/png")},
+            data={"target_lang": "en"},
+        )
+        assert r_spoof.status_code == 415
