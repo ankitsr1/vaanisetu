@@ -3,6 +3,7 @@ import { Download, FileUp, Loader2, MessageSquare, Sparkles, Square, Volume2, X 
 import { LanguageMeta } from '../../data/languages';
 import { usePlatform } from '../../context/usePlatform';
 import { DEFAULT_PUBLIC_API_HTTP } from '../../lib/runtimeOrigin';
+import { DocStructuredExtractCard } from './DocStructuredExtractCard';
 
 export interface DocBBoxField {
   id: string;
@@ -41,6 +42,11 @@ interface DocResultAndExportPanelProps {
   handleStopSpeaking: () => void;
   handleAskDoc: () => Promise<void>;
   handleExportFormat: (fmt: 'csv' | 'xlsx' | 'docx' | 'md' | 'json') => Promise<void>;
+  documentType: string;
+  extractedData: Record<string, unknown>;
+  missingFields: string[];
+  droppedGarbageCount: number;
+  lowDpiNote?: string | null;
 }
 
 export const DocResultAndExportPanel: React.FC<DocResultAndExportPanelProps> = ({
@@ -69,9 +75,18 @@ export const DocResultAndExportPanel: React.FC<DocResultAndExportPanelProps> = (
   handleStopSpeaking,
   handleAskDoc,
   handleExportFormat,
+  documentType,
+  extractedData,
+  missingFields,
+  droppedGarbageCount,
+  lowDpiNote,
 }) => {
-  const { backendHttp } = usePlatform();
+  const { backendHttp, backendStatus, refreshKV } = usePlatform();
   const apiBase = backendHttp || DEFAULT_PUBLIC_API_HTTP;
+  const gpuOfflineMsg =
+    backendStatus === 'connecting'
+      ? 'Connecting to your Laptop RTX 4060 GPU daemon... Live GLM-OCR & 15–30 DPI extraction will unlock once linked.'
+      : undefined;
   return (
   <>
     <div className="vs-card flex flex-col justify-between p-6">
@@ -133,6 +148,18 @@ export const DocResultAndExportPanel: React.FC<DocResultAndExportPanelProps> = (
           </div>
         )}
 
+        <DocStructuredExtractCard
+          gpuOnline={backendStatus === 'live'}
+          gpuMessage={gpuOfflineMsg}
+          onRetryGpu={() => void refreshKV(true)}
+          documentType={documentType}
+          extractedData={extractedData}
+          missingFields={missingFields}
+          droppedGarbageCount={droppedGarbageCount}
+          lowDpiNote={lowDpiNote}
+          redacted={redactPii}
+        />
+
         {/* Interactive Synchronized Field Chips */}
         <div className="mb-4 grid gap-2 sm:grid-cols-2">
           {fields.map((f) => {
@@ -177,11 +204,13 @@ export const DocResultAndExportPanel: React.FC<DocResultAndExportPanelProps> = (
         <div className="mb-4 rounded-2xl border p-4" style={{ background: 'var(--bg-subtle)', borderColor: 'var(--border-hairline)' }}>
           <div className="mb-1.5 flex items-center justify-between">
             <span className="text-[11px] font-extrabold uppercase tracking-wider" style={{ color: 'var(--brand-emerald)' }}>
-              {pillar !== 'parse'
-                ? `${pillar.toUpperCase()} Output (${tgtMeta.nativeName})`
-                : translateDoc
-                  ? `Translated Output (${tgtMeta.nativeName})`
-                  : 'Parsed Original Text'}
+              {pillar === 'extract' && !translateDoc
+                ? 'Extracted Raw Markdown (Source)'
+                : pillar !== 'parse'
+                  ? `${pillar.toUpperCase()} Output (${tgtMeta.nativeName})`
+                  : translateDoc
+                    ? `Translated Output (${tgtMeta.nativeName})`
+                    : 'Parsed Original Text'}
             </span>
             <span className="font-mono-tabular text-[11px]" style={{ color: 'var(--ink-muted)' }}>
               Null on absent fields ✓
@@ -190,9 +219,15 @@ export const DocResultAndExportPanel: React.FC<DocResultAndExportPanelProps> = (
           <textarea
             aria-label="Editable document output"
             data-testid="doc-output-editor"
-            value={pillar !== 'parse' || translateDoc ? translatedMd : extractedMd}
+            value={
+              pillar === 'translate' || ((pillar !== 'extract' || Boolean(translatedMd)) && (pillar !== 'parse' || translateDoc))
+                ? translatedMd
+                : extractedMd
+            }
             onChange={(e) =>
-              pillar !== 'parse' || translateDoc ? setTranslatedMd(e.target.value) : setExtractedMd(e.target.value)
+              pillar === 'translate' || ((pillar !== 'extract' || Boolean(translatedMd)) && (pillar !== 'parse' || translateDoc))
+                ? setTranslatedMd(e.target.value)
+                : setExtractedMd(e.target.value)
             }
             rows={5}
             className="indic-safe scrollbar-sleek min-h-[160px] max-h-[340px] w-full resize-y bg-transparent text-sm focus:outline-none"

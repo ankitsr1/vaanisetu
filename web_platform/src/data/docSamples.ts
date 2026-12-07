@@ -462,11 +462,13 @@ export function mapBackendFieldsToBBox(
 
   const bboxes = Array.isArray(res.bounding_boxes) ? (res.bounding_boxes as Array<Record<string, unknown>>) : [];
   const rawFields = (
-    res.fields && typeof res.fields === 'object'
+    res.fields && typeof res.fields === 'object' && Object.keys(res.fields as object).length > 0
       ? res.fields
-      : res.source_fields && typeof res.source_fields === 'object'
-        ? res.source_fields
-        : null
+      : res.extracted_data && typeof res.extracted_data === 'object' && Object.keys(res.extracted_data as object).length > 0
+        ? res.extracted_data
+        : res.source_fields && typeof res.source_fields === 'object'
+          ? res.source_fields
+          : null
   ) as Record<string, unknown> | null;
   if (rawFields && Object.keys(rawFields).length > 0) {
     return Object.entries(rawFields)
@@ -562,15 +564,24 @@ export function buildPreviewPillarOutput(
   extractedMd: string,
   targetLang: string,
   langName: string,
+  translateDoc = false,
+  fieldsForPreview?: DocBBoxField[],
 ): { banner: string; mdOut: string; fields: DocBBoxField[] } {
+  const activeFields = fieldsForPreview ?? sample.fields;
   const nativeTx =
-    targetLang === 'en' ? extractedMd : targetLang === 'ta' ? sample.translatedTa : sample.translatedHi;
+    !translateDoc || targetLang === 'en'
+      ? extractedMd
+      : targetLang === 'ta'
+        ? sample.translatedTa
+        : sample.translatedHi;
   if (pillar === 'extract') {
-    const schemaSummary = sample.fields.map((f) => `- **${f.label}**: ${f.value} (${Math.round(f.confidence * 100)}%)`).join('\n');
+    const schemaSummary = activeFields
+      .map((f) => `- **${f.label}**: ${f.value} (${Math.round(f.confidence * 100)}%)`)
+      .join('\n');
     return {
-      banner: `Schema Extraction (${sample.templateId}) · ${sample.fields.length}/${sample.fields.length} grounded fields · Null on absent ✓`,
+      banner: `Schema Extraction (${sample.templateId}) · ${activeFields.length}/${activeFields.length} grounded fields · Null on absent ✓`,
       mdOut: `### Extracted Schema (${sample.templateId})\n${schemaSummary}\n\n---\n${nativeTx}`,
-      fields: sample.fields,
+      fields: activeFields,
     };
   }
   if (pillar === 'classify') {
@@ -578,26 +589,32 @@ export function buildPreviewPillarOutput(
     return {
       banner: `Classified as ${cls.predictedType} (${Math.round(cls.confidence * 100)}% confidence) · Signals: ${cls.signals.join(', ')}`,
       mdOut: `### Classification Verdict: \`${cls.predictedType}\` (${Math.round(cls.confidence * 100)}%)\n**Reasoning:** ${cls.reasoning}\n**Matched Signals:** ${cls.signals.join(', ')}\n\n${extractedMd}`,
-      fields: sample.fields,
+      fields: activeFields,
     };
   }
   if (pillar === 'split') {
     return {
       banner: `Split Bundle Complete · 2 logical segments detected (0 B stored on server)`,
-      mdOut: `### Multi-Document Bundle Split (2 Segments)\n1. **Page 1 — ${sample.classification.predictedType}** (${Math.round(sample.classification.confidence * 100)}%)\n   - Summary: ${sample.fields[0]?.value} · ${sample.fields[4]?.value || sample.fields[2]?.value}\n2. **Supporting Annexure / Fee Receipt** (92%)\n   - Tax / Total Reconciliation Checked ✓`,
-      fields: sample.fields,
+      mdOut: `### Multi-Document Bundle Split (2 Segments)\n1. **Page 1 — ${sample.classification.predictedType}** (${Math.round(sample.classification.confidence * 100)}%)\n   - Summary: ${activeFields[0]?.value} · ${activeFields[4]?.value || activeFields[2]?.value}\n2. **Supporting Annexure / Fee Receipt** (92%)\n   - Tax / Total Reconciliation Checked ✓`,
+      fields: activeFields,
     };
   }
   if (pillar === 'translate') {
+    const translatedPreview =
+      targetLang === 'en'
+        ? extractedMd
+        : targetLang === 'ta'
+          ? sample.translatedTa
+          : sample.translatedHi;
     return {
       banner: `Batch Translate → ${langName} (${targetLang}) · Own IndicTrans2 1B CT2 INT8`,
-      mdOut: nativeTx,
-      fields: sample.fields,
+      mdOut: translatedPreview,
+      fields: activeFields,
     };
   }
   return {
-    banner: `Parsed Layout (${sample.domain}) · Glare Dewarp & PII Guard Active`,
+    banner: `Parsed Layout (${sample.domain}) · 0 B Stored`,
     mdOut: nativeTx,
-    fields: sample.fields,
+    fields: activeFields,
   };
 }

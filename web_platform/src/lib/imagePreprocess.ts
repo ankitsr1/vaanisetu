@@ -109,7 +109,9 @@ async function preprocessWithMainCanvas(
   }
   try {
     const fit = computeScaledDimensions(bitmap.width, bitmap.height, maxDim);
-    if (!fit.resized && file.size <= maxUncompressedBytes) {
+    const longestSide = Math.max(bitmap.width, bitmap.height);
+    // Preserve raw pixels untouched for small/low-DPI images (<1200px) so backend super-res works cleanly
+    if (longestSide < 1200 || (!fit.resized && file.size <= maxUncompressedBytes)) {
       return finalizeResult(file, {
         optimized: false,
         originalWidth: bitmap.width,

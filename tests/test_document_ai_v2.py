@@ -116,6 +116,8 @@ def test_stage0_office_docx_xlsx_pptx_and_safe_html_extraction() -> None:
         data=docx_buf.getvalue(),
         filename="discharge.docx",
         target_lang="hi",
+        redact_pii=True,
+        translate=True,
         mt_stage=_StubIndicMT(),
     )
     assert res_docx.detected_format == "docx"

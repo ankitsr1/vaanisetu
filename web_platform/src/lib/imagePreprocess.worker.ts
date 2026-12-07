@@ -31,8 +31,9 @@ self.onmessage = async (event: MessageEvent<PreprocessWorkerRequest>) => {
     try {
       const origW = bitmap.width;
       const origH = bitmap.height;
+      const longestSide = Math.max(origW, origH);
       const fit = computeScaledDimensions(origW, origH, maxDim);
-      if (!fit.resized && file.size <= maxUncompressedBytes) {
+      if (longestSide < 1200 || (!fit.resized && file.size <= maxUncompressedBytes)) {
         const res: PreprocessWorkerResponse = {
           id,
           optimized: false,

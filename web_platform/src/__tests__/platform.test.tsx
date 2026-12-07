@@ -166,7 +166,7 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.2.0-web)', () => {
 
   it('keeps Document AI extracted fields unclipped with readable wrapping & 5-pillar controls', async () => {
     const { unmount } = renderAt('/products/document-ai');
-    fireEvent.click(await screen.findByRole('button', { name: 'Extract (Schema)' }));
+    fireEvent.click(await screen.findByRole('button', { name: 'Extract (Key-Value & JSON)' }));
     expect(screen.getByText(/Structured Result \(EXTRACT\)/i)).toBeInTheDocument();
     const diagBox = screen.getByLabelText('Edit Clinical Diagnosis') as HTMLTextAreaElement;
     expect(diagBox.tagName).toBe('TEXTAREA');
@@ -241,7 +241,7 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.2.0-web)', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Railway Ticket / PNR' }));
     expect(screen.getByText(/IRCTC · ELECTRONIC RESERVATION SLIP/i)).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Extract (Schema)' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Extract (Key-Value & JSON)' }));
     expect(screen.getByTestId('doc-pillar-banner').textContent).toContain('upi_receipt');
 
     fireEvent.click(screen.getByRole('button', { name: 'Classify' }));
@@ -347,7 +347,7 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.2.0-web)', () => {
       expect(calledUrls.some((u) => u.includes('/health'))).toBe(true);
     });
 
-    fireEvent.click(screen.getByRole('button', { name: 'Extract (Schema)' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Extract (Key-Value & JSON)' }));
     await waitFor(() => {
       expect(calledUrls.some((u) => u.includes('/v1/documents/extract'))).toBe(true);
     });
@@ -502,14 +502,14 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.2.0-web)', () => {
 
     const { unmount } = renderAt('/products/document-ai');
     await waitFor(() => {
-      expect(screen.getByRole('button', { name: 'Extract (Schema)' })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Extract (Key-Value & JSON)' })).toBeInTheDocument();
     });
     // Wait for initial health probe to transition live badge before clicking
     await waitFor(() => {
       expect(screen.getByText(/Live AI Ready/i)).toBeInTheDocument();
     });
 
-    fireEvent.click(screen.getByRole('button', { name: 'Extract (Schema)' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Extract (Key-Value & JSON)' }));
     fireEvent.click(screen.getByRole('button', { name: 'Classify' }));
 
     await waitFor(() => {
@@ -622,6 +622,7 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.2.0-web)', () => {
       expect(screen.getByText(/Live AI Ready/i)).toBeInTheDocument();
     });
 
+    fireEvent.click(screen.getByRole('button', { name: 'Parse' }));
     const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement;
     const sampleDoc = new File(['Tax Invoice\nInvoice: INV-1'], 'bundle.txt', { type: 'text/plain' });
     fireEvent.change(fileInput, { target: { files: [sampleDoc] } });
@@ -728,19 +729,105 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.2.0-web)', () => {
     unmount();
   });
 
-  it('updates OPD structured fields & output cleanly when toggling DPDP PII Redaction and Translate OFF', async () => {
+  it('defaults Document AI to unredacted & untranslated clean Key-Value/JSON with GPU offline banner', async () => {
     const { unmount } = renderAt('/products/document-ai');
     await screen.findByTestId('doc-pii-pill');
 
-    fireEvent.click(screen.getByTestId('doc-pii-pill'));
-    const piiTextarea = screen.getByLabelText(/Edit DPDP Redacted PII/i) as HTMLTextAreaElement;
-    expect(piiTextarea.value).toContain('+91-9811044210');
-    expect(piiTextarea.value).not.toContain('[REDACTED_');
+    // Default state: offline banner visible, Mask PII OFF, Translate OFF
+    expect(screen.getByTestId('doc-gpu-offline-banner')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Retry GPU Link/i })).toBeInTheDocument();
+    expect(screen.getByTestId('doc-structured-extract-card')).toBeInTheDocument();
+    expect(screen.getByText(/Unredacted · Full Output/i)).toBeInTheDocument();
+    expect(screen.getByTestId('doc-missing-fields-panel')).toBeInTheDocument();
 
-    fireEvent.click(screen.getByTestId('doc-translate-pill'));
-    expect(screen.getByText('Parsed Original Text')).toBeInTheDocument();
+    const contactTextarea = screen.getByLabelText(/Edit Contact & ID/i) as HTMLTextAreaElement;
+    expect(contactTextarea.value).toContain('+91-9811044210');
+    expect(contactTextarea.value).not.toContain('[REDACTED_');
     const editor = screen.getByTestId('doc-output-editor') as HTMLTextAreaElement;
     expect(editor.value).toContain('+91-9811044210');
+
+    // JSON view toggle displays formatted JSON payload cleanly
+    fireEvent.click(screen.getByRole('button', { name: 'JSON' }));
+    const jsonPre = screen.getByTestId('doc-extracted-json-pre');
+    expect(jsonPre.textContent).toContain('"redacted": false');
+    expect(jsonPre.textContent).toContain('+91-9811044210');
+
+    // Toggling Mask PII ON redacts cleanly, and OFF restores unredacted text
+    fireEvent.click(screen.getByTestId('doc-pii-pill'));
+    const maskedBox = screen.getByLabelText(/Edit DPDP Redacted PII/i) as HTMLTextAreaElement;
+    expect(maskedBox.value).toContain('[REDACTED_PHONE]');
+    fireEvent.click(screen.getByTestId('doc-pii-pill'));
+
+    // Switching to Parse keeps un-translated source text when Translate is OFF, and translates when ON
+    fireEvent.click(screen.getByRole('button', { name: 'Parse' }));
+    expect(screen.getByText('Parsed Original Text')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('doc-translate-pill'));
+    expect(screen.getByText(/Translated Output/i)).toBeInTheDocument();
+    unmount();
+  });
+
+  it('displays live clean PAN extracted_data, missing_fields, low_dpi_note, and dropped garbage badge on upload', async () => {
+    localStorage.setItem(STORAGE_KEYS.backendWsOverride, 'wss://mock-rtx.trycloudflare.com');
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes('/runtime-config.json')) {
+        return new Response(JSON.stringify({ backend_ws_url: 'wss://mock-rtx.trycloudflare.com' }), { status: 200 });
+      }
+      if (url.includes('/health')) {
+        return new Response(JSON.stringify({ status: 'ok', platform_version: '2.2.0' }), { status: 200 });
+      }
+      if (url.includes('/api/v1/user/speech-preferences')) {
+        return new Response(JSON.stringify({ target_lang: 'hi' }), { status: 200 });
+      }
+      if (url.includes('/v1/documents/extract')) {
+        return new Response(
+          JSON.stringify({
+            doc_category: 'ID_PAN',
+            template_id: 'pan_card',
+            fields_found: 4,
+            fields_total: 6,
+            extracted_data: {
+              document_type: 'e-PAN Card',
+              pan_number: 'GKEPD5429N',
+              holder_name: 'SURUCHI DAS',
+              date_of_birth: '01/02/1960',
+            },
+            missing_fields: ['father_name', 'issuing_authority'],
+            dropped_garbage_count: 6,
+            low_dpi_note: 'Low-resolution/DPI input (300x190px, ~30 DPI) enhanced 4.3x.',
+            markdown: 'GKEPD5429N\nSURUCHI DAS\n01/02/1960',
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response('{}', { status: 200 });
+    });
+
+    const { container, unmount } = renderAt('/products/document-ai');
+    await waitFor(() => {
+      expect(screen.getByText(/Live AI Ready/i)).toBeInTheDocument();
+    });
+    expect(screen.queryByTestId('doc-gpu-offline-banner')).not.toBeInTheDocument();
+
+    const fileInput = container.querySelector('input[type="file"]') as HTMLInputElement;
+    const samplePan = new File([new Uint8Array([137, 80, 78, 71])], 'pan_30dpi.png', { type: 'image/png' });
+    fireEvent.change(fileInput, { target: { files: [samplePan] } });
+
+    await waitFor(() => {
+      expect(screen.getByTestId('doc-low-dpi-banner').textContent).toContain('30 DPI');
+    });
+    const card = screen.getByTestId('doc-structured-extract-card');
+    expect(card.textContent).toContain('GKEPD5429N');
+    expect(card.textContent).toContain('SURUCHI DAS');
+    expect(card.textContent).toContain('6 noise tokens removed');
+    expect(card.textContent).not.toContain('fAHTOT');
+
+    const missingPanel = screen.getByTestId('doc-missing-fields-panel');
+    expect(missingPanel.textContent).toContain('Father Name (Not Found)');
+    expect(missingPanel.textContent).toContain('Issuing Authority (Not Found)');
+
+    fetchSpy.mockRestore();
+    localStorage.clear();
     unmount();
   });
 

@@ -28,30 +28,68 @@ function buildSampleFieldsForRedaction(
   if (redact) return sample.fields;
   const unredactedMatches = [
     ...(sample.unredactedRaw.match(/(?:\+91[- ]?\d{5}[- ]?\d{5}|\+91[- ]?\d{10})/g) || []),
-    ...(sample.unredactedRaw.match(/ABHA:\s*[\d-]+/gi) || []),
+    ...(sample.unredactedRaw.match(/ABHA(?:\s+ID)?:\s*[\d-]+/gi) || []),
     ...(sample.unredactedRaw.match(/\b\d{4}\s+\d{4}\s+\d{4}\b/g) || []),
     ...(sample.unredactedRaw.match(/\b[A-Z]{5}\d{4}[A-Z]\b/g) || []),
+    ...(sample.unredactedRaw.match(/Addr:\s*([^\n|]+)/gi) || []),
     ...(sample.unredactedRaw.match(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g) || []),
   ];
-  const unredactedSummary = unredactedMatches.join(' · ');
+  const unredactedSummary = unredactedMatches.map((m) => m.replace(/^Addr:\s*/i, '')).join(' · ');
   return sample.fields.map((f) => {
     if (f.value.includes('[REDACTED_') || f.id === 'pii') {
       if (unredactedSummary && (f.value.includes('[REDACTED_') || f.label.toLowerCase().includes('pii'))) {
-        return { ...f, value: unredactedSummary };
+        const cleanLabel = f.label.toLowerCase().includes('uidai')
+          ? 'UIDAI & Address'
+          : f.label.toLowerCase().includes('pii')
+            ? 'Contact & ID'
+            : f.label;
+        return { ...f, label: cleanLabel, value: unredactedSummary };
       }
+    }
+    if (f.value.toLowerCase().includes('pii masked')) {
+      return {
+        ...f,
+        label: 'Output Mode',
+        value: 'Unredacted · Full Output ✓',
+        checksumBadge: 'DPDP Optional (Off) ✓',
+      };
     }
     return f;
   });
 }
 
+function buildSampleCleanExtractData(sampleFields: DocBBoxField[]): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const f of sampleFields) {
+    const key = f.label
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '_')
+      .replace(/^_|_$/g, '');
+    if (key && f.value.trim()) {
+      out[key] = f.value;
+    }
+  }
+  return out;
+}
+
 export const DocumentAiPage: React.FC = () => {
   const { targetLang, setTargetLang, backendStatus, api, audio, toast } = usePlatform();
-  const [pillar, setPillar] = useState<DocPillar>('parse');
-  const [redactPii, setRedactPii] = useState(true);
-  const [translateDoc, setTranslateDoc] = useState(true);
+  const [pillar, setPillar] = useState<DocPillar>('extract');
+  const [redactPii, setRedactPii] = useState(false);
+  const [translateDoc, setTranslateDoc] = useState(false);
   const [selectedTemplate, setSelectedTemplate] = useState<string>('OPD Prescription');
   const [lastFile, setLastFile] = useState<File | null>(null);
-  const [fields, setFields] = useState<DocBBoxField[]>(DOC_SAMPLES['OPD Prescription'].fields);
+  const [fields, setFields] = useState<DocBBoxField[]>(() =>
+    buildSampleFieldsForRedaction(DOC_SAMPLES['OPD Prescription'], false),
+  );
+  const [cleanExtractMeta, setCleanExtractMeta] = useState<{
+    fileSig: string;
+    documentType: string;
+    extractedData: Record<string, unknown>;
+    missingFields: string[];
+    droppedGarbageCount: number;
+    lowDpiNote: string | null;
+  } | null>(null);
   const [sampleFieldsOverride, setSampleFieldsOverride] = useState<{
     key: string;
     fields: DocBBoxField[];
@@ -253,15 +291,54 @@ export const DocumentAiPage: React.FC = () => {
       const curTranslated = mdStateRef.current.translated;
       const sigArg = hasUploadedFile ? targetFileSig : '';
 
+      const rawCleanData =
+        res.extracted_data && typeof res.extracted_data === 'object'
+          ? (res.extracted_data as Record<string, unknown>)
+          : Object.fromEntries(
+              Object.entries((res.extracted as Record<string, unknown>) || {}).filter(
+                ([, val]) => val !== null && val !== undefined && String(val).trim() !== '',
+              ),
+            );
+      const rawMissingFields = Array.isArray(res.missing_fields)
+        ? (res.missing_fields as unknown[]).map((k) => String(k))
+        : Object.entries((res.extracted as Record<string, unknown>) || {})
+            .filter(([, val]) => val === null || val === undefined || String(val).trim() === '')
+            .map(([k]) => k);
+      const iq = res.image_quality as Record<string, unknown> | undefined;
+      const resolvedLowDpiNote =
+        typeof res.low_dpi_note === 'string' && res.low_dpi_note.trim()
+          ? res.low_dpi_note
+          : typeof iq?.low_dpi_note === 'string' && iq.low_dpi_note.trim()
+            ? String(iq.low_dpi_note)
+            : null;
+      if (hasUploadedFile) {
+        setCleanExtractMeta({
+          fileSig: targetFileSig,
+          documentType: String(
+            res.doc_category || res.document_type || res.predicted_type || resolvedTpl || 'DOCUMENT',
+          ),
+          extractedData: rawCleanData,
+          missingFields: rawMissingFields,
+          droppedGarbageCount: Number(res.dropped_garbage_count ?? 0),
+          lowDpiNote: resolvedLowDpiNote,
+        });
+      }
+
       if (targetPillar === 'extract') {
         const schemaEntries = Object.entries((res.extracted as Record<string, unknown>) || {});
+        const kvEntries = Object.entries(rawCleanData);
+        const displayEntries = kvEntries.length > 0 ? kvEntries : schemaEntries;
         const mdFromRes = String(res.markdown || curExtracted);
-        const summary = schemaEntries.map(([k, v]) => `- **${k}**: ${v === null ? 'null' : String(v)}`).join('\n');
-        const banner = `Extract (${String(res.template_id || sample.templateId)}) · ${String(res.fields_found ?? schemaEntries.length)}/${String(res.fields_total ?? schemaEntries.length)} grounded fields`;
+        const summary = displayEntries
+          .map(([k, v]) => `- **${k}**: ${v === null ? 'null' : String(v)}`)
+          .join('\n');
+        const foundCount = Number(res.fields_found ?? kvEntries.length);
+        const totalCount = Number(res.fields_total ?? Math.max(displayEntries.length, foundCount));
+        const banner = `Extract (${String(res.template_id || resolvedTpl || sample.templateId)}) · ${foundCount}/${totalCount} grounded fields${Number(res.dropped_garbage_count ?? 0) > 0 ? ` · ${String(res.dropped_garbage_count)} noise removed` : ''}`;
         setPillarBanner(banner);
         updateExtractedMd(mdFromRes, sigArg);
         updateTranslatedMd(
-          summary ? `### Schema Extraction (${String(res.template_id || sample.templateId)})\n${summary}\n\n---\n${mdFromRes}` : mdFromRes,
+          summary ? `### Extracted Data (${String(res.template_id || resolvedTpl || sample.templateId)})\n${summary}\n\n---\n${mdFromRes}` : mdFromRes,
           sigArg,
           targetPillar,
         );
@@ -325,7 +402,10 @@ export const DocumentAiPage: React.FC = () => {
 
       const md = String(res.markdown || res.raw_text || curExtracted);
       const tx = String(res.translated_markdown || res.translated_text || md);
-      const banner = `Parsed Layout (${String(res.doc_category || sample.domain)}) · Redacted ${String(res.redacted_count ?? 0)} PII · 0 B stored`;
+      const modeText = redactPii
+        ? `Redacted ${String(res.redacted_count ?? 0)} PII`
+        : 'Unredacted · Full Output';
+      const banner = `Parsed Layout (${String(res.doc_category || sample.domain)}) · ${modeText} · 0 B stored`;
       setPillarBanner(banner);
       updateExtractedMd(md, sigArg);
       updateTranslatedMd(tx, sigArg, targetPillar);
@@ -536,7 +616,16 @@ export const DocumentAiPage: React.FC = () => {
       setLoading(false);
     }
 
-    const preview = buildPreviewPillarOutput(nextPillar, sample, textPayload, targetLang, tgtMeta.name);
+    const previewFields = buildSampleFieldsForRedaction(sample, redactPii);
+    const preview = buildPreviewPillarOutput(
+      nextPillar,
+      sample,
+      textPayload,
+      targetLang,
+      tgtMeta.name,
+      translateDoc,
+      previewFields,
+    );
     setFields(preview.fields);
     setPillarBanner(preview.banner);
     updateTranslatedMd(preview.mdOut, targetFileSig, nextPillar);
@@ -553,15 +642,17 @@ export const DocumentAiPage: React.FC = () => {
     setDetectedDocCategory('');
     setLastFile(null);
     setFileMdState(null);
+    setCleanExtractMeta(null);
     setSampleExtractedOverride(null);
     setSampleTranslatedOverride(null);
     setPagePreviewUrl('');
     setDocBadges([]);
-    setPillar('parse');
+    setPillar('extract');
     setPillarBanner('');
     const sample = DOC_SAMPLES[name] ?? DOC_SAMPLES['OPD Prescription'];
-    setFields(sample.fields);
-    if (sample.fields[0]) setActiveFieldId(sample.fields[0].id);
+    const nextSampleFields = buildSampleFieldsForRedaction(sample, redactPii);
+    setFields(nextSampleFields);
+    if (nextSampleFields[0]) setActiveFieldId(nextSampleFields[0].id);
     setQaAnswer('');
     toast(`Loaded Indian sample template: ${name}`);
   };
@@ -582,6 +673,7 @@ export const DocumentAiPage: React.FC = () => {
     };
     setDetectedTemplateId('');
     setDetectedDocCategory('');
+    setCleanExtractMeta(null);
     setLastFile(readyFile);
     if (prep.optimized) {
       const optBadge = `Canvas ${prep.originalWidth}×${prep.originalHeight}→${prep.outputWidth}×${prep.outputHeight} (-${prep.savedPercent}% bytes)`;
@@ -771,7 +863,7 @@ export const DocumentAiPage: React.FC = () => {
             }}
           >
             <Check className="h-3.5 w-3.5 shrink-0" />
-            <span className="whitespace-nowrap">DPDP PII Redaction</span>
+            <span className="whitespace-nowrap">Mask PII (DPDP)</span>
           </button>
 
           <button
@@ -820,15 +912,15 @@ export const DocumentAiPage: React.FC = () => {
         className="mb-4 rounded-2xl border px-4 py-2.5 text-xs font-semibold"
         style={{ backgroundColor: 'var(--bg-surface)', borderColor: 'var(--border-hairline)', color: 'var(--ink-secondary)' }}
       >
-        <strong style={{ color: 'var(--brand-saffron)' }}>Quick Flow:</strong> 1. Upload File or Pick Demo → 2. Choose Task → 3. Copy, Ask, or Listen
+        <strong style={{ color: 'var(--brand-saffron)' }}>Quick Flow:</strong> 1. Upload Photo/PDF/Doc or Pick Demo → 2. View Clean Key-Value / JSON &amp; Missing Info → 3. Copy or Export
       </div>
 
-      {/* 5-Pillar Mode Selector — Actually runs live/preview execution on click */}
+      {/* 5-Pillar Mode Selector — Extract Key-Value & JSON Default */}
       <div className="mb-5 flex flex-wrap gap-2">
         {(
           [
+            ['extract', 'Extract (Key-Value & JSON)'],
             ['parse', 'Parse'],
-            ['extract', 'Extract (Schema)'],
             ['classify', 'Classify'],
             ['split', 'Split Bundle'],
             ['translate', 'Batch Translate'],
@@ -1075,6 +1167,34 @@ export const DocumentAiPage: React.FC = () => {
           handleStopSpeaking={handleStopSpeaking}
           handleAskDoc={handleAskDoc}
           handleExportFormat={handleExportFormat}
+          documentType={
+            lastFile && cleanExtractMeta?.fileSig === fileSig
+              ? cleanExtractMeta.documentType
+              : activeSample.classification.predictedType
+          }
+          extractedData={
+            lastFile && cleanExtractMeta?.fileSig === fileSig
+              ? cleanExtractMeta.extractedData
+              : buildSampleCleanExtractData(
+                  sampleFieldsOverride?.key === `${selectedTemplate}|${String(redactPii)}`
+                    ? sampleFieldsOverride.fields
+                    : buildSampleFieldsForRedaction(
+                        DOC_SAMPLES[selectedTemplate] || DOC_SAMPLES['OPD Prescription'],
+                        redactPii,
+                      ),
+                )
+          }
+          missingFields={
+            lastFile && cleanExtractMeta?.fileSig === fileSig ? cleanExtractMeta.missingFields : []
+          }
+          droppedGarbageCount={
+            lastFile && cleanExtractMeta?.fileSig === fileSig
+              ? cleanExtractMeta.droppedGarbageCount
+              : 0
+          }
+          lowDpiNote={
+            lastFile && cleanExtractMeta?.fileSig === fileSig ? cleanExtractMeta.lowDpiNote : null
+          }
         />
       </div>
     </div>

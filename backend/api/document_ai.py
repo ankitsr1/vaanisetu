@@ -305,6 +305,9 @@ def create_document_ai_router(
         first["detected_format"] = "zip"
         first["page_count"] = sum(int(i.get("page_count", 1)) for i in batch_items)
         first["redacted_count"] = sum(int(i.get("redacted_count", 0)) for i in batch_items)
+        first["dropped_garbage_count"] = sum(
+            int(i.get("dropped_garbage_count", 0)) for i in batch_items
+        )
         first["markdown"] = "\n\n---\n\n".join(
             f"## {i['filename']}\n\n{i.get('markdown', '')}" for i in batch_items
         ).strip()
@@ -336,8 +339,8 @@ def create_document_ai_router(
         schema_mode: Annotated[str, Form()] = "auto",
         output_format: Annotated[str, Form()] = "all",
         page_range: Annotated[str, Form()] = "",
-        redact_pii: Annotated[bool, Form()] = True,
-        translate: Annotated[bool, Form()] = True,
+        redact_pii: Annotated[bool, Form()] = False,
+        translate: Annotated[bool, Form()] = False,
         generate_audio: Annotated[bool, Form()] = False,
     ) -> dict[str, Any]:
         _guard_http(request, route_class="heavy_doc")
@@ -416,8 +419,8 @@ def create_document_ai_router(
         schema_mode: Annotated[str, Form()] = "auto",
         output_format: Annotated[str, Form()] = "all",
         page_range: Annotated[str, Form()] = "",
-        redact_pii: Annotated[bool, Form()] = True,
-        translate: Annotated[bool, Form()] = True,
+        redact_pii: Annotated[bool, Form()] = False,
+        translate: Annotated[bool, Form()] = False,
         generate_audio: Annotated[bool, Form()] = False,
     ) -> StreamingResponse:
         """Stream progressive SSE events (page previews <200ms + final full payload) in RAM."""
@@ -499,7 +502,11 @@ def create_document_ai_router(
                                             "text": stream_text,
                                             "preview": rec.get("preview"),
                                             "boxes": stream_boxes,
-                                            "image_quality": rec.get("quality", {}),
+                                            "image_quality": {
+                                                k: v
+                                                for k, v in (rec.get("quality") or {}).items()
+                                                if k != "_clean_meta"
+                                            },
                                             "elapsed_ms": round(
                                                 (time.perf_counter() - t0) * 1000.0, 2
                                             ),
@@ -677,7 +684,7 @@ def create_document_ai_router(
         target_lang: Annotated[str, Form()] = "hi",
         domain: Annotated[str, Form()] = "general",
         page_range: Annotated[str, Form()] = "",
-        redact_pii: Annotated[bool, Form()] = True,
+        redact_pii: Annotated[bool, Form()] = False,
     ) -> dict[str, Any]:
         _guard_http(request)
         raw_bytes = await _read_upload_limited(file)
@@ -709,7 +716,7 @@ def create_document_ai_router(
         file: Annotated[UploadFile, File(...)],
         categories: Annotated[str, Form()] = "",
         page_range: Annotated[str, Form()] = "",
-        redact_pii: Annotated[bool, Form()] = True,
+        redact_pii: Annotated[bool, Form()] = False,
     ) -> dict[str, Any]:
         _guard_http(request)
         raw_bytes = await _read_upload_limited(file)
@@ -748,7 +755,7 @@ def create_document_ai_router(
         request: Request,
         file: Annotated[UploadFile, File(...)],
         categories: Annotated[str, Form()] = "",
-        redact_pii: Annotated[bool, Form()] = True,
+        redact_pii: Annotated[bool, Form()] = False,
     ) -> dict[str, Any]:
         _guard_http(request)
         raw_bytes = await _read_upload_limited(file)
@@ -789,7 +796,7 @@ def create_document_ai_router(
         target_langs: Annotated[str, Form()] = '["hi"]',
         domain: Annotated[str, Form()] = "general",
         page_range: Annotated[str, Form()] = "",
-        redact_pii: Annotated[bool, Form()] = True,
+        redact_pii: Annotated[bool, Form()] = False,
     ) -> dict[str, Any]:
         _guard_http(request)
         raw_bytes = await _read_upload_limited(file) if file is not None else None

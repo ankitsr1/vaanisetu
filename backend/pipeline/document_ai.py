@@ -37,6 +37,14 @@ import numpy as np
 from PIL import Image
 
 from backend.core.hometown_resolver import HometownResolver
+from backend.pipeline.doc_clean_extractor import (
+    compute_missing_fields,
+    extract_clean_key_values,
+    is_garbled_ocr_token,
+    merge_vlm_extracted_fields,
+    normalize_ocr_line,
+    prepare_low_dpi_image,
+)
 from backend.pipeline.image_enhancer import enhance_document_image
 from backend.pipeline.indian_validators import run_indian_validation_suite
 from backend.pipeline.interfaces import BaseMT, BaseTTS
@@ -196,6 +204,11 @@ class DocumentAnalysisResult:
     bounding_boxes: list[dict[str, Any]] = field(default_factory=list)
     field_boxes: list[dict[str, Any]] = field(default_factory=list)
     page_previews: list[dict[str, Any]] = field(default_factory=list)
+    extracted_data: dict[str, Any] = field(default_factory=dict)
+    missing_fields: list[str] = field(default_factory=list)
+    dropped_garbage_count: int = 0
+    low_dpi_note: str | None = None
+    gpu_engine_used: str = ""
 
     def to_dict(self, *, output_format: str = "all") -> dict[str, Any]:
         fmt = output_format.strip().lower()
@@ -211,6 +224,11 @@ class DocumentAnalysisResult:
             "doc_category": self.doc_category,
             "schema_mode": self.schema_mode,
             "structured_schema": self.structured_schema,
+            "extracted_data": self.extracted_data,
+            "missing_fields": self.missing_fields,
+            "dropped_garbage_count": self.dropped_garbage_count,
+            "low_dpi_note": self.low_dpi_note,
+            "gpu_engine_used": self.gpu_engine_used,
             "ocr_engine": self.ocr_engine,
             "redacted_pii": self.redacted_pii,
             "redacted_count": self.redacted_count,
@@ -1537,8 +1555,10 @@ def _route_openai_vlm_endpoint(
         engine_tag = "glm_ocr_http"
         prompt = (
             f"Analyze this Indian {category} document and return STRICT JSON ONLY with keys: "
-            "markdown (full reading-order text and pipe | tables), "
-            "fields (object mapping Key names to string values), "
+            "fields (object mapping semantic keys like pan_number, holder_name, father_name, "
+            "date_of_birth, document_type, issuing_authority, invoice_number, gstin, "
+            "total_amount to extracted strings using null if not legible — NEVER hallucinate "
+            "or output garbled tokens), markdown (clean reading-order text and pipe | tables), "
             "field_boxes (optional list of {label, value, bbox: [x0, y0, x1, y1] normalized 0-1})."
         )
     elif paddle_url:
@@ -1547,15 +1567,17 @@ def _route_openai_vlm_endpoint(
         engine_tag = "paddleocr_vl_http"
         prompt = (
             "Return STRICT JSON ONLY with keys: markdown (clean text & pipe | tables), "
-            "fields (key-value object), field_boxes (optional list of {label, value, bbox})."
+            "fields (key-value object using null if illegible), "
+            "field_boxes (optional list of {label, value, bbox})."
         )
     elif glm_url:
         endpoint = glm_url
         model_id = os.environ.get("VAANISETU_GLM_OCR_MODEL", "glm-ocr:q8_0")
         engine_tag = "glm_ocr_http"
         prompt = (
-            "Extract all text cleanly and return STRICT JSON ONLY with keys: "
-            "markdown (full text + Markdown pipe tables), fields (object of Key -> Value pairs), "
+            "Extract all readable text cleanly and return STRICT JSON ONLY with keys: "
+            "fields (object of semantic Key -> Value pairs with null for missing fields; "
+            "do not hallucinate or output garbage), markdown (full text + pipe tables), "
             "field_boxes (optional list of {label, value, bbox: [x0, y0, x1, y1] normalized 0-1})."
         )
     else:
@@ -1794,6 +1816,144 @@ class DocumentAIProcessor:
             )
         return boxes
 
+    def _run_clean_ocr_and_vlm(
+        self,
+        enhanced: Image.Image,
+        *,
+        page_num: int,
+        fmt: str,
+        domain: str,
+        quality: dict[str, Any],
+        vlm_deadline: float | None = None,
+        low_dpi_prep: Any | None = None,
+    ) -> tuple[
+        str,
+        str,
+        list[dict[str, Any]],
+        dict[str, Any],
+        dict[str, Any],
+        bool,
+    ]:
+        """Run RapidOCR, clean gibberish, escalate to VLM when needed, and build metadata."""
+        ocr_txt, ocr_eng, raw_boxes = self._run_ocr_with_boxes(
+            enhanced, page=page_num, already_enhanced=True
+        )
+        ocr_items = (
+            raw_boxes
+            if raw_boxes
+            else [{"text": ln, "confidence": 0.9} for ln in ocr_txt.splitlines() if ln.strip()]
+        )
+        clean_res = extract_clean_key_values(ocr_items)
+        clean_text = "\n".join(
+            str(ln["text"]) for ln in clean_res.clean_lines if str(ln.get("text", "")).strip()
+        ).strip()
+        clean_boxes = clean_res.clean_lines
+        cat = classify_document_category(
+            clean_text or ocr_txt, fmt=fmt, domain=domain, ocr_engine=ocr_eng
+        )
+
+        vlm_mode = os.environ.get("VAANISETU_VLM_MODE", "auto").strip().lower()
+        unrecoverable_tiny = (
+            low_dpi_prep is not None
+            and max(int(low_dpi_prep.original_width), int(low_dpi_prep.original_height)) < 140
+            and not clean_res.extracted_data
+        )
+        force_low_dpi_vlm = bool(getattr(low_dpi_prep, "force_vlm_fusion", False))
+        want_vlm = (
+            vlm_mode != "off"
+            and not unrecoverable_tiny
+            and (
+                _should_invoke_vlm(
+                    text=clean_text, boxes=clean_boxes, quality=quality, category=cat
+                )
+                or clean_res.needs_vlm_refinement
+                or force_low_dpi_vlm
+            )
+        )
+        vlm_out = (
+            self._vlm_caller(enhanced, cat)
+            if self._vlm_caller is not None
+            else (
+                _route_openai_vlm_endpoint(
+                    image=enhanced, category=cat, deadline=vlm_deadline
+                )
+                if want_vlm
+                else None
+            )
+        )
+
+        scene_details: dict[str, Any] = {}
+        final_text = clean_text
+        engine_used = ocr_eng
+        vlm_used = False
+        if vlm_out and (str(vlm_out.get("text", "")).strip() or vlm_out.get("vlm_fields")):
+            vlm_used = True
+            vlm_raw = str(vlm_out.get("text", "")).strip()
+            if vlm_raw:
+                vlm_clean_lines = [
+                    {"text": ln, "confidence": 0.92}
+                    for ln in vlm_raw.splitlines()
+                    if ln.strip()
+                ]
+                vlm_clean = extract_clean_key_values(
+                    vlm_clean_lines, doc_type_hint=clean_res.document_type
+                )
+                if vlm_clean.clean_lines:
+                    final_text = "\n".join(
+                        str(ln["text"]) for ln in vlm_clean.clean_lines
+                    ).strip()
+                    clean_res = merge_vlm_extracted_fields(
+                        clean_res, {**vlm_clean.extracted_data, **(vlm_out.get("vlm_fields") or {})}
+                    )
+                else:
+                    clean_res = merge_vlm_extracted_fields(clean_res, vlm_out.get("vlm_fields"))
+            else:
+                clean_res = merge_vlm_extracted_fields(clean_res, vlm_out.get("vlm_fields"))
+            engine_used = str(vlm_out.get("engine_used", engine_used))
+            raw_scene = vlm_out.get("scene_details")
+            if isinstance(raw_scene, dict) and raw_scene:
+                scene_details = raw_scene
+            vlm_boxes = vlm_out.get("vlm_boxes") or []
+            if not clean_boxes and isinstance(vlm_boxes, list) and vlm_boxes:
+                filtered_vlm_boxes = [
+                    {
+                        **vb,
+                        "page": page_num,
+                        "text": normalize_ocr_line(str(vb.get("text", ""))),
+                    }
+                    for vb in vlm_boxes
+                    if isinstance(vb, dict)
+                    and not is_garbled_ocr_token(
+                        normalize_ocr_line(str(vb.get("text", ""))),
+                        vb.get("confidence", 0.92),
+                    )
+                ]
+                if filtered_vlm_boxes:
+                    clean_boxes = filtered_vlm_boxes
+
+        gpu_tag = (
+            "rtx_cuda_rapidocr+glm_ocr"
+            if vlm_used and ("glm_ocr" in engine_used or "cuda" in ocr_eng.lower())
+            else (
+                f"{ocr_eng}+{engine_used}"
+                if vlm_used
+                else ("rtx_cuda_rapidocr" if "cuda" in ocr_eng.lower() else ocr_eng)
+            )
+        )
+        clean_meta = {
+            "document_type": clean_res.document_type,
+            "extracted_data": clean_res.extracted_data,
+            "missing_fields": clean_res.missing_fields,
+            "dropped_garbage_count": clean_res.dropped_garbage_count,
+            "low_dpi_note": (
+                getattr(low_dpi_prep, "quality_note", None)
+                if low_dpi_prep is not None
+                else quality.get("low_dpi_note")
+            ),
+            "gpu_engine_used": gpu_tag,
+        }
+        return final_text, engine_used, clean_boxes, scene_details, clean_meta, vlm_used
+
     def _process_pdf_work_item(
         self,
         item: dict[str, Any],
@@ -1868,44 +2028,44 @@ class DocumentAIProcessor:
             raw_scan_img = None
             page_quality = q_report.to_dict()
             preview_img = enhanced
-            ocr_txt, ocr_eng, page_boxes = self._run_ocr_with_boxes(
-                enhanced, page=page_num, already_enhanced=True
+            (
+                ocr_clean_txt,
+                ocr_eng_used,
+                page_boxes,
+                _pdf_scene,
+                clean_meta,
+                vlm_used,
+            ) = self._run_clean_ocr_and_vlm(
+                enhanced,
+                page_num=page_num,
+                fmt="pdf",
+                domain=domain,
+                quality=page_quality,
+                vlm_deadline=vlm_deadline,
             )
-            stage1_cat = classify_document_category(
-                ocr_txt, fmt="pdf", domain=domain, ocr_engine=ocr_eng
-            )
-            vlm_out = (
-                self._vlm_caller(enhanced, stage1_cat)
-                if self._vlm_caller is not None
-                else (
-                    _route_openai_vlm_endpoint(
-                        image=enhanced, category=stage1_cat, deadline=vlm_deadline
-                    )
-                    if _should_invoke_vlm(
-                        text=ocr_txt,
-                        boxes=page_boxes,
-                        quality=page_quality,
-                        category=stage1_cat,
-                    )
-                    else None
-                )
-            )
-            if vlm_out and str(vlm_out.get("text", "")).strip():
-                txt = str(vlm_out["text"]).strip()
-                engine_used = str(vlm_out.get("engine_used", "vlm_ocr"))
-                vlm_boxes = vlm_out.get("vlm_boxes") or []
-                if isinstance(vlm_boxes, list) and vlm_boxes:
-                    for vb in vlm_boxes:
-                        vb["page"] = page_num
-                    if not page_boxes:
-                        page_boxes = list(vlm_boxes)
+            if vlm_used:
+                txt = ocr_clean_txt
+                engine_used = ocr_eng_used
                 used_ocr = True
-            elif ocr_txt.strip():
-                txt = ocr_txt.strip()
-                engine_used = f"pdf_300dpi+{ocr_eng}"
+            elif ocr_clean_txt:
+                txt = ocr_clean_txt
+                engine_used = f"pdf_300dpi+{ocr_eng_used}"
                 used_ocr = True
+            elif clean_meta["dropped_garbage_count"] > 0:
+                txt = ""
+                engine_used = f"pdf_300dpi+{ocr_eng_used}"
+                used_ocr = True
+            page_quality["_clean_meta"] = clean_meta
+        elif not needs_ocr:
+            page_quality["_clean_meta"] = {
+                "gpu_engine_used": "stage0_pymupdf" if "pymupdf" in engine_used else engine_used,
+            }
 
-        if not page_boxes and txt:
+        if not page_boxes and txt and not (
+            used_ocr
+            and not page_quality.get("_clean_meta", {}).get("extracted_data")
+            and page_quality.get("_clean_meta", {}).get("dropped_garbage_count", 0) > 0
+        ):
             page_boxes = self._synthesize_text_bboxes(txt, page=page_num)
 
         preview_dict = (
@@ -2219,15 +2379,50 @@ class DocumentAIProcessor:
         page_index: list[dict[str, Any]] = []
         bounding_boxes: list[dict[str, Any]] = []
         page_previews: list[dict[str, Any]] = []
+        dropped_total = 0
+        gpu_tag = ""
         for rec in records:
             if rec["text"]:
                 pages_text.append(str(rec["text"]))
             if rec["quality"]:
-                last_quality = dict(rec["quality"])
+                q_copy = dict(rec["quality"])
+                meta = q_copy.pop("_clean_meta", None)
+                if isinstance(meta, dict):
+                    dropped_total += int(meta.get("dropped_garbage_count", 0))
+                    if meta.get("gpu_engine_used"):
+                        gpu_tag = str(meta["gpu_engine_used"])
+                    if meta.get("extracted_data") or not last_quality.get("_clean_meta"):
+                        last_quality = dict(rec["quality"])
+                    else:
+                        prev_meta = dict(last_quality.get("_clean_meta") or {})
+                        merged_prev = dict(last_quality)
+                        merged_prev["_clean_meta"] = {
+                            **prev_meta,
+                            "dropped_garbage_count": dropped_total,
+                            "gpu_engine_used": gpu_tag or str(prev_meta.get("gpu_engine_used", "")),
+                        }
+                        last_quality = merged_prev
+                else:
+                    last_quality = dict(rec["quality"])
             page_index.append(dict(rec["index"]))
             bounding_boxes.extend(rec["boxes"])
             if rec["preview"] is not None:
                 page_previews.append(dict(rec["preview"]))
+        if last_quality and isinstance(last_quality.get("_clean_meta"), dict):
+            prev_q_meta = last_quality["_clean_meta"]
+            last_quality["_clean_meta"] = {
+                **prev_q_meta,
+                "dropped_garbage_count": dropped_total,
+                "gpu_engine_used": gpu_tag or prev_q_meta.get("gpu_engine_used", ""),
+            }
+        elif not last_quality:
+            fallback_eng = "stage0_pymupdf" if "pymupdf" in engine_used else engine_used
+            last_quality = {
+                "_clean_meta": {
+                    "dropped_garbage_count": dropped_total,
+                    "gpu_engine_used": gpu_tag or fallback_eng,
+                }
+            }
         page_index.sort(key=lambda item: (-item["relevance_score"], item["page"]))
         reported_pages = (
             len(records)
@@ -2334,11 +2529,16 @@ class DocumentAIProcessor:
         bboxes: list[dict[str, Any]] = []
         previews: list[dict[str, Any]] = []
         engines: list[str] = []
+        zip_dropped = 0
         for part in part_results:
             if part["text"]:
                 texts.append(f"## {part['name']}\n\n{part['text']}")
             if part["quality"]:
-                last_quality = dict(part["quality"])
+                q_part = dict(part["quality"])
+                meta_part = q_part.get("_clean_meta")
+                if isinstance(meta_part, dict):
+                    zip_dropped += int(meta_part.get("dropped_garbage_count", 0))
+                last_quality = q_part
             if part["scene"]:
                 last_scene = dict(part["scene"])
             page_index.extend(part["idx_items"])
@@ -2349,6 +2549,11 @@ class DocumentAIProcessor:
                 previews.append(pdict)
             if part["engine"] and part["engine"] not in engines:
                 engines.append(part["engine"])
+        if last_quality and isinstance(last_quality.get("_clean_meta"), dict):
+            last_quality["_clean_meta"] = {
+                **last_quality["_clean_meta"],
+                "dropped_garbage_count": zip_dropped,
+            }
 
         return (
             "\n\n---\n\n".join(texts).strip(),
@@ -2381,51 +2586,73 @@ class DocumentAIProcessor:
     ]:
         try:
             with Image.open(io.BytesIO(data)) as im:
+                raw_dpi = im.info.get("dpi")
+                declared_dpi: float | None = None
+                if isinstance(raw_dpi, (tuple, list)) and raw_dpi:
+                    with contextlib.suppress(TypeError, ValueError):
+                        declared_dpi = float(max(raw_dpi))
+                elif isinstance(raw_dpi, (int, float)) and float(raw_dpi) > 0:
+                    declared_dpi = float(raw_dpi)
+
                 n_frames = min(MAX_DOC_PAGES, int(getattr(im, "n_frames", 1)))
                 if fmt != "tiff" or n_frames <= 1:
-                    enhanced, q_report = enhance_document_image(im)
+                    rgb_im = im.convert("RGB")
+                    bgr_arr = np.asarray(rgb_im)[:, :, ::-1].copy()
+                    rgb_im.close()
+                    low_dpi_prep = prepare_low_dpi_image(bgr_arr, declared_dpi=declared_dpi)
+                    if low_dpi_prep.low_dpi_detected:
+                        work_im = Image.fromarray(low_dpi_prep.image[:, :, ::-1])
+                        try:
+                            enhanced, q_report = enhance_document_image(work_im)
+                        finally:
+                            work_im.close()
+                    else:
+                        enhanced, q_report = enhance_document_image(im)
+
                     q_dict = q_report.to_dict()
-                    text, engine, bboxes = self._run_ocr_with_boxes(
-                        enhanced, page=1, already_enhanced=True
+                    if low_dpi_prep.low_dpi_detected:
+                        q_dict["low_dpi_detected"] = True
+                        q_dict["estimated_dpi"] = low_dpi_prep.estimated_dpi
+                        q_dict["upscale_factor"] = low_dpi_prep.upscale_factor
+                        q_dict["low_dpi_note"] = low_dpi_prep.quality_note
+                        enhs = list(q_dict.get("enhancements_applied") or [])
+                        if "low_dpi_upscale" not in enhs:
+                            enhs.append("low_dpi_upscale")
+                        q_dict["enhancements_applied"] = enhs
+
+                    text, engine, bboxes, scene_details, clean_meta, _vlm_used = (
+                        self._run_clean_ocr_and_vlm(
+                            enhanced,
+                            page_num=1,
+                            fmt=fmt,
+                            domain=domain,
+                            quality=q_dict,
+                            vlm_deadline=vlm_deadline,
+                            low_dpi_prep=low_dpi_prep,
+                        )
                     )
                     cat = classify_document_category(
                         text, fmt=fmt, domain=domain, ocr_engine=engine
                     )
-                    vlm_out = (
-                        self._vlm_caller(enhanced, cat)
-                        if self._vlm_caller is not None
-                        else (
-                            _route_openai_vlm_endpoint(
-                                image=enhanced, category=cat, deadline=vlm_deadline
-                            )
-                            if _should_invoke_vlm(
-                                text=text, boxes=bboxes, quality=q_dict, category=cat
-                            )
-                            else None
-                        )
-                    )
-                    scene_details: dict[str, Any] = {}
-                    if vlm_out and str(vlm_out.get("text", "")).strip():
-                        text = str(vlm_out["text"]).strip()
-                        engine = str(vlm_out.get("engine_used", engine))
-                        raw_scene = vlm_out.get("scene_details")
-                        if isinstance(raw_scene, dict) and raw_scene:
-                            scene_details = raw_scene
-                        vlm_boxes = vlm_out.get("vlm_boxes") or []
-                        if not bboxes:
-                            bboxes = (
-                                list(vlm_boxes)
-                                if isinstance(vlm_boxes, list) and vlm_boxes
-                                else self._synthesize_text_bboxes(text, page=1, confidence=0.9)
-                            )
-                    if cat == "GENERAL_PICTURE" and not scene_details:
+
+                    unrecoverable_tiny = (
+                        low_dpi_prep.original_width < 140
+                        or low_dpi_prep.original_height < 140
+                    ) and not clean_meta.get("extracted_data")
+
+                    if cat == "GENERAL_PICTURE" and not scene_details and not (
+                        unrecoverable_tiny and domain != "picture"
+                    ):
                         scene_details = _build_local_scene_details(
                             text, quality=q_dict, filename=filename
                         )
                         if not text.strip():
                             text = str(scene_details["scene_summary"])
-                    if not bboxes and text.strip():
+
+                    if not bboxes and text.strip() and not unrecoverable_tiny:
                         bboxes = self._synthesize_text_bboxes(text, page=1, confidence=0.82)
+
+                    q_dict["_clean_meta"] = clean_meta
                     preview_dict = _image_to_preview_dict(1, enhanced)
                     enhanced.close()
                     return (
@@ -2804,6 +3031,47 @@ class DocumentAIProcessor:
             raw_text, fmt=fmt, domain=domain_clean, ocr_engine=ocr_engine
         )
         doc_category = apply_schema_mode_to_category(doc_category, schema_clean)
+
+        quality_clean = dict(quality_report or {})
+        clean_meta = quality_clean.pop("_clean_meta", None)
+        if isinstance(clean_meta, dict) and clean_meta.get("extracted_data") is not None:
+            clean_ext_data = dict(clean_meta.get("extracted_data") or {})
+            clean_missing = list(clean_meta.get("missing_fields") or [])
+            dropped_garbage = int(clean_meta.get("dropped_garbage_count") or 0)
+            low_dpi_note = clean_meta.get("low_dpi_note") or quality_clean.get("low_dpi_note")
+            gpu_engine_used = str(clean_meta.get("gpu_engine_used") or "")
+            clean_doc_kind = str(clean_meta.get("document_type") or doc_category)
+        else:
+            fallback_lines = [
+                {"text": ln, "confidence": 0.92}
+                for ln in raw_text.splitlines()
+                if ln.strip()
+            ]
+            fallback_clean = extract_clean_key_values(
+                fallback_lines, doc_type_hint=doc_category
+            )
+            clean_ext_data = dict(fallback_clean.extracted_data)
+            clean_missing = list(fallback_clean.missing_fields)
+            dropped_garbage = (
+                int(clean_meta.get("dropped_garbage_count", 0))
+                if isinstance(clean_meta, dict)
+                else fallback_clean.dropped_garbage_count
+            )
+            low_dpi_note = quality_clean.get("low_dpi_note")
+            default_eng = (
+                "stage0_pymupdf"
+                if "pymupdf" in ocr_engine or "native" in ocr_engine
+                else ocr_engine
+            )
+            gpu_engine_used = str(
+                (clean_meta.get("gpu_engine_used") if isinstance(clean_meta, dict) else "")
+                or default_eng
+            )
+            clean_doc_kind = fallback_clean.document_type
+
+        if not clean_missing and clean_doc_kind:
+            clean_missing = compute_missing_fields(clean_doc_kind, clean_ext_data)
+
         blocks_pre, fields_pre, doc_type_pre = parse_document_layout(raw_text)
         tables_pre = [
             b.table.to_dict() for b in blocks_pre if b.kind == "table" and b.table is not None
@@ -2815,6 +3083,15 @@ class DocumentAIProcessor:
         if redact_pii:
             raw_text, redacted_count = redact_document_pii(raw_text)
             bounding_boxes = redact_boxes_inplace(bounding_boxes)
+            if clean_ext_data:
+                redacted_kv: dict[str, Any] = {}
+                for ek, ev in clean_ext_data.items():
+                    if isinstance(ev, str):
+                        r_ev, _ = redact_document_pii(ev)
+                        redacted_kv[ek] = normalize_redacted_placeholders(r_ev)
+                    else:
+                        redacted_kv[ek] = ev
+                clean_ext_data = redacted_kv
             if scene_details:
                 scrubbed_scene: dict[str, Any] = {}
                 for sk, sv in scene_details.items():
@@ -2937,13 +3214,18 @@ class DocumentAIProcessor:
             summary_for_speech=summary,
             audio_wav_b64=wav_b64,
             sample_rate_hz=sample_rate,
-            image_quality=quality_report,
+            image_quality=quality_clean,
             validation_report=validation_report,
             scene_details=scene_details,
             page_index_summary=page_index_summary,
             bounding_boxes=bounding_boxes,
             field_boxes=field_boxes,
             page_previews=page_previews,
+            extracted_data=clean_ext_data,
+            missing_fields=clean_missing,
+            dropped_garbage_count=dropped_garbage,
+            low_dpi_note=str(low_dpi_note) if low_dpi_note else None,
+            gpu_engine_used=gpu_engine_used or ocr_engine,
         )
 
     def process_document(
@@ -2955,8 +3237,8 @@ class DocumentAIProcessor:
         domain: str = "general",
         schema_mode: str = "auto",
         page_range: str | None = None,
-        redact_pii: bool = True,
-        translate: bool = True,
+        redact_pii: bool = False,
+        translate: bool = False,
         generate_audio: bool = False,
         mt_stage: BaseMT | None = None,
         tts_stage: BaseTTS | None = None,
@@ -3004,8 +3286,8 @@ class DocumentAIProcessor:
         domain: str = "general",
         schema_mode: str = "auto",
         page_range: str | None = None,
-        redact_pii: bool = True,
-        translate: bool = True,
+        redact_pii: bool = False,
+        translate: bool = False,
         generate_audio: bool = False,
         mt_stage: BaseMT | None = None,
         tts_stage: BaseTTS | None = None,
@@ -4221,7 +4503,7 @@ def extract_structured_schema(
     template_id: str | None = None,
     target_lang: str = "hi",
     domain: str = "general",
-    redact_pii: bool = True,
+    redact_pii: bool = False,
     page_range: str | None = None,
 ) -> dict[str, Any]:
     """Extract schema fields in RAM, auto-inferring the template when omitted or 'auto'."""
@@ -4285,6 +4567,12 @@ def extract_structured_schema(
         auto_inferred_template = True
 
     kv_norm_cache = {_norm_key(k): (k, v) for k, v in analysis.fields.items()}
+    for ek, ev in analysis.extracted_data.items():
+        if ev is None:
+            continue
+        ev_str = str(ev).strip()
+        if ev_str:
+            kv_norm_cache.setdefault(_norm_key(ek), (ek, ev_str))
     line_kvs_cache: list[tuple[str, str, str]] = []
     for raw_ln in analysis.raw_text.splitlines():
         s_ln = raw_ln.strip()
@@ -4317,6 +4605,13 @@ def extract_structured_schema(
         "auto_inferred_template": auto_inferred_template,
         "schema_fields": schema_list,
         "extracted": extracted,
+        "extracted_data": analysis.extracted_data,
+        "missing_fields": analysis.missing_fields,
+        "dropped_garbage_count": analysis.dropped_garbage_count,
+        "low_dpi_note": analysis.low_dpi_note,
+        "gpu_engine_used": analysis.gpu_engine_used,
+        "ocr_engine": analysis.ocr_engine,
+        "image_quality": analysis.image_quality,
         "field_details": details,
         "fields_found": sum(1 for item in details if item["found"]),
         "fields_total": len(details),
@@ -4425,7 +4720,7 @@ def classify_document_custom(
     data: bytes,
     filename: str = "document.txt",
     categories: list[dict[str, str]] | None = None,
-    redact_pii: bool = True,
+    redact_pii: bool = False,
     page_range: str | None = None,
 ) -> dict[str, Any]:
     """Classify an uploaded document into caller-defined or default categories with confidence."""
@@ -4473,7 +4768,7 @@ def split_document_bundle(
     data: bytes,
     filename: str = "bundle.pdf",
     categories: list[dict[str, str]] | None = None,
-    redact_pii: bool = True,
+    redact_pii: bool = False,
 ) -> dict[str, Any]:
     """Split a multi-page PDF or ZIP bundle into contiguous classified document segments."""
     t0 = time.perf_counter()
@@ -4631,7 +4926,7 @@ def translate_document_batch(
     extracted_markdown: str = "",
     target_langs: list[str],
     domain: str = "general",
-    redact_pii: bool = True,
+    redact_pii: bool = False,
     page_range: str | None = None,
     mt_stage: BaseMT | None = None,
 ) -> dict[str, Any]:
