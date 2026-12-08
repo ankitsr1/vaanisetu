@@ -69,6 +69,7 @@ from backend.pipeline.ocr_decision_gate import (
     rotate_image_if_needed,
 )
 from backend.pipeline.register_agent import RegisterToneAdapter
+from backend.pipeline.tier2_tiling_recovery import run_tier2_tile_recovery
 from backend.security.guard import is_safe_outbound_http_url
 from scripts.export_rl_preferences import (
     _AADHAAR_RE,
@@ -2294,7 +2295,10 @@ class DocumentAIProcessor:
                         out_missing_details = [
                             d for d in out_missing_details if d.get("field") != req_k
                         ]
-                out_plain = format_clean_summary(clean_res.document_type, out_data, out_missing)
+                clean_plain_text = format_clean_summary(
+                    clean_res.document_type, out_data, out_missing
+                )
+                out_plain = clean_plain_text
         else:
             out_data, out_missing, out_plain = build_final_clean_payload(
                 cat_label, cat_schema, recovered_multi
@@ -2307,6 +2311,119 @@ class DocumentAIProcessor:
                 }
                 for mk in out_missing
             ]
+
+        post_verify = _DECISION_GATE.verify_ocr_output(ocr_txt, vlm_text=final_text)
+        loop_prevented = bool(post_verify.loop_prevented)
+        if loop_prevented:
+            final_text = post_verify.cleaned_text or clean_text
+
+        is_low_dpi_or_blur = bool(
+            getattr(low_dpi_prep, "low_dpi_detected", False)
+            or quality.get("low_dpi_detected", False)
+            or quality.get("blur_detected", False)
+        )
+        tier2_tile_recovery_used = False
+        within_budget = vlm_deadline is None or time.perf_counter() < vlm_deadline
+        if (
+            not unrecoverable_tiny
+            and within_budget
+            and (
+                loop_prevented
+                or (is_low_dpi_or_blur and domain != "picture" and len(out_missing) > 0)
+            )
+        ):
+            rgb_tile = enhanced.convert("RGB")
+            try:
+                tile_bgr = np.asarray(rgb_tile)[:, :, ::-1].copy()
+            finally:
+                if rgb_tile is not enhanced:
+                    rgb_tile.close()
+            if min(tile_bgr.shape[:2]) >= 40:
+                def _ocr_tile_bgr(tile_arr: np.ndarray) -> list[dict[str, Any]]:
+                    tile_rgb = tile_arr[:, :, ::-1] if tile_arr.ndim == 3 else tile_arr
+                    with Image.fromarray(tile_rgb) as tile_im:
+                        t_txt, _t_eng, t_boxes = self._run_ocr_with_boxes(
+                            tile_im, page=page_num, already_enhanced=True
+                        )
+                    if t_boxes:
+                        return t_boxes
+                    return [
+                        {"text": ln, "confidence": 0.9, "page": page_num}
+                        for ln in t_txt.splitlines()
+                        if ln.strip()
+                    ]
+
+                tile_boxes = run_tier2_tile_recovery(tile_bgr, _ocr_tile_bgr, rows=2, cols=2)
+                if tile_boxes:
+                    tier2_tile_recovery_used = True
+                    tile_clean = extract_clean_key_values(
+                        tile_boxes, doc_type_hint=clean_res.document_type
+                    )
+                    tile_raw_text = "\n".join(
+                        str(ln.get("text", ""))
+                        for ln in tile_clean.clean_lines
+                        if str(ln.get("text", "")).strip()
+                    )
+                    tile_multi = recover_multi_id_names_and_fields(
+                        tile_clean.clean_lines,
+                        tile_clean.extracted_data,
+                        cat_label,
+                        raw_text=tile_raw_text,
+                    )
+                    merged_from_tiles = False
+                    for k, v in tile_multi.items():
+                        if not v or out_data.get(k) or is_field_label_echo(k, v):
+                            continue
+                        if (
+                            k in {"holder_name", "father_name"}
+                            and out_data.get("pan_entity_type") != "Company"
+                            and not is_valid_person_name(str(v))
+                        ):
+                            continue
+                        out_data[k] = v
+                        merged_from_tiles = True
+                    if merged_from_tiles:
+                        if is_legacy_schema_doc:
+                            for req_k in list(out_missing):
+                                if out_data.get(req_k):
+                                    out_missing = [m for m in out_missing if m != req_k]
+                                    out_missing_details = [
+                                        d for d in out_missing_details if d.get("field") != req_k
+                                    ]
+                            out_plain = format_clean_summary(
+                                clean_res.document_type, out_data, out_missing
+                            )
+                        else:
+                            out_data, out_missing, out_plain = build_final_clean_payload(
+                                cat_label, cat_schema, out_data
+                            )
+                            out_missing_details = [
+                                {
+                                    "field": mk,
+                                    "label": mk.replace("_", " ").title(),
+                                    "reason": (
+                                    f"{mk.replace('_', ' ').title()}"
+                                    " was not found or unreadable."
+                                ),
+                                }
+                                for mk in out_missing
+                            ]
+                    seen_box_txt = {
+                        str(b.get("text", "")).strip().lower() for b in clean_boxes
+                    }
+                    for tb in tile_clean.clean_lines:
+                        t_val = str(tb.get("text", "")).strip()
+                        if t_val and t_val.lower() not in seen_box_txt:
+                            seen_box_txt.add(t_val.lower())
+                            clean_boxes.append({**tb, "page": page_num})
+                    if (loop_prevented or not final_text) and tile_raw_text:
+                        final_text = "\n".join(
+                            dict.fromkeys(
+                                ln.strip()
+                                for ln in f"{final_text}\n{tile_raw_text}".splitlines()
+                                if ln.strip()
+                            )
+                        )
 
         gpu_tag = (
             "rtx_cuda_rapidocr+glm_ocr"
@@ -2352,9 +2469,8 @@ class DocumentAIProcessor:
             "auto_rotated_deg": int(triage_res.auto_rotated_deg) if triage_res else 0,
             "stamp_detected": bool(triage_res.stamp_detected) if triage_res else False,
             "mojibake_rescued": bool(quality.get("mojibake_rescued", False)),
-            "loop_prevented": bool(
-                _DECISION_GATE.verify_ocr_output(ocr_txt, vlm_text=final_text).loop_prevented
-            ),
+            "loop_prevented": loop_prevented,
+            "tier2_tile_recovery_used": tier2_tile_recovery_used,
         }
         return final_text, engine_used, clean_boxes, scene_details, clean_meta, vlm_used
 
@@ -2616,7 +2732,12 @@ class DocumentAIProcessor:
                     if want_preview:
                         preview_slot += 1
                     native_boxes: list[dict[str, Any]] = []
-                    pdf_audit = audit_pdf_text_layer_indic(txt)
+                    page_fonts: list[str] = []
+                    with contextlib.suppress(Exception):
+                        page_fonts = [
+                            str(f[3]) for f in page.get_fonts(full=False) if len(f) > 3 and f[3]
+                        ]
+                    pdf_audit = audit_pdf_text_layer_indic(txt, font_names=page_fonts)
                     needs_ocr = pdf_audit.needs_ocr
                     mojibake_rescued = pdf_audit.mojibake_rescued
                     if not needs_ocr:

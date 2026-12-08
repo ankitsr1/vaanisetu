@@ -92,10 +92,10 @@ curl -X POST ${apiBase}/api/v1/agents/auto-build \\
   return (
     <div className="vs-card overflow-hidden">
       <div
-        className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-3 sm:flex-nowrap"
+        className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-3 xl:flex-nowrap"
         style={{ backgroundColor: 'var(--bg-subtle)', borderColor: 'var(--border-hairline)' }}
       >
-        <div className="scrollbar-none flex min-w-0 flex-wrap items-center gap-1.5 overflow-x-auto sm:flex-nowrap">
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
           {(Object.keys(snippets) as Array<keyof typeof snippets>).map((key) => (
             <button
               key={key}
@@ -115,7 +115,7 @@ curl -X POST ${apiBase}/api/v1/agents/auto-build \\
         <button
           type="button"
           onClick={copyCode}
-          className="inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-semibold transition-[transform,border-color,box-shadow,opacity] hover:opacity-90"
+          className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 py-1 text-xs font-semibold transition-[transform,border-color,box-shadow,opacity] hover:opacity-90"
           style={{
             backgroundColor: 'var(--bg-surface-solid)',
             borderColor: 'var(--border-strong)',

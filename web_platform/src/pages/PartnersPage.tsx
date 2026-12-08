@@ -172,7 +172,7 @@ export const PartnersPage: React.FC = () => {
             ))}
           </div>
 
-          <div className="grid grid-cols-3 gap-3 text-center">
+          <div className="grid grid-cols-1 gap-3 text-center sm:grid-cols-3">
             <div className="rounded-xl p-3" style={{ background: 'var(--bg-subtle)' }}>
               <div className="font-mono-tabular text-xl font-extrabold" style={{ color: 'var(--brand-emerald)' }}>
                 {marginPct}%

@@ -161,6 +161,7 @@ export const QVisionPillarPanel: React.FC<QVisionPillarPanelProps> = ({
           },
         });
         if (ctrl.signal.aborted) return;
+        if (scanAbortRef.current === ctrl) scanAbortRef.current = null;
         onAnalysisResult(res);
         res.ar_cog_sync_log?.forEach((l) => onPushSyncLog(l.tag, l.msg));
         setProgress((prev) => ({

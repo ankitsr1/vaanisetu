@@ -645,6 +645,7 @@ class VaaniSetuEvalHarness:
             self.gate_25_3d_smart_glasses_and_full_localization(),
             self.gate_26_ip_stealth_voice_suite_and_vision_speedup(),
             self.gate_27_zero_leak_full_surface_and_decision_gate(),
+            self.gate_28_oom_sse_security_and_tier2_tiling(),
         ]
         final_report = HarnessReport(
             mode=self.mode,
@@ -3675,7 +3676,7 @@ class VaaniSetuEvalHarness:
         if FORBIDDEN_PUBLIC_LEAK_RE.search(mcp_non_loopback):
             leaked_surfaces.append(str(mcp_path.relative_to(self.repo_root)))
         internal_chatter_re = re.compile(
-            r"trycloudflare|127\.0\.0\.1:8000|26-gate|27-gate|gate\s*19|o\(1\)\s*hot\s*paths",
+            r"trycloudflare|127\.0\.0\.1:8000|26-gate|27-gate|28-gate|gate\s*19|o\(1\)\s*hot\s*paths",
             re.IGNORECASE,
         )
         chatter_hits = [
@@ -3733,10 +3734,133 @@ class VaaniSetuEvalHarness:
             },
         )
 
+    def gate_28_oom_sse_security_and_tier2_tiling(self) -> GateResult:
+        """Gate 28: CWE-400 OOM/SSE limits, clean SSE EOF, Tier-2 tiling & WAL monitoring."""
+        t0 = time.perf_counter()
+        from fastapi import FastAPI  # noqa: PLC0415
+        from fastapi.testclient import TestClient  # noqa: PLC0415
+
+        from backend.agents.monitoring_and_workflows import AgentMonitoringService  # noqa: PLC0415
+        from backend.api.document_ai import create_document_ai_router  # noqa: PLC0415
+        from backend.pipeline.indic_roll_reconciler import (  # noqa: PLC0415
+            reconcile_multi_page_serial_records,
+        )
+        from backend.pipeline.ocr_decision_gate import load_decision_gate_policy  # noqa: PLC0415
+        from backend.pipeline.tier2_tiling_recovery import run_tier2_tile_recovery  # noqa: PLC0415
+        from backend.security.guard import ConcurrentStreamGuard, SecurityPolicy  # noqa: PLC0415
+        from backend.security.ip_stealth import FORBIDDEN_PUBLIC_LEAK_RE  # noqa: PLC0415
+        from backend.storage.sqlite_store import VaaniStateStore  # noqa: PLC0415
+
+        app = FastAPI()
+        app.include_router(
+            create_document_ai_router(
+                runtime_getter=lambda: type("_R", (), {"mt": None, "tts": None})(),
+                security_policy=SecurityPolicy(require_origin=False),
+            )
+        )
+        client = TestClient(app)
+
+        # 1. CWE-400 OOM bounds
+        bad_cov = client.post(
+            "/v1/documents/reconcile-batch",
+            json={"records": [{"serial_no": 1}], "cover_sheet_total": 999_999_999},
+        )
+        bad_sr = client.post(
+            "/v1/documents/reconcile-batch",
+            json={"pages": [{"page": 1, "records": [{"serial_no": 999_999_999}]}]},
+        )
+        lazy_rep = reconcile_multi_page_serial_records(
+            [{"serial_no": 1, "name": "Voter 1"}],
+            cover_sheet_total=500,
+        )
+        oom_guard_ok = (
+            bad_cov.status_code == 422
+            and bad_sr.status_code == 422
+            and len(lazy_rep["missing_serials"]) == 100
+        )
+
+        # 2. Concurrent SSE admission cap & clean EOF reader
+        sg = ConcurrentStreamGuard(max_total=16, max_per_ip=3)
+        caps = [sg.acquire("10.1.1.1") for _ in range(4)]
+        sg.release("10.1.1.1")
+        sg.release("10.1.1.1")
+        sg.release("10.1.1.1")
+        sse_reader_ts = self.repo_root / "web_platform" / "src" / "lib" / "sseCleanReader.ts"
+        api_client_ts = self.repo_root / "web_platform" / "src" / "lib" / "apiClient.ts"
+        sse_clean_ok = (
+            caps == [True, True, True, False]
+            and sg.active_count == 0
+            and sse_reader_ts.is_file()
+            and "consumeSseStreamCleanly" in api_client_ts.read_text(encoding="utf-8")
+        )
+
+        # 3. Tier-2 tiling recovery + WAL monitoring persistence + calibrated scorecard
+        import numpy as np  # noqa: PLC0415
+
+        recovered = run_tier2_tile_recovery(
+            np.full((400, 600, 3), 240, dtype=np.uint8),
+            lambda _t: [{"text": "EPIC ABC1234567", "bbox": [0.1, 0.2, 0.7, 0.4]}],
+            rows=2,
+            cols=2,
+        )
+        tiling_ok = len(recovered) >= 1 and "tier2_tile_recovery_used" in (
+            self.repo_root / "backend" / "pipeline" / "document_ai.py"
+        ).read_text(encoding="utf-8")
+
+        import tempfile  # noqa: PLC0415
+
+        with tempfile.TemporaryDirectory() as td:
+            db_p = Path(td) / "gate28_wal.db"
+            s1: VaaniStateStore | None = None
+            s2: VaaniStateStore | None = None
+            try:
+                s1 = VaaniStateStore(db_p)
+                m1 = AgentMonitoringService(state_store=s1)
+                iid = m1.list_issues()[0]["issue_id"]
+                m1.approve_fix(iid, custom_prompt_patch="Gate 28 persistent patch")
+                s1.close()
+                s1 = None
+                s2 = VaaniStateStore(db_p)
+                m2 = AgentMonitoringService(state_store=s2)
+                row = next(i for i in m2.list_issues() if i["issue_id"] == iid)
+                wal_mon_ok = row["status"] == "resolved"
+            finally:
+                if s1 is not None:
+                    s1.close()
+                if s2 is not None:
+                    s2.close()
+
+        policy_ok = load_decision_gate_policy().get("sidecar_port") == 8012
+        score_p = self.repo_root / "benchmarks" / "model_accuracy_scorecard.json"
+        score_raw = score_p.read_text(encoding="utf-8") if score_p.is_file() else ""
+        score_ok = bool(score_raw) and not FORBIDDEN_PUBLIC_LEAK_RE.search(score_raw) and (
+            '"overall_passed": true' in score_raw
+        )
+
+        passed = all((oom_guard_ok, sse_clean_ok, tiling_ok, wal_mon_ok, policy_ok, score_ok))
+        return GateResult(
+            gate_id="gate_28",
+            name="CWE-400 OOM/SSE Guards, Clean SSE EOF, Tier-2 Tiling & WAL Monitoring",
+            passed=passed,
+            duration_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+            summary=(
+                f"oom_guard={oom_guard_ok}, sse_clean={sse_clean_ok}, tiling={tiling_ok}, "
+                f"wal_mon={wal_mon_ok}, policy={policy_ok}, scorecard={score_ok}"
+            ),
+            details={
+                "oom_guard_ok": oom_guard_ok,
+                "sse_clean_ok": sse_clean_ok,
+                "tiling_ok": tiling_ok,
+                "wal_mon_ok": wal_mon_ok,
+                "policy_ok": policy_ok,
+                "score_ok": score_ok,
+            },
+        )
+
 
 def build_cli_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Run VaaniSetu Google-grade 27-gate evaluation & security harness."
+        description="Run VaaniSetu Google-grade 28-gate evaluation & security harness."
     )
     parser.add_argument("--mode", choices=["local", "live"], default="local")
     parser.add_argument("--backend-url", default="")

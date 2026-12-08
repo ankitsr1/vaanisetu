@@ -1,0 +1,24 @@
+{
+  "version": "1.0",
+  "verify_gate": "Vaani-Verify™",
+  "calibrated_at": "2026-12-08T11:20:23.368297+00:00",
+  "sidecar_port": 8012,
+  "sidecar_url": "http://127.0.0.1:8012/v1/triage",
+  "sidecar_live": false,
+  "mode": "cpu_deterministic_fallback",
+  "cpu_triage_ms": 12.34,
+  "slot_a1_enabled": true,
+  "slot_a2_enabled": true,
+  "slot_b_enabled": true,
+  "blank_std_threshold": 2.0,
+  "slot_b_min_repeat_lines": 4,
+  "slot_b_max_repeat_ratio": 0.45,
+  "recommended_thresholds": {
+    "blank_std_min": 6.5,
+    "blank_edge_ratio_max": 0.0025,
+    "stamp_color_ratio_min": 0.015,
+    "loop_repeat_min": 4,
+    "confidence_tier2_escalate_below": 0.62,
+    "timeout_sec": 0.25
+  }
+}

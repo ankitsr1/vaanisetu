@@ -17,7 +17,7 @@ def test_eval_harness_local_gates_pass_with_scorecards(tmp_path: Path) -> None:
     )
     report = harness.run()
     assert report.overall_passed is True
-    assert len(report.gates) == 27
+    assert len(report.gates) == 28
     assert [g.gate_id for g in report.gates] == [
         "gate_1",
         "gate_2",
@@ -46,6 +46,7 @@ def test_eval_harness_local_gates_pass_with_scorecards(tmp_path: Path) -> None:
         "gate_25",
         "gate_26",
         "gate_27",
+        "gate_28",
     ]
     assert all(g.passed for g in report.gates)
     gate2 = report.gates[1]
@@ -134,6 +135,15 @@ def test_eval_harness_local_gates_pass_with_scorecards(tmp_path: Path) -> None:
     assert gate25.details["full_localization_ok"] is True
     assert gate25.details["backend_cue_localization_ok"] is True
     assert gate25.details["web_v26_and_freeze_ok"] is True
+    gate27 = report.gates[26]
+    assert gate27.details["surface_stealth_ok"] is True
+    gate28 = report.gates[27]
+    assert gate28.details["oom_guard_ok"] is True
+    assert gate28.details["sse_clean_ok"] is True
+    assert gate28.details["tiling_ok"] is True
+    assert gate28.details["wal_mon_ok"] is True
+    assert gate28.details["policy_ok"] is True
+    assert gate28.details["score_ok"] is True
 
     json_card = tmp_path / "harness_scorecard.json"
     md_card = tmp_path / "HARNESS_SCORECARD.md"

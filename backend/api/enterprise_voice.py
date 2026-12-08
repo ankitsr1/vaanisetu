@@ -80,7 +80,7 @@ def create_enterprise_voice_router(
 ) -> APIRouter:
     """Create router for short-reply ASR, monitoring, analytics, verticals & partners."""
     router = APIRouter(prefix="/api/v1", tags=["enterprise-voice"])
-    mon_svc = monitoring_service or AgentMonitoringService()
+    mon_svc = monitoring_service or AgentMonitoringService(state_store=state_store)
     general_rl = SlidingWindowRateLimiter(max_requests=120, window_seconds=60.0)
     partner_rl = SlidingWindowRateLimiter(max_requests=15, window_seconds=60.0)
 

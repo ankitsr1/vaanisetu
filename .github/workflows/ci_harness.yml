@@ -1,4 +1,4 @@
-name: VaaniSetu CI & 27-Gate Eval Harness
+name: VaaniSetu CI & 28-Gate Eval Harness
 
 on:
   push:
@@ -9,7 +9,7 @@ on:
 
 jobs:
   python-harness:
-    name: Python Lint, Zero-Warning Pytest, Web Platform & 27-Gate Harness
+    name: Python Lint, Zero-Warning Pytest, Web Platform & 28-Gate Harness
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
@@ -42,10 +42,15 @@ jobs:
       - name: Run Ruff Static Check
         run: python -m ruff check backend scripts tests harness edge_export
 
+      - name: Calibrate Decision Gate Policy & Run Accuracy Benchmarks
+        run: |
+          python scripts/validate_ocr_decision_indic.py --write-policy
+          python scripts/run_full_accuracy_benchmarks.py
+
       - name: Run Full Pytest Suite
         run: python -m pytest -q -W default
 
-      - name: Execute VaaniSetu 27-Gate Local Eval Harness
+      - name: Execute VaaniSetu 28-Gate Local Eval Harness
         run: python -m harness.vaanisetu_eval_harness --mode local
 
       - name: Upload Eval Harness Scorecard
@@ -56,9 +61,11 @@ jobs:
           path: |
             benchmarks/harness_scorecard.json
             benchmarks/HARNESS_SCORECARD.md
+            benchmarks/model_accuracy_scorecard.json
+            benchmarks/decision_gate_policy.json
 
   flutter-ci:
-    name: Mobile Baseline (v2.0.0) — Flutter Analyze & All 112+ Widget/Unit Tests
+    name: Mobile Baseline (v2.1.0) — Flutter Analyze & All 112+ Widget/Unit Tests
     runs-on: ubuntu-latest
     defaults:
       run:

@@ -148,7 +148,7 @@ export const EdgePacksPage: React.FC = () => {
           </div>
         </div>
 
-        <div className="vs-card grid grid-cols-3 gap-3 p-6 text-center">
+        <div className="vs-card grid grid-cols-1 gap-3 p-6 text-center sm:grid-cols-3">
           <div className="rounded-xl p-3" style={{ background: 'var(--bg-subtle)' }}>
             <div className="font-mono-tabular text-xl font-extrabold" style={{ color: 'var(--brand-emerald)' }}>
               0.00%

@@ -260,7 +260,10 @@ class CampaignManager:
                     if row["status"] == "queued":
                         row["status"] = "window_blocked"
                         row["reason"] = window_reason
-                return self._summary(campaign)
+                paused_summary = self._summary(campaign)
+                if self._state_store is not None:
+                    self._state_store.save_campaign(campaign)
+                return paused_summary
 
             campaign["status"] = "in-progress"
             for row in campaign["executions"]:

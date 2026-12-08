@@ -3,6 +3,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { describe, expect, it, vi } from 'vitest';
 import { PlatformProvider } from '../context/PlatformContext';
 import { AppRoutes } from '../App';
+import { consumeSseStreamCleanly } from '../lib/sseCleanReader';
 import {
   HttpStatusError,
   RequestTimeoutError,
@@ -1800,5 +1801,44 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.2.0-web)', () => {
     fireEvent.click(screen.getByTestId('run-short-reply-test-btn'));
     expect(await screen.findByTestId('short-reply-result')).toBeInTheDocument();
     unmountUc();
+  });
+
+  it('drains SSE responses to clean EOF via consumeSseStreamCleanly without cancelling terminal frames', async () => {
+    const encoder = new TextEncoder();
+    const chunks = [
+      encoder.encode('event: stage\ndata: {"stage":"ocr","percent":45}\n\n'),
+      encoder.encode('event: complete\ndata: {"stage":"completed","result":{"ok":true}}\n\n'),
+    ];
+    let idx = 0;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (idx < chunks.length) {
+          controller.enqueue(chunks[idx++]);
+        } else {
+          controller.close();
+        }
+      },
+    });
+    const resp = new Response(stream, {
+      status: 200,
+      headers: { 'content-type': 'text/event-stream' },
+    });
+    const abortCtrl = new AbortController();
+    const cancelSpy = vi.spyOn(stream, 'cancel');
+    const seen: string[] = [];
+
+    await consumeSseStreamCleanly(
+      resp,
+      (evt) => {
+        seen.push(evt.event);
+        if (evt.event === 'complete') {
+          abortCtrl.abort();
+        }
+      },
+      { signal: abortCtrl.signal, drainGraceMs: 100 },
+    );
+
+    expect(seen).toEqual(['stage', 'complete']);
+    expect(cancelSpy).not.toHaveBeenCalled();
   });
 });

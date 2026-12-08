@@ -572,6 +572,7 @@ def run_unified_qvision_extraction(
             "stamp_detected": bool(clean_meta.get("stamp_detected", False)),
             "mojibake_rescued": bool(clean_meta.get("mojibake_rescued", False)),
             "loop_prevented": bool(clean_meta.get("loop_prevented", False)),
+            "tier2_tile_recovery_used": bool(clean_meta.get("tier2_tile_recovery_used", False)),
         },
         "scenario": resolved_scen,
         "scene_type": cat_label,

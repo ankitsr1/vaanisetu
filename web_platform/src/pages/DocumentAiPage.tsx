@@ -895,6 +895,7 @@ export const DocumentAiPage: React.FC = () => {
         );
         toast(banner);
         if (activeDocReqRef.current === reqCtrl) {
+          activeDocReqRef.current = null;
           setLoading(false);
         }
         return;
@@ -909,6 +910,7 @@ export const DocumentAiPage: React.FC = () => {
         );
         toast(msg);
         if (activeDocReqRef.current === reqCtrl) {
+          activeDocReqRef.current = null;
           setLoading(false);
         }
         if (fileToSend) {

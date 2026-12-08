@@ -50,6 +50,7 @@ class VaaniStateStore:
             "clone_profiles": 0,
         }
         self._partner_leads_count = 0
+        self._monitoring_issues_count = 0
         if not self.is_memory:
             Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
         self.wal_enabled = False
@@ -139,6 +140,11 @@ class VaaniStateStore:
                         payload_json TEXT NOT NULL,
                         created_at REAL NOT NULL
                     );
+                    CREATE TABLE IF NOT EXISTS monitoring_issues (
+                        issue_id TEXT PRIMARY KEY,
+                        payload_json TEXT NOT NULL,
+                        updated_at REAL NOT NULL
+                    );
                     """
                 )
                 conn.commit()
@@ -159,9 +165,11 @@ class VaaniStateStore:
             row = conn.execute(stmt).fetchone()
             counts[tbl] = int(row["n"]) if row is not None else 0
         prow = conn.execute("SELECT COUNT(*) AS n FROM partner_leads").fetchone()
+        mrow = conn.execute("SELECT COUNT(*) AS n FROM monitoring_issues").fetchone()
         with self._counts_lock:
             self._cached_counts = dict(counts)
             self._partner_leads_count = int(prow["n"]) if prow is not None else 0
+            self._monitoring_issues_count = int(mrow["n"]) if mrow is not None else 0
         return counts
 
     # --- Preferences ---
@@ -430,16 +438,70 @@ class VaaniStateStore:
             finally:
                 self._close_if_disk(conn)
 
+    # --- Agent Monitoring Issues (SQLite WAL, capped at 250 rows via LRU eviction) ---
+    def list_monitoring_issues(self, *, limit: int = 250) -> list[dict[str, Any]]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    """
+                    SELECT payload_json FROM monitoring_issues
+                    ORDER BY updated_at DESC LIMIT ?
+                    """,
+                    (max(1, min(250, int(limit))),),
+                ).fetchall()
+                return [json.loads(r["payload_json"]) for r in rows]
+            finally:
+                self._close_if_disk(conn)
+
+    def save_monitoring_issue(
+        self, issue: dict[str, Any], *, max_rows: int = 250
+    ) -> None:
+        iid = str(issue["issue_id"])
+        cap = max(1, min(250, int(max_rows)))
+        now_ts = time.time()
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO monitoring_issues (issue_id, payload_json, updated_at)
+                    VALUES (?, ?, ?)
+                    ON CONFLICT(issue_id) DO UPDATE SET
+                        payload_json=excluded.payload_json,
+                        updated_at=excluded.updated_at
+                    """,
+                    (iid, json.dumps(issue, ensure_ascii=False), now_ts),
+                )
+                # Enforce LRU eviction at max_rows cap
+                conn.execute(
+                    """
+                    DELETE FROM monitoring_issues
+                    WHERE issue_id IN (
+                        SELECT issue_id FROM monitoring_issues
+                        ORDER BY updated_at DESC
+                        LIMIT -1 OFFSET ?
+                    )
+                    """,
+                    (cap,),
+                )
+                conn.commit()
+                self._refresh_cached_counts(conn)
+            finally:
+                self._close_if_disk(conn)
+
     def status_fast(self) -> dict[str, Any]:
         """Return an O(1) in-memory status snapshot without querying SQLite."""
         with self._counts_lock:
             counts = dict(self._cached_counts)
+            mon_count = int(self._monitoring_issues_count)
         return {
             "engine": "sqlite3",
             "wal_enabled": self.wal_enabled,
             "in_memory": self.is_memory,
             "audio_bytes_persisted": 0,
             "counts": counts,
+            "monitoring_issues": mon_count,
         }
 
     def status(self) -> dict[str, Any]:
@@ -453,6 +515,7 @@ class VaaniStateStore:
                     "in_memory": self.is_memory,
                     "audio_bytes_persisted": 0,
                     "counts": counts,
+                    "monitoring_issues": int(self._monitoring_issues_count),
                 }
             finally:
                 self._close_if_disk(conn)

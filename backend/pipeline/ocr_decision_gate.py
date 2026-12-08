@@ -11,7 +11,9 @@ import urllib.error
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 import cv2
 import numpy as np
@@ -43,6 +45,10 @@ class PdfTextLayerAudit:
     indic_char_count: int
     ascii_mojibake_ratio: float
     reason: str
+
+    @property
+    def needs_visual_ocr(self) -> bool:
+        return self.needs_ocr
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -78,6 +84,14 @@ class PageTriageResult:
     triage_ms: float
     used_sidecar: bool = False
 
+    @property
+    def is_blank(self) -> bool:
+        return self.blank_skipped
+
+    @property
+    def latency_ms(self) -> float:
+        return self.triage_ms
+
     def to_stealth_dict(self) -> dict[str, Any]:
         return {
             "verify_gate": self.verify_gate,
@@ -97,9 +111,67 @@ class PostOcrVerifyResult:
     repeated_token: str
     cleaned_text: str
     verify_gate: str = "Vaani-Verify™"
+    latency_ms: float = 0.0
+
+    @property
+    def repetition_loop_detected(self) -> bool:
+        return self.loop_prevented
+
+    @property
+    def escalate_tier2(self) -> bool:
+        return self.loop_prevented
 
 
-def audit_pdf_text_layer_indic(text: str) -> PdfTextLayerAudit:
+_LEGACY_FONT_HINT_RE = re.compile(
+    r"kruti\s*dev|krutidev|devlys|chanakya|shusha|walkman|agra\b|aps\b",
+    re.IGNORECASE,
+)
+DEFAULT_DECISION_POLICY_PATH = (
+    Path(__file__).resolve().parents[2] / "benchmarks" / "decision_gate_policy.json"
+)
+DEFAULT_DECISION_GATE_POLICY: dict[str, Any] = {
+    "slot_a1_enabled": True,
+    "slot_a2_enabled": True,
+    "slot_b_enabled": True,
+    "blank_std_threshold": 2.0,
+    "slot_b_min_repeat_lines": 4,
+    "slot_b_max_repeat_ratio": 0.45,
+    "sidecar_port": 8012,
+}
+
+
+def load_decision_gate_policy(policy_path: Path | str | None = None) -> dict[str, Any]:
+    """Load optional local decision_gate_policy.json thresholds with safe defaults."""
+    policy = dict(DEFAULT_DECISION_GATE_POLICY)
+    target = Path(policy_path) if policy_path is not None else DEFAULT_DECISION_POLICY_PATH
+    if not target.is_file():
+        return policy
+    try:
+        parsed = json.loads(target.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return policy
+    if not isinstance(parsed, dict):
+        return policy
+    for bool_key in ("slot_a1_enabled", "slot_a2_enabled", "slot_b_enabled"):
+        if bool_key in parsed:
+            policy[bool_key] = bool(parsed[bool_key])
+    if isinstance(parsed.get("blank_std_threshold"), (int, float)):
+        policy["blank_std_threshold"] = max(0.5, min(20.0, float(parsed["blank_std_threshold"])))
+    if isinstance(parsed.get("slot_b_min_repeat_lines"), int):
+        policy["slot_b_min_repeat_lines"] = max(3, min(12, int(parsed["slot_b_min_repeat_lines"])))
+    if isinstance(parsed.get("slot_b_max_repeat_ratio"), (int, float)):
+        policy["slot_b_max_repeat_ratio"] = max(
+            0.2, min(0.9, float(parsed["slot_b_max_repeat_ratio"]))
+        )
+    if isinstance(parsed.get("sidecar_port"), int) and int(parsed["sidecar_port"]) != 8000:
+        policy["sidecar_port"] = int(parsed["sidecar_port"])
+    return policy
+
+
+def audit_pdf_text_layer_indic(
+    text: str,
+    font_names: list[str] | None = None,
+) -> PdfTextLayerAudit:
     """Detect clean Unicode Indic/English PDF text vs empty scans or legacy KrutiDev Mojibake."""
     stripped = (text or "").strip()
     if len(stripped) < 20:
@@ -116,6 +188,11 @@ def audit_pdf_text_layer_indic(text: str) -> PdfTextLayerAudit:
     words = [w for w in re.split(r"\s+", stripped) if w]
     total_words = max(1, len(words))
 
+    legacy_font_hit = bool(
+        font_names
+        and indic_chars == 0
+        and any(_LEGACY_FONT_HINT_RE.search(str(fn or "")) for fn in font_names)
+    )
     krutidev_hits = len(_KRUTIDEV_WORD_RE.findall(stripped))
     legacy_chars = len(_LEGACY_MOJIBAKE_CHAR_RE.findall(stripped))
     internal_punct = len(_INTERNAL_PUNCT_RE.findall(stripped))
@@ -124,13 +201,15 @@ def audit_pdf_text_layer_indic(text: str) -> PdfTextLayerAudit:
     artifact_score = krutidev_hits + legacy_chars + internal_punct + pct_signs
     ratio = round(min(1.0, artifact_score / total_words), 4)
 
-    if indic_chars == 0 and (krutidev_hits >= 2 or (artifact_score >= 3 and ratio >= 0.12)):
+    if legacy_font_hit or (
+        indic_chars == 0 and (krutidev_hits >= 2 or (artifact_score >= 3 and ratio >= 0.12))
+    ):
         return PdfTextLayerAudit(
             is_clean_unicode=False,
             needs_ocr=True,
             mojibake_rescued=True,
             indic_char_count=0,
-            ascii_mojibake_ratio=ratio,
+            ascii_mojibake_ratio=max(ratio, 0.35 if legacy_font_hit else ratio),
             reason="legacy_font_mojibake_detected",
         )
 
@@ -296,7 +375,9 @@ class VaaniVerifyDecisionGate:
         sidecar_url: str | None = None,
         sidecar_caller: Callable[[np.ndarray], dict[str, Any]] | None = None,
         timeout_sec: float = 0.25,
+        policy_path: Path | str | None = None,
     ) -> None:
+        self.policy = load_decision_gate_policy(policy_path)
         raw_url = (
             sidecar_url
             if sidecar_url is not None
@@ -304,12 +385,22 @@ class VaaniVerifyDecisionGate:
         )
         self.timeout_sec = max(0.05, float(timeout_sec))
         self.sidecar_caller = sidecar_caller
-        if raw_url and is_safe_outbound_http_url(raw_url):
+        parsed_port = None
+        if raw_url:
+            try:
+                parsed_port = urlparse(raw_url.strip()).port
+            except ValueError:
+                parsed_port = None
+        if raw_url and is_safe_outbound_http_url(raw_url) and parsed_port != 8000:
             self.sidecar_url: str | None = raw_url
             self.sidecar_enabled: bool = True
         else:
             self.sidecar_url = None
             self.sidecar_enabled = sidecar_caller is not None
+
+    def close(self) -> None:
+        """Release any optional gate state cleanly."""
+        return None
 
     def _query_sidecar(self, image_bgr: np.ndarray) -> dict[str, Any] | None:
         if self.sidecar_caller is not None:
@@ -366,7 +457,13 @@ class VaaniVerifyDecisionGate:
         gray = cv2.cvtColor(image_bgr, cv2.COLOR_BGR2GRAY) if image_bgr.ndim == 3 else image_bgr
         std_val = float(np.std(gray))
         dark_ratio = float(np.mean(gray < 215))
-        if std_val < 2.0 and dark_ratio < 0.0005 and mode in {"image", "pdf_scan"}:
+        blank_thresh = float(self.policy.get("blank_std_threshold", 2.0))
+        if (
+            bool(self.policy.get("slot_a1_enabled", True))
+            and std_val < blank_thresh
+            and dark_ratio < 0.0005
+            and mode in {"image", "pdf_scan"}
+        ):
             return PageTriageResult(
                 verify_gate="Vaani-Verify™",
                 blank_skipped=True,
@@ -389,8 +486,12 @@ class VaaniVerifyDecisionGate:
             blank_hit = bool(sidecar_out.get("blank_skipped", False))
             used_sidecar = True
         else:
-            _rotated, rot_deg = rotate_image_if_needed(image_bgr)
-            stamp_hit = detect_stamp_or_seal(image_bgr)
+            if bool(self.policy.get("slot_a2_enabled", True)):
+                _rotated, rot_deg = rotate_image_if_needed(image_bgr)
+                stamp_hit = detect_stamp_or_seal(image_bgr)
+            else:
+                rot_deg = 0
+                stamp_hit = False
             blank_hit = False
             used_sidecar = False
 
@@ -414,18 +515,38 @@ class VaaniVerifyDecisionGate:
         vlm_text: str = "",
     ) -> PostOcrVerifyResult:
         """Verify OCR/VLM text for hallucinated repetition loops before surfacing output."""
+        t0 = time.perf_counter()
         target = vlm_text.strip() or ocr_text.strip()
         rep = detect_repetition_loop_deterministic(target, lines=lines)
+        lat_ms = round((time.perf_counter() - t0) * 1000.0, 2)
         if rep.loop_detected:
             return PostOcrVerifyResult(
                 accepted=False,
                 loop_prevented=True,
                 repeated_token=rep.repeated_token,
                 cleaned_text=rep.cleaned_text,
+                latency_ms=lat_ms,
             )
         return PostOcrVerifyResult(
             accepted=bool(target),
             loop_prevented=False,
             repeated_token="",
             cleaned_text=target,
+            latency_ms=lat_ms,
         )
+
+    def verify_post_ocr(
+        self,
+        _image_bgr: np.ndarray | None,
+        ocr_or_vlm_text: str,
+    ) -> PostOcrVerifyResult:
+        """Slot B convenience verifier honoring policy thresholds."""
+        if not bool(self.policy.get("slot_b_enabled", True)):
+            return PostOcrVerifyResult(
+                accepted=bool((ocr_or_vlm_text or "").strip()),
+                loop_prevented=False,
+                repeated_token="",
+                cleaned_text=(ocr_or_vlm_text or "").strip(),
+                latency_ms=0.0,
+            )
+        return self.verify_ocr_output(ocr_or_vlm_text)

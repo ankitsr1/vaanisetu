@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 import threading
@@ -13,7 +14,7 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import Response, StreamingResponse
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from backend.core.hometown_resolver import HometownResolver
 from backend.pipeline.document_ai import (
@@ -38,10 +39,16 @@ from backend.pipeline.document_ai import (
     split_document_bundle,
     translate_document_batch,
 )
-from backend.pipeline.indic_roll_reconciler import reconcile_multi_page_serial_records
+from backend.pipeline.indic_roll_reconciler import (
+    MAX_CARDS_PER_PAGE,
+    MAX_RECONCILE_RECORDS,
+    MAX_RECONCILE_SERIAL,
+    reconcile_multi_page_serial_records,
+)
 from backend.pipeline.register_agent import RegisterToneAdapter
 from backend.security.guard import (
     AdaptiveTokenBucketRateLimiter,
+    ConcurrentStreamGuard,
     SecurityPolicy,
     SlidingWindowRateLimiter,
     TokenBucketPolicy,
@@ -66,22 +73,76 @@ class DocumentSpeakRequest(BaseModel):
 
 
 class DocumentReconcileBatchRequest(BaseModel):
-    """Validated batch request for multi-page Indic roll / form serial reconciliation."""
+    """Validated OOM-safe batch request for multi-page Indic roll reconciliation (CWE-400)."""
 
     model_config = ConfigDict(extra="forbid")
 
-    pages: list[dict[str, Any]] = Field(..., min_length=1, max_length=100)
+    pages: list[dict[str, Any]] | None = Field(default=None, min_length=1, max_length=250)
+    records: list[dict[str, Any]] | None = Field(
+        default=None, min_length=1, max_length=MAX_RECONCILE_RECORDS
+    )
+    cover_sheet_total: int | None = Field(default=None, ge=0, le=MAX_RECONCILE_SERIAL)
+    cards_per_page: int = Field(default=30, ge=1, le=MAX_CARDS_PER_PAGE)
+    max_delta_percent: float = Field(default=0.5, ge=0.0, le=100.0)
+    anonymize_ids: bool = Field(default=False)
+
+    @staticmethod
+    def _validate_serial_item(rec: dict[str, Any]) -> None:
+        sr = rec.get("serial_no")
+        if sr is None:
+            return
+        if isinstance(sr, bool):
+            raise ValueError("serial_no cannot be boolean")
+        try:
+            sr_int = int(sr)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("serial_no must be a bounded integer") from exc
+        if sr_int < 1 or sr_int > MAX_RECONCILE_SERIAL:
+            raise ValueError(f"serial_no must be between 1 and {MAX_RECONCILE_SERIAL}")
 
     @field_validator("pages")
     @classmethod
-    def _validate_pages(cls, value: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        assert_max_json_depth(value, max_depth=6)
-        total_rows = sum(
-            len(p.get("records", [])) for p in value if isinstance(p.get("records"), list)
-        )
-        if total_rows > 5000:
-            raise ValueError("Total records in reconcile-batch cannot exceed 5000")
+    def _validate_pages(
+        cls, value: list[dict[str, Any]] | None
+    ) -> list[dict[str, Any]] | None:
+        if value is None:
+            return None
+        total_rows = 0
+        for page_obj in value:
+            assert_max_json_depth(page_obj, max_depth=6)
+            recs = page_obj.get("records")
+            if isinstance(recs, list):
+                total_rows += len(recs)
+                if total_rows > MAX_RECONCILE_RECORDS:
+                    raise ValueError(
+                        f"Total records in reconcile-batch cannot exceed {MAX_RECONCILE_RECORDS}"
+                    )
+                for item in recs:
+                    if isinstance(item, dict):
+                        cls._validate_serial_item(item)
         return value
+
+    @field_validator("records")
+    @classmethod
+    def _validate_records(
+        cls, value: list[dict[str, Any]] | None
+    ) -> list[dict[str, Any]] | None:
+        if value is None:
+            return None
+        if len(value) > MAX_RECONCILE_RECORDS:
+            raise ValueError(
+                f"Record count in reconcile-batch cannot exceed {MAX_RECONCILE_RECORDS}"
+            )
+        for item in value:
+            assert_max_json_depth(item, max_depth=4)
+            cls._validate_serial_item(item)
+        return value
+
+    @model_validator(mode="after")
+    def _require_pages_or_records(self) -> DocumentReconcileBatchRequest:
+        if not self.pages and not self.records:
+            raise ValueError("Either pages or records must be provided")
+        return self
 
 
 class DocumentExportRequest(BaseModel):
@@ -139,6 +200,7 @@ def create_document_ai_router(
     category_store: DocumentCategoryStore | None = None,
     gpu_semaphore: asyncio.Semaphore | None = None,
     rate_limiter: SlidingWindowRateLimiter | AdaptiveTokenBucketRateLimiter | None = None,
+    stream_guard: ConcurrentStreamGuard | None = None,
 ) -> APIRouter:
     """Create FastAPI router exposing /v1/documents/*, /process-stream SSE, and /speak."""
     router = APIRouter(prefix="/v1/documents", tags=["document-ai"])
@@ -150,6 +212,7 @@ def create_document_ai_router(
     )
     shared_cat_store = category_store or DocumentCategoryStore()
     shared_sem = gpu_semaphore or asyncio.Semaphore(1)
+    shared_stream_guard = stream_guard or ConcurrentStreamGuard(max_total=16, max_per_ip=3)
     doc_sem = asyncio.Semaphore(
         max(2, int(os.environ.get("VAANISETU_DOC_CONCURRENCY", "4")))
     )
@@ -181,8 +244,8 @@ def create_document_ai_router(
         )
     )
 
-    def _guard_http(request: Request, *, route_class: str = "heavy_doc") -> None:
-        shared_sec.enforce_http_guard(
+    def _guard_http(request: Request, *, route_class: str = "heavy_doc") -> str:
+        return shared_sec.enforce_http_guard(
             request,
             rate_limiter=doc_rl,
             route_class=route_class,
@@ -484,7 +547,7 @@ def create_document_ai_router(
         force_auto_crop: Annotated[bool, Form()] = True,
     ) -> StreamingResponse:
         """Stream progressive SSE events (page previews <200ms + final full payload) in RAM."""
-        _guard_http(request, route_class="heavy_doc")
+        client_ip = _guard_http(request, route_class="heavy_doc")
         fmt_norm = output_format.strip().lower()
         if fmt_norm not in {"all", "markdown", "json", "html", "csv"}:
             raise HTTPException(
@@ -511,14 +574,21 @@ def create_document_ai_router(
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+        if not shared_stream_guard.acquire(client_ip):
+            raise HTTPException(
+                status_code=429,
+                detail="Concurrent Document AI SSE stream limit reached for client IP.",
+            )
+
         def _format_sse(event_name: str, payload_obj: dict[str, Any]) -> str:
             return f"event: {event_name}\ndata: {json.dumps(payload_obj, ensure_ascii=False)}\n\n"
 
-        async def _event_stream() -> AsyncIterator[str]:
+        async def _stream_inner() -> AsyncIterator[str]:
             t0 = time.perf_counter()
             loop = asyncio.get_running_loop()
             queue: asyncio.Queue[tuple[str, dict[str, Any]] | None] = asyncio.Queue()
             cancel_event = threading.Event()
+            completed_cleanly = False
 
             def _emit_stage(stage_name: str, percent: int, message: str) -> None:
                 if cancel_event.is_set():
@@ -793,18 +863,31 @@ def create_document_ai_router(
                         except TimeoutError:
                             continue
                         if item is None:
+                            completed_cleanly = True
                             break
                         ev_name, ev_payload = item
                         yield _format_sse(ev_name, ev_payload)
+                        if ev_name in {"complete", "error"}:
+                            completed_cleanly = True
+                            break
                 finally:
-                    cancel_event.set()
-                    await worker
+                    if not completed_cleanly:
+                        cancel_event.set()
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await worker
+
+        async def _event_stream() -> AsyncIterator[str]:
+            try:
+                async for chunk in _stream_inner():
+                    yield chunk
+            finally:
+                shared_stream_guard.release(client_ip)
 
         return StreamingResponse(
             _event_stream(),
             media_type="text/event-stream",
             headers={
-                "Cache-Control": "no-store",
+                "Cache-Control": "no-cache, private, must-revalidate",
                 "X-Accel-Buffering": "no",
                 "X-VaaniSetu-Disk-Audio": "0",
             },
@@ -1079,14 +1162,129 @@ def create_document_ai_router(
         payload: DocumentReconcileBatchRequest,
     ) -> dict[str, Any]:
         _guard_http(request, route_class="lightweight_qa")
-        report = await asyncio.to_thread(reconcile_multi_page_serial_records, payload.pages)
+        source_items = payload.pages if payload.pages is not None else (payload.records or [])
+        try:
+            report = await asyncio.to_thread(
+                reconcile_multi_page_serial_records,
+                source_items,
+                cover_sheet_total=payload.cover_sheet_total,
+                cards_per_page=payload.cards_per_page,
+                max_delta_percent=payload.max_delta_percent,
+                anonymize_ids=payload.anonymize_ids,
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
         return sanitize_public_payload(
             {
                 "status": "ok",
                 "bytes_stored_on_disk": 0,
                 "dpdp_compliant": True,
+                "anonymized": bool(payload.anonymize_ids),
                 **report,
             }
         )
+
+    @router.post("/eci-roll-extract")
+    async def extract_eci_roll_batch(
+        request: Request,
+        file: Annotated[UploadFile, File(...)],
+        cover_sheet_total: Annotated[int | None, Form()] = None,
+        cards_per_page: Annotated[int, Form()] = 30,
+        page_range: Annotated[str, Form()] = "",
+        redact_pii: Annotated[bool, Form()] = False,
+        anonymize_ids: Annotated[bool, Form()] = False,
+    ) -> dict[str, Any]:
+        """Extract & reconcile multi-page Indian electoral roll PDFs in RAM (0 B disk)."""
+        _guard_http(request, route_class="heavy_doc")
+        if cover_sheet_total is not None and (
+            cover_sheet_total < 0 or cover_sheet_total > MAX_RECONCILE_SERIAL
+        ):
+            raise HTTPException(
+                status_code=422,
+                detail=f"cover_sheet_total must be between 0 and {MAX_RECONCILE_SERIAL}",
+            )
+        if cards_per_page < 1 or cards_per_page > MAX_CARDS_PER_PAGE:
+            raise HTTPException(
+                status_code=422,
+                detail=f"cards_per_page must be between 1 and {MAX_CARDS_PER_PAGE}",
+            )
+        if len(page_range) > 64:
+            raise HTTPException(status_code=422, detail="page_range too long")
+
+        raw_bytes = await _read_upload_limited(file)
+        fname = file.filename or "eci_roll.pdf"
+        try:
+            fmt = detect_document_format(raw_bytes, fname)
+        except DocumentValidationError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+        if fmt != "pdf":
+            raise HTTPException(
+                status_code=415,
+                detail="Multi-page roll batch extractor requires a valid PDF upload.",
+            )
+
+        def _run_eci_batch() -> dict[str, Any]:
+            page_inputs: list[dict[str, Any]] = []
+            total_pages = 0
+            mojibake_pages = 0
+            blank_pages = 0
+            loop_prevented_pages = 0
+            tier2_recovered_pages = 0
+            for rec, tot in shared_proc.iter_pdf_page_records(
+                raw_bytes,
+                domain="government",
+                page_range=page_range.strip() or None,
+            ):
+                total_pages = int(tot)
+                quality = rec.get("quality") or {}
+                cmeta = quality.get("_clean_meta") or {}
+                if quality.get("mojibake_rescued") or cmeta.get("mojibake_rescued"):
+                    mojibake_pages += 1
+                if quality.get("blank_skipped") or cmeta.get("blank_skipped"):
+                    blank_pages += 1
+                if quality.get("loop_prevented") or cmeta.get("loop_prevented"):
+                    loop_prevented_pages += 1
+                if cmeta.get("tier2_tile_recovery_used"):
+                    tier2_recovered_pages += 1
+                pg_text = str(rec.get("text") or "")
+                if redact_pii and pg_text:
+                    pg_text, _ = redact_document_pii(pg_text)
+                    pg_text = normalize_redacted_placeholders(pg_text)
+                page_inputs.append({"page": int(rec["page"]), "text": pg_text})
+
+            if not page_inputs:
+                raise DocumentValidationError(
+                    "PDF produced zero readable roll pages", status_code=400
+                )
+
+            report = reconcile_multi_page_serial_records(
+                page_inputs,
+                cover_sheet_total=cover_sheet_total,
+                cards_per_page=cards_per_page,
+                anonymize_ids=anonymize_ids,
+            )
+            return {
+                "status": "ok",
+                "bytes_stored_on_disk": 0,
+                "dpdp_compliant": True,
+                "anonymized": bool(anonymize_ids),
+                "total_pdf_pages": total_pages,
+                "triage_summary": {
+                    "mojibake_rescued_pages": mojibake_pages,
+                    "blank_skipped_pages": blank_pages,
+                    "loop_prevented_pages": loop_prevented_pages,
+                    "tier2_recovered_pages": tier2_recovered_pages,
+                },
+                **report,
+            }
+
+        try:
+            async with doc_sem:
+                out_payload = await asyncio.to_thread(_run_eci_batch)
+        except DocumentValidationError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return sanitize_public_payload(out_payload)
 
     return router

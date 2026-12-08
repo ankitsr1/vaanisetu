@@ -11,6 +11,7 @@ import numpy as np
 from PIL import Image
 
 from backend.pipeline.doc_clean_extractor import (
+    extract_valid_dates,
     format_clean_summary,
     is_field_label_echo,
     normalize_ocr_line,
@@ -30,7 +31,6 @@ _PASSPORT_NO_RE = re.compile(r"\b([A-Z][1-9]\d{6})\b")
 _PASSPORT_MRZ_NAME_RE = re.compile(r"P<[A-Z]{3}([A-Z]+)<<([A-Z<]+)")
 _EPIC_RE = re.compile(r"\b([A-Z]{3}\d{7})\b")
 _VEHICLE_RC_RE = re.compile(r"\b([A-Z]{2}\s?\d{1,2}\s?[A-Z]{1,3}\s?\d{4})\b")
-_DATE_RE = re.compile(r"\b(\d{2}[/-]\d{2}[/-]\d{4})\b")
 _PAN_RE = re.compile(r"\b([A-Z]{5}[0-9]{4}[A-Z])\b")
 
 _PLACE_ISSUE_RE = re.compile(
@@ -420,11 +420,22 @@ def recover_multi_id_names_and_fields(
 
     if not data.get("date_of_birth"):
         valid_till_val = str(data.get("valid_till") or "").strip()
-        for d in _DATE_RE.finditer(upper):
-            cand_date = d.group(1)
-            if cand_date != valid_till_val:
-                data["date_of_birth"] = cand_date
-                break
+        for cand_date, start_idx in extract_valid_dates(upper):
+            if cand_date == valid_till_val:
+                continue
+            line_start = upper.rfind("\n", 0, start_idx) + 1
+            prefix = upper[line_start:start_idx]
+            if any(
+                tag in prefix
+                for tag in ("VALID", "EXPIR", "ISSUE", "REGIS", "TILL", "UPTO", "UP TO")
+            ):
+                if not data.get("valid_till") and any(
+                    vtag in prefix for vtag in ("VALID", "EXPIR", "TILL", "UPTO", "UP TO")
+                ):
+                    data["valid_till"] = cand_date
+                continue
+            data["date_of_birth"] = cand_date
+            break
 
     return data
 

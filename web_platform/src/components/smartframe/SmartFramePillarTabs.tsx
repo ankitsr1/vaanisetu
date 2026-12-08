@@ -79,7 +79,7 @@ export const SmartFramePillarTabs: React.FC<SmartFramePillarTabsProps> = ({
               aria-selected={isActive}
               data-testid={`pillar-tab-${pillar.id}`}
               onClick={() => onSelectPillar(pillar.id)}
-              className={`rounded-2xl border p-4 text-left transition-[transform,border-color,box-shadow] duration-150 ${
+              className={`min-w-0 rounded-2xl border p-4 text-left transition-[transform,border-color,box-shadow] duration-150 ${
                 isActive ? 'shadow-md ring-2 ring-[#F26419]/25' : 'hover:-translate-y-0.5'
               }`}
               style={{
@@ -87,7 +87,7 @@ export const SmartFramePillarTabs: React.FC<SmartFramePillarTabsProps> = ({
                 borderColor: isActive ? 'var(--brand-saffron)' : 'var(--border-hairline)',
               }}
             >
-              <div className="flex items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <span
                   className="font-mono-tabular inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11px] font-bold"
                   style={{ backgroundColor: 'var(--brand-saffron-soft)', color: 'var(--brand-saffron)' }}

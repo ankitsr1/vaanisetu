@@ -46,6 +46,7 @@ from backend.pipeline.smart_frame_vision_bridge import (
     run_unified_qvision_extraction,
 )
 from backend.security.guard import (
+    ConcurrentStreamGuard,
     SecurityPolicy,
     SessionAdmissionGuard,
     SlidingWindowRateLimiter,
@@ -83,11 +84,13 @@ def create_smart_frame_router(
     session_guard: SessionAdmissionGuard | None = None,
     doc_processor: DocumentAIProcessor | None = None,
     category_store: DocumentCategoryStore | None = None,
+    stream_guard: ConcurrentStreamGuard | None = None,
 ) -> APIRouter:
     """Create FastAPI router exposing Smart AI Frame multimodal REST and AR HUD WebSocket."""
     router = APIRouter(prefix="/api/v1/smart-frame", tags=["smart-frame"])
     sf_rl = rate_limiter or SlidingWindowRateLimiter(max_requests=120, window_seconds=60.0)
     hud_guard = session_guard or SessionAdmissionGuard(max_sessions=32, max_per_ip=4)
+    shared_stream_guard = stream_guard or ConcurrentStreamGuard(max_total=16, max_per_ip=3)
     shared_gpu_sem = gpu_semaphore or asyncio.Semaphore(1)
     shared_proc = doc_processor or DocumentAIProcessor(
         resolver=resolver, tone_adapter=tone_adapter
@@ -113,8 +116,8 @@ def create_smart_frame_router(
             return default
         return str(raw_val).strip().lower() in ("1", "true", "yes", "on")
 
-    def _guard_http(request: Request) -> None:
-        security_policy.enforce_http_guard(
+    def _guard_http(request: Request) -> str:
+        return security_policy.enforce_http_guard(
             request,
             rate_limiter=sf_rl,
             key_prefix="sf",
@@ -207,7 +210,7 @@ def create_smart_frame_router(
         force_auto_crop: Annotated[str, Form()] = "true",
         speak_cue: Annotated[str, Form()] = "false",
     ) -> StreamingResponse:
-        _guard_http(request)
+        client_ip = _guard_http(request)
         raw_bytes, fname = await _read_validated_frame(file or image)
 
         # Validate magic bytes + pre-decode dimensions (24MP / 10,000px) upfront before streaming
@@ -224,15 +227,21 @@ def create_smart_frame_router(
         eff_crop = _parse_bool_flag(force_auto_crop, True)
         eff_speak = _parse_bool_flag(speak_cue, False)
         rt = runtime_getter()
+        if not shared_stream_guard.acquire(client_ip):
+            raise HTTPException(
+                status_code=429,
+                detail="Concurrent Q-Vision SSE stream limit reached for client IP.",
+            )
 
         def _fmt_sse(ev_name: str, payload_obj: dict[str, Any]) -> str:
             return f"event: {ev_name}\ndata: {json.dumps(payload_obj, ensure_ascii=False)}\n\n"
 
-        async def _event_stream() -> AsyncIterator[str]:
+        async def _stream_inner() -> AsyncIterator[str]:
             t0 = time.perf_counter()
             loop = asyncio.get_running_loop()
             queue: asyncio.Queue[tuple[str, dict[str, Any]] | None] = asyncio.Queue()
             cancel_event = threading.Event()
+            completed_cleanly = False
 
             def _cb(
                 stage_name: str, pct: int, msg: str, dur_ms: float | None = None
@@ -312,23 +321,38 @@ def create_smart_frame_router(
                     if await request.is_disconnected():
                         cancel_event.set()
                         break
-                    item = await queue.get()
+                    try:
+                        item = await asyncio.wait_for(queue.get(), timeout=0.4)
+                    except TimeoutError:
+                        continue
                     if item is None:
+                        completed_cleanly = True
                         break
                     ev_name, payload_obj = item
                     yield _fmt_sse(ev_name, payload_obj)
+                    if ev_name in {"complete", "error"}:
+                        completed_cleanly = True
+                        break
             finally:
-                cancel_event.set()
-                if not prod_task.done():
-                    prod_task.cancel()
-                    with contextlib.suppress(asyncio.CancelledError, Exception):
-                        await prod_task
+                if not completed_cleanly:
+                    cancel_event.set()
+                    if not prod_task.done():
+                        prod_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await prod_task
+
+        async def _event_stream() -> AsyncIterator[str]:
+            try:
+                async for chunk in _stream_inner():
+                    yield chunk
+            finally:
+                shared_stream_guard.release(client_ip)
 
         return StreamingResponse(
             _event_stream(),
             media_type="text/event-stream",
             headers={
-                "Cache-Control": "no-cache, no-store",
+                "Cache-Control": "no-cache, private, must-revalidate",
                 "X-Accel-Buffering": "no",
             },
         )

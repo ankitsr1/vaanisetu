@@ -106,9 +106,7 @@ def is_safe_outbound_http_url(endpoint: str) -> bool:
             return False
         if parsed_ip.is_multicast or parsed_ip.is_unspecified or parsed_ip.is_link_local:
             return False
-    if scheme == "http" and not is_loopback:
-        return False
-    return True
+    return not (scheme == "http" and not is_loopback)
 DEFAULT_WS_IDLE_TIMEOUT_SEC = 90.0
 DEFAULT_WS_MAX_SESSION_SEC = 300.0
 DEFAULT_WARMUP_PER_MIN_LIMIT = 4
@@ -324,6 +322,47 @@ class SessionAdmissionGuard:
                 self._per_ip.pop(client_ip, None)
             else:
                 self._per_ip[client_ip] = cur - 1
+
+
+class ConcurrentStreamGuard:
+    """O(1) thread-safe per-IP & global admission limiter for long-lived SSE streams (CWE-400)."""
+
+    def __init__(self, max_total: int = 16, max_per_ip: int = 3) -> None:
+        self._lock = threading.Lock()
+        self._max_total = max(1, int(max_total))
+        self._max_per_ip = max(1, int(max_per_ip))
+        self._total = 0
+        self._per_ip: dict[str, int] = {}
+
+    @property
+    def active_count(self) -> int:
+        with self._lock:
+            return self._total
+
+    def active_for_ip(self, client_ip: str) -> int:
+        key = (client_ip or "unknown").strip() or "unknown"
+        with self._lock:
+            return self._per_ip.get(key, 0)
+
+    def acquire(self, client_ip: str) -> bool:
+        key = (client_ip or "unknown").strip() or "unknown"
+        with self._lock:
+            cur = self._per_ip.get(key, 0)
+            if self._total >= self._max_total or cur >= self._max_per_ip:
+                return False
+            self._total += 1
+            self._per_ip[key] = cur + 1
+            return True
+
+    def release(self, client_ip: str) -> None:
+        key = (client_ip or "unknown").strip() or "unknown"
+        with self._lock:
+            cur = self._per_ip.get(key, 0)
+            if cur <= 1:
+                self._per_ip.pop(key, None)
+            else:
+                self._per_ip[key] = cur - 1
+            self._total = max(0, self._total - 1)
 
 
 class SecurityPolicy:

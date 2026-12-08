@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import re
 import threading
 import time
 from typing import Any
+
+from backend.storage.sqlite_store import VaaniStateStore
 
 _STRIP_PUNCT_RE = re.compile(r"[^\w\s\u0900-\u0DFF]+")
 _PROMPT_INJECTION_RE = re.compile(
@@ -18,8 +21,16 @@ _PROMPT_INJECTION_RE = re.compile(
 SHORT_REPLY_INTENT_MAP: dict[str, tuple[str, str, float, str]] = {
     "haan": ("affirm_confirm", "proceed_next_step", 0.96, "none"),
     "haan ji": ("affirm_confirm", "proceed_next_step", 0.98, "none"),
+    "haanji": ("affirm_confirm", "proceed_next_step", 0.98, "none"),
     "hanji": ("affirm_confirm", "proceed_next_step", 0.97, "none"),
     "haa": ("affirm_confirm", "proceed_next_step", 0.94, "none"),
+    "हाँ": ("affirm_confirm", "proceed_next_step", 0.97, "none"),
+    "हां": ("affirm_confirm", "proceed_next_step", 0.97, "none"),
+    "जी हां": ("affirm_confirm", "proceed_next_step", 0.98, "none"),
+    "जी": ("affirm_confirm", "proceed_next_step", 0.94, "none"),
+    "हाँजी": ("affirm_confirm", "proceed_next_step", 0.98, "none"),
+    "हौ": ("affirm_confirm", "proceed_next_step", 0.94, "none"),
+    "होय": ("affirm_confirm", "proceed_next_step", 0.95, "none"),
     "yes": ("affirm_confirm", "proceed_next_step", 0.98, "none"),
     "ji": ("affirm_confirm", "proceed_next_step", 0.93, "none"),
     "ok": ("affirm_confirm", "proceed_next_step", 0.95, "none"),
@@ -33,13 +44,17 @@ SHORT_REPLY_INTENT_MAP: dict[str, tuple[str, str, float, str]] = {
     "1": ("affirm_confirm", "dtmf_or_voice_confirm", 0.99, "none"),
     "nahi": ("deny_reject", "log_rejection_close", 0.96, "none"),
     "nhi": ("deny_reject", "log_rejection_close", 0.95, "none"),
+    "नहीं": ("deny_reject", "log_rejection_close", 0.97, "none"),
+    "नाही": ("deny_reject", "log_rejection_close", 0.96, "none"),
     "na": ("deny_reject", "log_rejection_close", 0.92, "none"),
     "no": ("deny_reject", "log_rejection_close", 0.98, "none"),
     "illai": ("deny_reject", "log_rejection_close", 0.95, "none"),
+    "vendam": ("deny_reject", "log_rejection_close", 0.95, "none"),
     "ledu": ("deny_reject", "log_rejection_close", 0.95, "none"),
     "nako": ("deny_reject", "log_rejection_close", 0.95, "none"),
     "2": ("deny_reject", "dtmf_or_voice_reject", 0.99, "none"),
     "baad mein": ("schedule_callback", "queue_trai_window_retry", 0.95, "none"),
+    "बाद में": ("schedule_callback", "queue_trai_window_retry", 0.95, "none"),
     "kal": ("schedule_callback", "queue_next_day_slot", 0.94, "none"),
     "later": ("schedule_callback", "queue_trai_window_retry", 0.96, "none"),
     "busy": ("schedule_callback", "queue_trai_window_retry", 0.95, "none"),
@@ -49,9 +64,11 @@ SHORT_REPLY_INTENT_MAP: dict[str, tuple[str, str, float, str]] = {
     "dnd": ("opt_out_dnd", "suppress_contact", 0.99, "add_dnd_suppression"),
     "mat karo": ("opt_out_dnd", "suppress_contact", 0.95, "add_dnd_suppression"),
     "mat call karo": ("opt_out_dnd", "suppress_contact", 0.97, "add_dnd_suppression"),
+    "बंद करो": ("opt_out_dnd", "suppress_contact", 0.96, "add_dnd_suppression"),
     "unsubscribe": ("opt_out_dnd", "suppress_contact", 0.99, "add_dnd_suppression"),
     "9": ("opt_out_dnd", "dtmf_dnd_opt_out", 0.99, "add_dnd_suppression"),
     "agent": ("escalate_human", "warm_transfer_supervisor", 0.97, "none"),
+    "एजेंट": ("escalate_human", "warm_transfer_supervisor", 0.97, "none"),
     "human": ("escalate_human", "warm_transfer_supervisor", 0.97, "none"),
     "manager": ("escalate_human", "warm_transfer_supervisor", 0.96, "none"),
     "0": ("escalate_human", "dtmf_human_transfer", 0.99, "none"),
@@ -284,11 +301,14 @@ def get_vertical_playbook(slug: str) -> dict[str, Any] | None:
 
 
 class AgentMonitoringService:
-    """Self-healing monitoring feed with TRAI/DPDP injection guard for prompt fixes."""
+    """Self-healing monitoring feed backed by SQLite WAL with TRAI/DPDP injection guard."""
 
-    def __init__(self) -> None:
+    MAX_ISSUES = 250
+
+    def __init__(self, *, state_store: VaaniStateStore | None = None) -> None:
         self._lock = threading.Lock()
-        self._issues: list[dict[str, Any]] = [
+        self._state_store = state_store
+        seeded: list[dict[str, Any]] = [
             {
                 "issue_id": "mon_short_reply_emi",
                 "agent_id": "agent_bfsi_trai",
@@ -349,10 +369,78 @@ class AgentMonitoringService:
                 "applied_version": 2,
             },
         ]
+        by_id: dict[str, dict[str, Any]] = {it["issue_id"]: it for it in seeded}
+        if self._state_store is not None:
+            saved = self._state_store.list_monitoring_issues(limit=self.MAX_ISSUES)
+            saved_ids: set[str] = set()
+            for row in saved:
+                iid = str(row.get("issue_id") or "").strip()
+                if iid:
+                    by_id[iid] = row
+                    saved_ids.add(iid)
+            for it in seeded:
+                if it["issue_id"] not in saved_ids:
+                    self._state_store.save_monitoring_issue(it, max_rows=self.MAX_ISSUES)
+        self._issues: list[dict[str, Any]] = list(by_id.values())[: self.MAX_ISSUES]
 
     def list_issues(self) -> list[dict[str, Any]]:
         with self._lock:
             return copy.deepcopy(self._issues)
+
+    def record_call_anomaly(
+        self,
+        *,
+        agent_id: str,
+        agent_name: str,
+        root_cause: str,
+        suggested_fix: str = "Review turn confidence and reinforce TRAI disclosure prompt.",
+        proposed_prompt_patch: str = (
+            "Clarify caller request gently in caller language while keeping AI disclosure intact."
+        ),
+        severity: str = "medium",
+        csat_impact: str = "-0.3 CSAT",
+    ) -> dict[str, Any]:
+        """Persist a real live call failure/low-confidence anomaly to SQLite WAL (LRU 250)."""
+        clean_cause = " ".join(str(root_cause or "").split())[:280]
+        clean_patch = " ".join(str(proposed_prompt_patch or "").split())[:1200]
+        if _PROMPT_INJECTION_RE.search(clean_patch):
+            clean_patch = (
+                "Clarify caller request gently in caller language while preserving TRAI DND."
+            )
+        sig = hashlib.sha256(
+            f"{agent_id}:{clean_cause.lower()[:90]}".encode()
+        ).hexdigest()[:10]
+        issue_id = f"mon_live_{sig}"
+        snapshot: dict[str, Any]
+        with self._lock:
+            existing = next((it for it in self._issues if it["issue_id"] == issue_id), None)
+            if existing is not None:
+                existing["failed_calls_24h"] = int(existing.get("failed_calls_24h", 0)) + 1
+                existing["status"] = "open"
+                existing["last_seen_unix"] = int(time.time())
+                snapshot = copy.deepcopy(existing)
+            else:
+                snapshot = {
+                    "issue_id": issue_id,
+                    "agent_id": agent_id,
+                    "agent_name": agent_name,
+                    "severity": severity if severity in {"low", "medium", "high"} else "medium",
+                    "status": "open",
+                    "csat_impact": csat_impact,
+                    "failed_calls_24h": 1,
+                    "root_cause": clean_cause or "Low-confidence live turn detected.",
+                    "suggested_fix": suggested_fix[:240],
+                    "proposed_prompt_patch": clean_patch,
+                    "applied_version": 1,
+                    "source": "live_call",
+                    "last_seen_unix": int(time.time()),
+                }
+                self._issues.insert(0, copy.deepcopy(snapshot))
+                if len(self._issues) > self.MAX_ISSUES:
+                    del self._issues[self.MAX_ISSUES :]
+        if self._state_store is not None:
+            self._state_store.save_monitoring_issue(snapshot, max_rows=self.MAX_ISSUES)
+        return snapshot
 
     def approve_fix(
         self,
@@ -360,6 +448,7 @@ class AgentMonitoringService:
         *,
         custom_prompt_patch: str | None = None,
     ) -> dict[str, Any]:
+        snapshot: dict[str, Any]
         with self._lock:
             target = next((it for it in self._issues if it["issue_id"] == issue_id), None)
             if target is None:
@@ -375,4 +464,7 @@ class AgentMonitoringService:
             target["applied_patch"] = patch_text
             target["applied_version"] = int(target.get("applied_version", 1)) + 1
             target["resolved_at_unix"] = int(time.time())
-            return copy.deepcopy(target)
+            snapshot = copy.deepcopy(target)
+        if self._state_store is not None:
+            self._state_store.save_monitoring_issue(snapshot, max_rows=self.MAX_ISSUES)
+        return snapshot

@@ -17,6 +17,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse
 
 from backend.agents.agent_store import AgentStore
+from backend.agents.monitoring_and_workflows import AgentMonitoringService
 from backend.agents.telephony import CampaignManager
 from backend.api.audio_translate import create_audio_translate_router
 from backend.api.bridge_rooms import create_bridge_rooms_router
@@ -49,6 +50,7 @@ from backend.pipeline.register_agent import RegisterToneAdapter
 from backend.security.guard import (
     DEFAULT_WARMUP_PER_MIN_LIMIT,
     DEFAULT_WS_STARTS_PER_HOUR_LIMIT,
+    ConcurrentStreamGuard,
     SecurityPolicy,
     SessionAdmissionGuard,
     SlidingWindowRateLimiter,
@@ -169,6 +171,8 @@ def create_app(
     preferences_store = PreferencesStore(resolver=shared_resolver, state_store=state_store)
     agent_store = AgentStore(state_store=state_store)
     campaign_manager = CampaignManager(state_store=state_store)
+    monitoring_service = AgentMonitoringService(state_store=state_store)
+    shared_stream_guard = ConcurrentStreamGuard(max_total=16, max_per_ip=3)
     shared_doc_proc = DocumentAIProcessor(resolver=shared_resolver, tone_adapter=shared_tone)
     cached_languages_count = len(shared_resolver.list_languages())
     app.state.daemon_supervisor = daemon_supervisor
@@ -310,41 +314,35 @@ def create_app(
         create_voice_agents_router(
             gateway=gateway, resolver=shared_resolver, security_policy=shared_sec,
             store=agent_store, campaign_manager=campaign_manager,
-            gpu_semaphore=shared_gpu_sem, rate_limiter=http_rl,
+            monitoring_service=monitoring_service, gpu_semaphore=shared_gpu_sem,
+            rate_limiter=http_rl,
         )
     )
     app.state.category_store = shared_cat_store
     app.include_router(
         create_document_ai_router(
             runtime_getter=_get_runtime, resolver=shared_resolver, security_policy=shared_sec,
-            tone_adapter=shared_tone, processor=shared_doc_proc,
-            category_store=shared_cat_store, gpu_semaphore=shared_gpu_sem,
+            tone_adapter=shared_tone, processor=shared_doc_proc, category_store=shared_cat_store,
+            gpu_semaphore=shared_gpu_sem, stream_guard=shared_stream_guard,
         )
     )
-    for factory in (create_audio_translate_router,):
-        app.include_router(
-            factory(
-                runtime_getter=_get_runtime, resolver=shared_resolver, security_policy=shared_sec,
-                tone_adapter=shared_tone, gpu_semaphore=shared_gpu_sem, rate_limiter=http_rl,
-            )
-        )
-    for b_factory in (create_bridge_rooms_router,):
-        app.include_router(
-            b_factory(
-                runtime_getter=_get_runtime, gateway=gateway, resolver=shared_resolver,
-                security_policy=shared_sec, gpu_semaphore=shared_gpu_sem, rate_limiter=http_rl,
-            )
-        )
-    app.include_router(
-        create_smart_frame_router(
-            runtime_getter=_get_runtime, gateway=gateway, resolver=shared_resolver,
-            security_policy=shared_sec, tone_adapter=shared_tone, gpu_semaphore=shared_gpu_sem,
-            rate_limiter=http_rl, doc_processor=shared_doc_proc, category_store=shared_cat_store,
-        )
-    )
-    app.include_router(
-        create_enterprise_voice_router(security_policy=shared_sec, state_store=state_store)
-    )
+    app.include_router(create_audio_translate_router(
+        runtime_getter=_get_runtime, resolver=shared_resolver, security_policy=shared_sec,
+        tone_adapter=shared_tone, gpu_semaphore=shared_gpu_sem, rate_limiter=http_rl,
+    ))
+    app.include_router(create_bridge_rooms_router(
+        runtime_getter=_get_runtime, gateway=gateway, resolver=shared_resolver,
+        security_policy=shared_sec, gpu_semaphore=shared_gpu_sem, rate_limiter=http_rl,
+    ))
+    app.include_router(create_smart_frame_router(
+        runtime_getter=_get_runtime, gateway=gateway, resolver=shared_resolver,
+        security_policy=shared_sec, tone_adapter=shared_tone, gpu_semaphore=shared_gpu_sem,
+        rate_limiter=http_rl, doc_processor=shared_doc_proc, category_store=shared_cat_store,
+        stream_guard=shared_stream_guard,
+    ))
+    app.include_router(create_enterprise_voice_router(
+        security_policy=shared_sec, state_store=state_store, monitoring_service=monitoring_service,
+    ))
 
     @app.websocket("/v1/s2s/stream")
     async def s2s_stream(

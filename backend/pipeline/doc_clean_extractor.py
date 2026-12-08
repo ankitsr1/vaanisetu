@@ -108,6 +108,42 @@ _MD_INLINE_RE = re.compile(r"[`*_~#]+")
 
 _PAN_RE = re.compile(r"\b([A-Z]{5}[0-9]{4}[A-Z])\b")
 _DATE_RE = re.compile(r"\b(\d{2}[/-]\d{2}[/-]\d{4})\b")
+_FUZZY_DATE_RE = re.compile(
+    r"(?<![A-Za-z0-9])"
+    r"(\d{2})([/-]?\s*)(\d{2})([/-]?\s*)((?:19|20)\d{2})"
+    r"(?![A-Za-z0-9])"
+)
+_DOB_CTX_RE = re.compile(r"(?:DOB|BIRTH|D\.O\.B)\s*[:.\-]?\s*$", re.IGNORECASE)
+_MONTH_MAX_DAYS: dict[int, int] = {2: 29, 4: 30, 6: 30, 9: 30, 11: 30}
+
+
+def extract_valid_dates(text: str) -> list[tuple[str, int]]:
+    """Extract (DD/MM/YYYY, start_idx) pairs including low-DPI single-slash drops."""
+    found: list[tuple[str, int]] = []
+    seen_spans: set[tuple[int, int]] = set()
+    for m in _FUZZY_DATE_RE.finditer(text or ""):
+        dd_s, sep1, mm_s, sep2, yyyy_s = m.groups()
+        has_sep = bool(sep1.strip() or sep2.strip())
+        if not has_sep:
+            prefix = (text or "")[max(0, m.start() - 20) : m.start()]
+            if not _DOB_CTX_RE.search(prefix):
+                continue
+        dd, mm, yyyy = int(dd_s), int(mm_s), int(yyyy_s)
+        if not (1900 <= yyyy <= 2099 and 1 <= mm <= 12):
+            continue
+        if not (1 <= dd <= _MONTH_MAX_DAYS.get(mm, 31)):
+            continue
+        span = (m.start(), m.end())
+        if span not in seen_spans:
+            seen_spans.add(span)
+            found.append((f"{dd_s}/{mm_s}/{yyyy_s}", m.start()))
+    return found
+
+
+def extract_first_valid_date(text: str) -> str | None:
+    """Return the first calendar-valid DD/MM/YYYY date (rescuing single-slash OCR drops)."""
+    dates = extract_valid_dates(text)
+    return dates[0][0] if dates else None
 _GSTIN_RE = re.compile(r"\b(\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z])\b")
 _AADHAAR_RE = re.compile(r"\b(\d{4}\s?\d{4}\s?\d{4})\b")
 _AMOUNT_RE = re.compile(
@@ -864,8 +900,8 @@ def _extract_pan_fields(clean_lines: list[dict[str, Any]], upper_joined: str) ->
         out["pan_number"] = pan
         out["pan_entity_type"] = _PAN_4TH_CHAR_MAP.get(pan[3], "Other")
 
-    if dob_match := _DATE_RE.search(upper_joined):
-        out["date_of_birth"] = dob_match.group(1)
+    if dob_val := extract_first_valid_date(upper_joined):
+        out["date_of_birth"] = dob_val
 
     for line in clean_lines:
         txt = line["text"].strip()
@@ -893,9 +929,9 @@ def _extract_pan_fields(clean_lines: list[dict[str, Any]], upper_joined: str) ->
         elif (
             ("birth" in k_low or "dob" in k_low)
             and not out.get("date_of_birth")
-            and (dm := _DATE_RE.search(val))
+            and (dm_val := extract_first_valid_date(val))
         ):
-            out["date_of_birth"] = dm.group(1)
+            out["date_of_birth"] = dm_val
 
     spatial_lines = [ln for ln in clean_lines if not _KV_RE.match(ln["text"].strip())]
     spatial_names = resolve_pan_names_spatially(spatial_lines, out.get("pan_entity_type"))
@@ -917,8 +953,8 @@ def _extract_aadhaar_fields(clean_lines: list[dict[str, Any]], upper_joined: str
     if aa_m := _AADHAAR_RE.search(upper_joined):
         digits = re.sub(r"\s+", "", aa_m.group(1))
         out["aadhaar_number"] = f"{digits[:4]} {digits[4:8]} {digits[8:12]}"
-    if dm := _DATE_RE.search(upper_joined):
-        out["date_of_birth"] = dm.group(1)
+    if dm_val := extract_first_valid_date(upper_joined):
+        out["date_of_birth"] = dm_val
     if re.search(r"\bFEMALE\b", upper_joined):
         out["gender"] = "Female"
     elif re.search(r"\bMALE\b", upper_joined):
@@ -956,8 +992,8 @@ def _extract_invoice_fields(
     out: dict[str, Any] = {}
     if inv := _INVOICE_NO_RE.search(joined):
         out["invoice_number"] = inv.group(1)
-    if dt := _DATE_RE.search(joined):
-        out["invoice_date"] = dt.group(1)
+    if dt_val := extract_first_valid_date(joined):
+        out["invoice_date"] = dt_val
     gstins = _GSTIN_RE.findall(upper_joined)
     if gstins:
         out["supplier_gstin"] = gstins[0]
@@ -1015,8 +1051,8 @@ def _extract_opd_fields(
                 out["medications"] = f"{prev_med}; {val}" if prev_med else val
             elif "follow" in k_low or "review" in k_low:
                 out["follow_up_date"] = val
-    if not out.get("follow_up_date") and (dm := _DATE_RE.search(upper_joined)):
-        out["follow_up_date"] = dm.group(1)
+    if not out.get("follow_up_date") and (dm_val := extract_first_valid_date(upper_joined)):
+        out["follow_up_date"] = dm_val
     if not out.get("medications") and "paracetamol" in joined.lower():
         for ln in clean_lines:
             if "paracetamol" in ln["text"].lower():
@@ -1035,8 +1071,8 @@ def _extract_generic_fields(clean_lines: list[dict[str, Any]], joined: str) -> d
     ]
     if usable:
         out["title"] = usable[0]["text"]
-    if dt := _DATE_RE.search(joined):
-        out["date"] = dt.group(1)
+    if dt_val := extract_first_valid_date(joined):
+        out["date"] = dt_val
     clean_body = "\n".join(str(ln["text"]) for ln in usable).strip()
     if clean_body:
         out["summary_text"] = sanitize_plain_display_text(clean_body)

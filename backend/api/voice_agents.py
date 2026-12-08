@@ -23,6 +23,7 @@ from backend.agents.compliance import (
     validate_agent_publish,
 )
 from backend.agents.graph_engine import AgentGraphRunner, validate_agent_graph
+from backend.agents.monitoring_and_workflows import AgentMonitoringService
 from backend.agents.telephony import CampaignManager, list_telephony_providers
 from backend.core.hometown_resolver import HometownResolver
 from backend.core.model_gateway import InferenceGateway
@@ -125,6 +126,7 @@ def create_voice_agents_router(
     gpu_semaphore: asyncio.Semaphore | None = None,
     rate_limiter: SlidingWindowRateLimiter | None = None,
     session_guard: SessionAdmissionGuard | None = None,
+    monitoring_service: AgentMonitoringService | None = None,
 ) -> APIRouter:
     router = APIRouter(prefix="/api/v1", tags=["voice-agents"])
     shared_sec = security_policy or SecurityPolicy()
@@ -416,6 +418,15 @@ def create_voice_agents_router(
                     "transcript": list(transcript_log),
                 },
             )
+            if violations and monitoring_service is not None:
+                monitoring_service.record_call_anomaly(
+                    agent_id=agent_id,
+                    agent_name=str(agent.get("name", agent_id)),
+                    root_cause=f"Guardrail flagged turn {step.turn_count}: {', '.join(violations)}",
+                    suggested_fix="Apply Vaani-Agent™ TRAI/DPDP disclosure guardrail patch.",
+                    severity="high",
+                    csat_impact="-0.5 CSAT",
+                )
             if final_reply.strip():
                 coro = _stream_tts_background(final_reply, cancel_ev)
                 active_tts_task = asyncio.create_task(coro)
@@ -493,6 +504,21 @@ def create_voice_agents_router(
                         voiced_duration_sec=max(0.4, len(audio_bytes) / 32_000.0),
                     )
                     gateway.registry.record_call("asr_indicconformer", asr_res.asr_ms)
+                    if (
+                        monitoring_service is not None
+                        and (not asr_res.text.strip() or float(asr_res.confidence) < 0.45)
+                    ):
+                        monitoring_service.record_call_anomaly(
+                            agent_id=agent_id,
+                            agent_name=str(agent.get("name", agent_id)),
+                            root_cause=(
+                                f"Low-confidence live audio turn ({asr_res.confidence:.2f}) "
+                                "triggered clarification fallback."
+                            ),
+                            suggested_fix="Enable Vaani-Pulse™ short-reply + noise shield retry.",
+                            severity="medium",
+                            csat_impact="-0.3 CSAT",
+                        )
                     await _send_agent_step(asr_res.text)
         except (TimeoutError, WebSocketDisconnect):
             logger.debug("Voice agent call WebSocket disconnected or timed out")

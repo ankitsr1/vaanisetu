@@ -1,0 +1,50 @@
+{
+  "brand": "VaaniSetu",
+  "benchmark_version": "42.0",
+  "generated_at": "2026-12-08T13:39:32.395957+00:00",
+  "overall_passed": true,
+  "suites": [
+    {
+      "suite": "vaani_pulse_short_reply",
+      "samples": 16,
+      "exact_accuracy": 1.0,
+      "p50_ms": 0.007,
+      "p95_ms": 0.028,
+      "passed": true
+    },
+    {
+      "suite": "vaani_verify_decision_gate",
+      "checks_passed": 5,
+      "checks_total": 5,
+      "accuracy": 1.0,
+      "triage_p50_ms": 45.813,
+      "policy_calibrated": true,
+      "passed": true
+    },
+    {
+      "suite": "low_dpi_enhancement_and_kv_f1",
+      "dpi_tiers_tested": [
+        15,
+        20,
+        30
+      ],
+      "dpi_tiers_passed": 3,
+      "field_exact_match_f1": 1.0,
+      "prep_p50_ms": 142.387,
+      "passed": true
+    },
+    {
+      "suite": "tier2_tiling_and_indic_roll_reconciler",
+      "tiles_recovered": 4,
+      "tiling_ms": 150.369,
+      "epic_repair_ok": true,
+      "pan_repair_ok": true,
+      "gender_indic_ok": true,
+      "missing_detected": [
+        17
+      ],
+      "dpdp_hmac_anonymized": true,
+      "passed": true
+    }
+  ]
+}

@@ -137,16 +137,16 @@ export const DevelopersPage: React.FC = () => {
           <tbody>
             {models.map((m) => (
               <tr key={String(m.model_id)} className="border-b last:border-0" style={{ borderColor: 'var(--border-hairline)' }}>
-                <td className="font-mono-tabular py-3 pr-4 font-bold" style={{ color: 'var(--brand-saffron)' }}>
+                <td className="font-mono-tabular whitespace-nowrap py-3 pr-4 font-bold" style={{ color: 'var(--brand-saffron)' }}>
                   {String(m.model_id)}
                 </td>
                 <td className="py-3 pr-4 font-semibold">{String(m.display_name)}</td>
                 <td className="py-3 pr-4" style={{ color: 'var(--ink-secondary)' }}>
                   {String(m.capability || CAPABILITY_BY_STAGE[String(m.stage || '')] || 'Sovereign Inference')}
                 </td>
-                <td className="font-mono-tabular py-3 pr-4">22 Indic + EN</td>
-                <td className="py-3">
-                  <span className="rounded-full px-2.5 py-0.5 text-[11px] font-bold" style={{ background: 'var(--brand-emerald-soft)', color: 'var(--brand-emerald)' }}>
+                <td className="font-mono-tabular whitespace-nowrap py-3 pr-4">22 Indic + EN</td>
+                <td className="whitespace-nowrap py-3">
+                  <span className="inline-flex whitespace-nowrap rounded-full px-2.5 py-0.5 text-[11px] font-bold" style={{ background: 'var(--brand-emerald-soft)', color: 'var(--brand-emerald)' }}>
                     Live · 0 Proxies
                   </span>
                 </td>
@@ -158,8 +158,10 @@ export const DevelopersPage: React.FC = () => {
 
       {/* SDK Quickstart + Live API Output */}
       <div className="mb-6 grid gap-6 lg:grid-cols-[1.35fr_0.65fr]">
-        <SdkQuickstart />
-        <div className="vs-card p-5">
+        <div className="min-w-0">
+          <SdkQuickstart />
+        </div>
+        <div className="vs-card min-w-0 p-5">
           <div className="mb-2 flex items-center gap-2 text-xs font-extrabold uppercase tracking-wider" style={{ color: 'var(--ink-secondary)' }}>
             <Terminal className="h-4 w-4" style={{ color: 'var(--brand-saffron)' }} />
             Interactive Playground Output

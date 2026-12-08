@@ -252,7 +252,7 @@ export const Navbar: React.FC = () => {
 
             <NavLink
               to="/pricing"
-              className="rounded-lg px-3 py-2 text-sm font-semibold no-underline outline-none focus-visible:ring-2 focus-visible:ring-[#F26419]/60 focus-visible:ring-offset-1"
+              className="shrink-0 whitespace-nowrap rounded-lg px-2.5 py-2 text-sm font-semibold no-underline outline-none focus-visible:ring-2 focus-visible:ring-[#F26419]/60 focus-visible:ring-offset-1 xl:px-3"
               style={({ isActive }) => ({
                 color: isActive ? 'var(--brand-saffron)' : 'var(--ink-secondary)',
               })}
@@ -261,7 +261,7 @@ export const Navbar: React.FC = () => {
             </NavLink>
             <NavLink
               to="/partners"
-              className="rounded-lg px-3 py-2 text-sm font-semibold no-underline outline-none focus-visible:ring-2 focus-visible:ring-[#F26419]/60 focus-visible:ring-offset-1"
+              className="shrink-0 whitespace-nowrap rounded-lg px-2.5 py-2 text-sm font-semibold no-underline outline-none focus-visible:ring-2 focus-visible:ring-[#F26419]/60 focus-visible:ring-offset-1 xl:px-3"
               style={({ isActive }) => ({
                 color: isActive ? 'var(--brand-saffron)' : 'var(--ink-secondary)',
               })}
@@ -270,7 +270,7 @@ export const Navbar: React.FC = () => {
             </NavLink>
             <NavLink
               to="/developers"
-              className="rounded-lg px-3 py-2 text-sm font-semibold no-underline outline-none focus-visible:ring-2 focus-visible:ring-[#F26419]/60 focus-visible:ring-offset-1"
+              className="shrink-0 whitespace-nowrap rounded-lg px-2.5 py-2 text-sm font-semibold no-underline outline-none focus-visible:ring-2 focus-visible:ring-[#F26419]/60 focus-visible:ring-offset-1 xl:px-3"
               style={({ isActive }) => ({
                 color: isActive ? 'var(--brand-saffron)' : 'var(--ink-secondary)',
               })}
@@ -279,7 +279,7 @@ export const Navbar: React.FC = () => {
             </NavLink>
             <NavLink
               to="/security"
-              className="rounded-lg px-3 py-2 text-sm font-semibold no-underline outline-none focus-visible:ring-2 focus-visible:ring-[#F26419]/60 focus-visible:ring-offset-1"
+              className="shrink-0 whitespace-nowrap rounded-lg px-2.5 py-2 text-sm font-semibold no-underline outline-none focus-visible:ring-2 focus-visible:ring-[#F26419]/60 focus-visible:ring-offset-1 xl:px-3"
               style={({ isActive }) => ({
                 color: isActive ? 'var(--brand-saffron)' : 'var(--ink-secondary)',
               })}
@@ -342,7 +342,7 @@ export const Navbar: React.FC = () => {
             <button
               type="button"
               onClick={() => navigate('/products/speech-to-speech')}
-              className="hidden items-center gap-1.5 rounded-full px-4 py-2 text-xs font-bold text-white shadow-lg sm:inline-flex"
+              className="hidden shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full px-3.5 py-2 text-xs font-bold text-white shadow-lg sm:inline-flex xl:px-4"
               style={{ background: 'var(--brand-saffron)' }}
             >
               Talk Live

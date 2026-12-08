@@ -1,3 +1,5 @@
+import { consumeSseStreamCleanly } from './sseCleanReader';
+
 export interface SmartFrameAnchor {
   anchor_id: string;
   bbox: [number, number, number, number];
@@ -661,27 +663,6 @@ export class VaaniApiClient {
     fd.append('translate', String(opts.translate));
     fd.append('force_auto_crop', String(opts.forceAutoCrop ?? true));
 
-    const parseSseBlock = (
-      rawBlock: string,
-    ): { eventName: string; dataObj: Record<string, unknown> } | null => {
-      let eventName = 'message';
-      const dataLines: string[] = [];
-      for (const ln of rawBlock.split(/\r?\n/)) {
-        if (ln.startsWith('event:')) {
-          eventName = ln.slice(6).trim();
-        } else if (ln.startsWith('data:')) {
-          dataLines.push(ln.slice(5).trim());
-        }
-      }
-      if (dataLines.length === 0) return null;
-      try {
-        const parsed = JSON.parse(dataLines.join('\n')) as Record<string, unknown>;
-        return { eventName, dataObj: parsed };
-      } catch {
-        return null;
-      }
-    };
-
     try {
       const resp = await this.requestWithSelfHeal(
         '/v1/documents/process-stream',
@@ -692,72 +673,39 @@ export class VaaniApiClient {
       if (!ctype.includes('text/event-stream') || !resp.body || typeof resp.body.getReader !== 'function') {
         return (await resp.json()) as Record<string, unknown>;
       }
-      const reader = resp.body.getReader();
-      const onStreamAbort = () => {
-        void reader.cancel();
-      };
-      if (opts.signal?.aborted) {
-        void reader.cancel();
-        throw new DOMException('Aborted', 'AbortError');
-      }
-      opts.signal?.addEventListener('abort', onStreamAbort, { once: true });
-      const decoder = new TextDecoder();
-      let buffer = '';
       let finalResult: Record<string, unknown> | null = null;
+      let streamErrorMsg: string | null = null;
 
-      try {
-        while (true) {
-          if (opts.signal?.aborted) {
-            throw new DOMException('Aborted', 'AbortError');
+      await consumeSseStreamCleanly(
+        resp,
+        (evt) => {
+          let dataObj: Record<string, unknown>;
+          try {
+            dataObj = JSON.parse(evt.data) as Record<string, unknown>;
+          } catch {
+            return;
           }
-          const { value, done } = await reader.read();
-          if (value) {
-            buffer += decoder.decode(value, { stream: !done });
-          }
-          const parts = buffer.split(/\r?\n\r?\n/);
-          buffer = parts.pop() || '';
-          for (const block of parts) {
-            const parsed = parseSseBlock(block);
-            if (!parsed) continue;
-            if (parsed.eventName === 'stage') {
-              opts.onStage?.(
-                parsed.dataObj as {
-                  stage?: string;
-                  percent?: number;
-                  message?: string;
-                  elapsed_ms?: number;
-                },
-              );
-            } else if (parsed.eventName === 'page') {
-              onPage?.(parsed.dataObj as Parameters<NonNullable<typeof onPage>>[0]);
-            } else if (parsed.eventName === 'error') {
-              throw new Error(String(parsed.dataObj.detail || 'Streaming document error'));
-            } else if (parsed.eventName === 'complete') {
-              finalResult = parsed.dataObj;
-            }
-          }
-          if (done) break;
-        }
-        if (buffer.trim()) {
-          const tail = parseSseBlock(buffer);
-          if (tail?.eventName === 'stage') {
+          if (evt.event === 'stage') {
             opts.onStage?.(
-              tail.dataObj as {
+              dataObj as {
                 stage?: string;
                 percent?: number;
                 message?: string;
                 elapsed_ms?: number;
               },
             );
-          } else if (tail?.eventName === 'complete') finalResult = tail.dataObj;
-          else if (tail?.eventName === 'error') {
-            throw new Error(String(tail.dataObj.detail || 'Streaming document error'));
+          } else if (evt.event === 'page') {
+            onPage?.(dataObj as Parameters<NonNullable<typeof onPage>>[0]);
+          } else if (evt.event === 'error') {
+            streamErrorMsg = String(dataObj.detail || 'Streaming document error');
+          } else if (evt.event === 'complete' || evt.event === 'completed') {
+            finalResult = dataObj;
           }
-        }
-      } finally {
-        opts.signal?.removeEventListener('abort', onStreamAbort);
-        reader.releaseLock();
-      }
+        },
+        { signal: opts.signal, drainGraceMs: 1500 },
+      );
+
+      if (streamErrorMsg) throw new Error(streamErrorMsg);
       if (finalResult) return finalResult;
       if (opts.signal?.aborted) {
         throw new DOMException('Aborted', 'AbortError');
@@ -1140,21 +1088,6 @@ export class VaaniApiClient {
     fd.append('force_auto_crop', opts.forceAutoCrop === false ? 'false' : 'true');
     fd.append('speak_cue', opts.speakCue === true ? 'true' : 'false');
 
-    const parseBlock = (raw: string): { eventName: string; data: Record<string, unknown> } | null => {
-      let eventName = 'message';
-      const lines: string[] = [];
-      for (const ln of raw.split(/\r?\n/)) {
-        if (ln.startsWith('event:')) eventName = ln.slice(6).trim();
-        else if (ln.startsWith('data:')) lines.push(ln.slice(5).trim());
-      }
-      if (!lines.length) return null;
-      try {
-        return { eventName, data: JSON.parse(lines.join('\n')) as Record<string, unknown> };
-      } catch {
-        return null;
-      }
-    };
-
     try {
       const resp = await this.requestWithSelfHeal(
         '/api/v1/smart-frame/analyze-frame-stream',
@@ -1165,51 +1098,34 @@ export class VaaniApiClient {
       if (!ctype.includes('text/event-stream') || !resp.body || typeof resp.body.getReader !== 'function') {
         return (await resp.json()) as SmartFrameAnalysisResponse;
       }
-      const reader = resp.body.getReader();
-      const onAbort = () => {
-        void reader.cancel();
-      };
+      let finalRes: SmartFrameAnalysisResponse | null = null;
+      let streamErrorMsg: string | null = null;
+
+      await consumeSseStreamCleanly(
+        resp,
+        (evt) => {
+          let dataObj: Record<string, unknown>;
+          try {
+            dataObj = JSON.parse(evt.data) as Record<string, unknown>;
+          } catch {
+            return;
+          }
+          if (evt.event === 'stage') {
+            opts.onStage?.(dataObj as Parameters<NonNullable<typeof opts.onStage>>[0]);
+          } else if (evt.event === 'error') {
+            streamErrorMsg = String(dataObj.detail || 'Q-Vision streaming error');
+          } else if (evt.event === 'complete' || evt.event === 'completed' || dataObj.stage === 'completed') {
+            finalRes = (dataObj.result ?? dataObj) as unknown as SmartFrameAnalysisResponse;
+          }
+        },
+        { signal: opts.signal, drainGraceMs: 1500 },
+      );
+
+      if (streamErrorMsg) throw new Error(streamErrorMsg);
+      if (finalRes) return finalRes;
       if (opts.signal?.aborted) {
-        void reader.cancel();
         throw new DOMException('Aborted', 'AbortError');
       }
-      opts.signal?.addEventListener('abort', onAbort, { once: true });
-      const decoder = new TextDecoder();
-      let buf = '';
-      let finalRes: SmartFrameAnalysisResponse | null = null;
-      try {
-        while (true) {
-          if (opts.signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-          const { value, done } = await reader.read();
-          if (value) buf += decoder.decode(value, { stream: !done });
-          const parts = buf.split(/\r?\n\r?\n/);
-          buf = parts.pop() || '';
-          for (const block of parts) {
-            const parsed = parseBlock(block);
-            if (!parsed) continue;
-            if (parsed.eventName === 'stage') {
-              opts.onStage?.(parsed.data as Parameters<NonNullable<typeof opts.onStage>>[0]);
-            } else if (parsed.eventName === 'error') {
-              throw new Error(String(parsed.data.detail || 'Q-Vision streaming error'));
-            } else if (parsed.eventName === 'complete' || parsed.data.stage === 'completed') {
-              finalRes = (parsed.data.result ?? parsed.data) as unknown as SmartFrameAnalysisResponse;
-            }
-          }
-          if (done) break;
-        }
-        if (buf.trim()) {
-          const tail = parseBlock(buf);
-          if (tail?.eventName === 'complete' || tail?.data.stage === 'completed') {
-            finalRes = (tail.data.result ?? tail.data) as unknown as SmartFrameAnalysisResponse;
-          } else if (tail?.eventName === 'error') {
-            throw new Error(String(tail.data.detail || 'Q-Vision streaming error'));
-          }
-        }
-      } finally {
-        opts.signal?.removeEventListener('abort', onAbort);
-        reader.releaseLock();
-      }
-      if (finalRes) return finalRes;
       return await this.analyzeSmartFrame(file, opts);
     } catch (err) {
       if (opts.signal?.aborted || isAbortError(err)) {
