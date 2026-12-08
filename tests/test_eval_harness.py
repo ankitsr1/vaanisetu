@@ -1,4 +1,4 @@
-"""Pytest coverage for the 26-gate VaaniSetu evaluation, security, and release harness."""
+"""Pytest coverage for the 27-gate VaaniSetu evaluation, security, and release harness."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ def test_eval_harness_local_gates_pass_with_scorecards(tmp_path: Path) -> None:
     )
     report = harness.run()
     assert report.overall_passed is True
-    assert len(report.gates) == 26
+    assert len(report.gates) == 27
     assert [g.gate_id for g in report.gates] == [
         "gate_1",
         "gate_2",
@@ -45,6 +45,7 @@ def test_eval_harness_local_gates_pass_with_scorecards(tmp_path: Path) -> None:
         "gate_24",
         "gate_25",
         "gate_26",
+        "gate_27",
     ]
     assert all(g.passed for g in report.gates)
     gate2 = report.gates[1]

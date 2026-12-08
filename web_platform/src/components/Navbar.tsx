@@ -58,7 +58,7 @@ const PRODUCT_MENU = [
   {
     to: '/developers',
     title: 'Branded API Hub & MCP',
-    desc: 'Vaani-Pulse™ & Vaani-Vision™ Catalog · 11-Tool npx vaanisetu-mcp · 26-Gate Harness',
+    desc: 'Vaani-Pulse™ & Vaani-Vision™ Catalog · 11-Tool npx vaanisetu-mcp · Zero-Disk APIs',
     Icon: Sparkles,
   },
 ];
@@ -92,7 +92,7 @@ export const Navbar: React.FC = () => {
         }}
       >
         <span>
-          ✦ VaaniSetu Sovereign Stack v2.7 · Built by{' '}
+          ✦ VaaniSetu Sovereign Stack v2.8 · Built by{' '}
           <a
             href="https://www.quantummindnetwork.com"
             target="_blank"
@@ -252,7 +252,7 @@ export const Navbar: React.FC = () => {
 
             <NavLink
               to="/pricing"
-              className="rounded-lg px-3 py-2 text-sm font-semibold no-underline"
+              className="rounded-lg px-3 py-2 text-sm font-semibold no-underline outline-none focus-visible:ring-2 focus-visible:ring-[#F26419]/60 focus-visible:ring-offset-1"
               style={({ isActive }) => ({
                 color: isActive ? 'var(--brand-saffron)' : 'var(--ink-secondary)',
               })}
@@ -261,7 +261,7 @@ export const Navbar: React.FC = () => {
             </NavLink>
             <NavLink
               to="/partners"
-              className="rounded-lg px-3 py-2 text-sm font-semibold no-underline"
+              className="rounded-lg px-3 py-2 text-sm font-semibold no-underline outline-none focus-visible:ring-2 focus-visible:ring-[#F26419]/60 focus-visible:ring-offset-1"
               style={({ isActive }) => ({
                 color: isActive ? 'var(--brand-saffron)' : 'var(--ink-secondary)',
               })}
@@ -270,7 +270,7 @@ export const Navbar: React.FC = () => {
             </NavLink>
             <NavLink
               to="/developers"
-              className="rounded-lg px-3 py-2 text-sm font-semibold no-underline"
+              className="rounded-lg px-3 py-2 text-sm font-semibold no-underline outline-none focus-visible:ring-2 focus-visible:ring-[#F26419]/60 focus-visible:ring-offset-1"
               style={({ isActive }) => ({
                 color: isActive ? 'var(--brand-saffron)' : 'var(--ink-secondary)',
               })}
@@ -279,7 +279,7 @@ export const Navbar: React.FC = () => {
             </NavLink>
             <NavLink
               to="/security"
-              className="rounded-lg px-3 py-2 text-sm font-semibold no-underline"
+              className="rounded-lg px-3 py-2 text-sm font-semibold no-underline outline-none focus-visible:ring-2 focus-visible:ring-[#F26419]/60 focus-visible:ring-offset-1"
               style={({ isActive }) => ({
                 color: isActive ? 'var(--brand-saffron)' : 'var(--ink-secondary)',
               })}

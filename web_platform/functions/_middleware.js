@@ -77,7 +77,7 @@ export const ROUTE_META = {
   "/developers": {
     title: "Developers, Branded API Catalog & 11-Tool MCP — VaaniSetu",
     description:
-      "Proprietary Vaani-Pulse, Vaani-Bridge, Vaani-Voice HD & Vaani-Vision Pro APIs (third_party_ai_proxies: 0), 11-tool stdio MCP server (npx vaanisetu-mcp), and 26-gate evaluation harness.",
+      "Proprietary Vaani-Pulse, Vaani-Bridge, Vaani-Voice HD & Vaani-Vision Pro APIs (third_party_ai_proxies: 0) and 11-tool stdio MCP server (npx vaanisetu-mcp) on zero-disk RAM.",
     canonical: `${SITE_ORIGIN}/developers`,
     headline: "Developer Hub · Branded APIs · 11-Tool MCP Server",
     category: "DeveloperApplication",

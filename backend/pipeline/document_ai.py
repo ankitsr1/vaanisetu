@@ -63,6 +63,11 @@ from backend.pipeline.doc_spatial_verifier import (
 from backend.pipeline.image_enhancer import enhance_document_image
 from backend.pipeline.indian_validators import run_indian_validation_suite
 from backend.pipeline.interfaces import BaseMT, BaseTTS
+from backend.pipeline.ocr_decision_gate import (
+    VaaniVerifyDecisionGate,
+    audit_pdf_text_layer_indic,
+    rotate_image_if_needed,
+)
 from backend.pipeline.register_agent import RegisterToneAdapter
 from backend.security.guard import is_safe_outbound_http_url
 from scripts.export_rl_preferences import (
@@ -93,6 +98,7 @@ _GSTIN_RE = re.compile(r"\b[0-9]{2}[A-Z]{5}[0-9]{4}[A-Z][1-9A-Z]Z[0-9A-Z]\b")
 _IFSC_RE = re.compile(r"\b[A-Z]{4}0[A-Z0-9]{6}\b")
 _PINCODE_RE = re.compile(r"(?:PIN|Pin|Postal)?\s*[:\-]?\s*\b([1-9][0-9]{5})\b")
 _ALNUM_TOKEN_RE = re.compile(r"[a-z0-9]{3,}")
+_DECISION_GATE = VaaniVerifyDecisionGate()
 _MANGLED_REDACTED_RE = re.compile(r"\[\s*REDACTED\s*[_\s]+\s*([A-Z0-9_]+)\s*\]", re.IGNORECASE)
 _DOC_PII_UNION_RE = re.compile(
     rf"(?P<SKIP>{_EXISTING_REDACTED_RE.pattern})"
@@ -2052,7 +2058,21 @@ class DocumentAIProcessor:
         dict[str, Any],
         bool,
     ]:
-        """Run RapidOCR, clean gibberish, escalate to VLM when needed, and build metadata."""
+        """Run Vaani-Verify triage, OCR, noise filtering, consensus VLM & loop verification."""
+        triage_res = None
+        rgb_triage = enhanced.convert("RGB")
+        try:
+            bgr_triage = np.asarray(rgb_triage)[:, :, ::-1].copy()
+            triage_res = _DECISION_GATE.triage_page(bgr_triage, mode="image")
+            if triage_res.auto_rotated_deg in (90, 180, 270):
+                rot_bgr, _ = rotate_image_if_needed(
+                    bgr_triage, explicit_deg=triage_res.auto_rotated_deg
+                )
+                enhanced = Image.fromarray(rot_bgr[:, :, ::-1])
+        finally:
+            if rgb_triage is not enhanced:
+                rgb_triage.close()
+
         ocr_txt, ocr_eng, raw_boxes = self._run_ocr_with_boxes(
             enhanced, page=page_num, already_enhanced=True
         )
@@ -2069,7 +2089,7 @@ class DocumentAIProcessor:
         clean_boxes = clean_res.clean_lines
         if progress_callback is not None:
             progress_callback(
-                "ocr", 64, "Ran GPU RapidOCR & spatial BBox anchor binding..."
+                "ocr", 64, "Running Vaani-Vision™ Pro & spatial BBox anchor binding..."
             )
         cat = classify_document_category(
             clean_text or ocr_txt, fmt=fmt, domain=domain, ocr_engine=ocr_eng
@@ -2103,7 +2123,7 @@ class DocumentAIProcessor:
         )
         if progress_callback is not None and (want_vlm or self._vlm_caller is not None):
             progress_callback(
-                "vlm_verify", 88, "Running glm-ocr:q8_0 consensus verification..."
+                "vlm_verify", 88, "Running Vaani-Verify™ consensus verification..."
             )
         vlm_out = (
             self._vlm_caller(enhanced, cat)
@@ -2327,6 +2347,14 @@ class DocumentAIProcessor:
                 else quality.get("low_dpi_note")
             ),
             "gpu_engine_used": gpu_tag,
+            "verify_gate": "Vaani-Verify™",
+            "blank_skipped": bool(triage_res.blank_skipped) if triage_res else False,
+            "auto_rotated_deg": int(triage_res.auto_rotated_deg) if triage_res else 0,
+            "stamp_detected": bool(triage_res.stamp_detected) if triage_res else False,
+            "mojibake_rescued": bool(quality.get("mojibake_rescued", False)),
+            "loop_prevented": bool(
+                _DECISION_GATE.verify_ocr_output(ocr_txt, vlm_text=final_text).loop_prevented
+            ),
         }
         return final_text, engine_used, clean_boxes, scene_details, clean_meta, vlm_used
 
@@ -2348,9 +2376,10 @@ class DocumentAIProcessor:
         preview_img: Image.Image | None = item.get("preview_img")
         raw_scan_img: Image.Image | None = item.get("scan_img")
         needs_ocr = bool(item.get("needs_ocr", len(native_text) < 20))
+        mojibake_rescued = bool(item.get("mojibake_rescued", False))
         engine_used = "pymupdf_native"
         used_ocr = False
-        txt = native_text
+        txt = "" if mojibake_rescued else native_text
 
         if (
             (open_doc is not None or pdf_bytes is not None)
@@ -2443,6 +2472,8 @@ class DocumentAIProcessor:
             raw_scan_img.close()
             raw_scan_img = None
             page_quality = q_report.to_dict()
+            page_quality["verify_gate"] = "Vaani-Verify™"
+            page_quality["mojibake_rescued"] = mojibake_rescued
             preview_img = enhanced
             (
                 ocr_clean_txt,
@@ -2459,6 +2490,11 @@ class DocumentAIProcessor:
                 quality=page_quality,
                 vlm_deadline=vlm_deadline,
             )
+            clean_meta["mojibake_rescued"] = mojibake_rescued
+            page_quality["blank_skipped"] = bool(clean_meta.get("blank_skipped", False))
+            page_quality["auto_rotated_deg"] = int(clean_meta.get("auto_rotated_deg", 0))
+            page_quality["stamp_detected"] = bool(clean_meta.get("stamp_detected", False))
+            page_quality["loop_prevented"] = bool(clean_meta.get("loop_prevented", False))
             if vlm_used:
                 txt = ocr_clean_txt
                 engine_used = ocr_eng_used
@@ -2580,7 +2616,9 @@ class DocumentAIProcessor:
                     if want_preview:
                         preview_slot += 1
                     native_boxes: list[dict[str, Any]] = []
-                    needs_ocr = len(txt) < 20
+                    pdf_audit = audit_pdf_text_layer_indic(txt)
+                    needs_ocr = pdf_audit.needs_ocr
+                    mojibake_rescued = pdf_audit.mojibake_rescued
                     if not needs_ocr:
                         rect = page.rect
                         page_dict = page.get_text("dict")
@@ -2632,9 +2670,10 @@ class DocumentAIProcessor:
                     work_items.append(
                         {
                             "page": page_num,
-                            "native_text": txt,
+                            "native_text": "" if mojibake_rescued else txt,
                             "native_boxes": native_boxes,
                             "needs_ocr": needs_ocr,
+                            "mojibake_rescued": mojibake_rescued,
                             "include_preview": want_preview,
                         }
                     )
@@ -3489,6 +3528,17 @@ class DocumentAIProcessor:
 
         quality_clean = dict(quality_report or {})
         clean_meta = quality_clean.pop("_clean_meta", None)
+        if isinstance(clean_meta, dict):
+            for _vk in (
+                "verify_gate",
+                "blank_skipped",
+                "auto_rotated_deg",
+                "stamp_detected",
+                "mojibake_rescued",
+                "loop_prevented",
+            ):
+                if _vk in clean_meta:
+                    quality_clean[_vk] = clean_meta[_vk]
         cropped_preview_b64: str | None = None
         if isinstance(clean_meta, dict) and clean_meta.get("extracted_data") is not None:
             clean_ext_data = dict(clean_meta.get("extracted_data") or {})

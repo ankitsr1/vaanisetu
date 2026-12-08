@@ -4,11 +4,11 @@ import { usePlatform } from '../context/usePlatform';
 import { DEFAULT_PUBLIC_API_HTTP, DEFAULT_PUBLIC_API_WS } from '../lib/runtimeOrigin';
 
 export const SdkQuickstart: React.FC = () => {
-  const { toast, backendHttp, backendWs } = usePlatform();
+  const { toast } = usePlatform();
   const [tab, setTab] = useState<'mcp' | 'smartframe' | 'python' | 'ts' | 'curl'>('mcp');
 
-  const apiBase = backendHttp || DEFAULT_PUBLIC_API_HTTP;
-  const wsBase = backendWs || DEFAULT_PUBLIC_API_WS;
+  const apiBase = DEFAULT_PUBLIC_API_HTTP;
+  const wsBase = DEFAULT_PUBLIC_API_WS;
 
   const snippets = useMemo<
     Record<'mcp' | 'smartframe' | 'python' | 'ts' | 'curl', { label: string; code: string }>
@@ -16,8 +16,7 @@ export const SdkQuickstart: React.FC = () => {
     () => ({
       mcp: {
         label: 'vaanisetu-mcp (11 Tools)',
-        code: `// Add VaaniSetu Sovereign 11-Tool MCP (incl. vaanisetu_analyze_ar_frame) to Antigravity, Claude Desktop, or Cursor
-// Local dev GPU server: http://127.0.0.1:8000 | Live Cloud/Tunnel: ${apiBase}
+        code: `// VaaniSetu Sovereign 11-Tool MCP (incl. vaanisetu_analyze_ar_frame) · Gateway: ${apiBase}
 {
   "mcpServers": {
     "vaanisetu": {
@@ -45,7 +44,7 @@ print("OCR anchors:", hud["ocr_anchors"], "Audio cue B64 len:", len(hud.get("aud
 # Streaming HUD WebSocket (256 KiB frame cap): ${wsBase}/api/v1/smart-frame/hud?target_lang=ta`,
       },
       python: {
-        label: 'Python (5-Pillar Doc AI)',
+        label: 'Python Doc AI',
         code: `import httpx
 
 # RAM-Only Document AI · 0 B Disk · Auto DPDP PII Redaction + [x0,y0,x1,y1] BBoxes
@@ -58,7 +57,7 @@ with open("hospital_opd.pdf", "rb") as f:
 print(resp.json()["translated_markdown"])`,
       },
       ts: {
-        label: 'TypeScript (Live S2S WS)',
+        label: 'TypeScript WS',
         code: `// Bidirectional Own-Model Speech-to-Speech WebSocket (22 Languages + Auto-LID)
 const ws = new WebSocket("${wsBase}/v1/s2s/stream?target_lang=ta&asr_mode=translate");
 ws.binaryType = "arraybuffer";
@@ -68,7 +67,7 @@ ws.onmessage = (ev) => {
 };`,
       },
       curl: {
-        label: 'cURL (Voice Agent Auto-Build)',
+        label: 'cURL',
         code: `# Create & deduplicate a TRAI-guarded Voice Agent backed by SQLite WAL
 curl -X POST ${apiBase}/api/v1/agents/auto-build \\
   -H "Content-Type: application/json" \\
@@ -93,16 +92,16 @@ curl -X POST ${apiBase}/api/v1/agents/auto-build \\
   return (
     <div className="vs-card overflow-hidden">
       <div
-        className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-3"
+        className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-3 sm:flex-nowrap"
         style={{ backgroundColor: 'var(--bg-subtle)', borderColor: 'var(--border-hairline)' }}
       >
-        <div className="flex flex-wrap gap-1.5">
+        <div className="scrollbar-none flex min-w-0 flex-wrap items-center gap-1.5 overflow-x-auto sm:flex-nowrap">
           {(Object.keys(snippets) as Array<keyof typeof snippets>).map((key) => (
             <button
               key={key}
               type="button"
               onClick={() => setTab(key)}
-              className="rounded-full border px-3 py-1 text-xs font-semibold transition-[transform,border-color,box-shadow,opacity]"
+              className="whitespace-nowrap rounded-full border px-2.5 py-1 text-[11px] font-semibold transition-[transform,border-color,box-shadow,opacity]"
               style={{
                 backgroundColor: tab === key ? 'var(--brand-saffron)' : 'var(--bg-surface-solid)',
                 borderColor: tab === key ? 'var(--brand-saffron)' : 'var(--border-hairline)',

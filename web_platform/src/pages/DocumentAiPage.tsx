@@ -5,6 +5,7 @@ import { usePlatform } from '../context/usePlatform';
 import { isAbortError } from '../lib/apiClient';
 import { preprocessImageForOcr } from '../lib/imagePreprocess';
 import { DocBBoxField, DocResultAndExportPanel } from '../components/doc/DocResultAndExportPanel';
+import { ElectoralRollReconcilerCard } from '../components/doc/ElectoralRollReconcilerCard';
 import {
   DocPipelineStageId,
   DocProcessingProgressBar,
@@ -1043,7 +1044,7 @@ export const DocumentAiPage: React.FC = () => {
     setSpeakingState('idle');
   };
 
-  const handleReadAloud = async () => {
+  const handleReadAloud = async (overrideText?: string) => {
     if (speakingState !== 'idle') {
       handleStopSpeaking();
       return;
@@ -1051,7 +1052,7 @@ export const DocumentAiPage: React.FC = () => {
 
     // Unlock WebAudio synchronously inside the click gesture before any async fetch
     audio.ensureContext();
-    const rawToSpeak = pillar !== 'parse' || translateDoc ? translatedMd : extractedMd;
+    const rawToSpeak = (overrideText && overrideText.trim()) || (pillar !== 'parse' || translateDoc ? translatedMd : extractedMd);
     const chunks = splitSpeechChunks(rawToSpeak);
     if (chunks.length === 0) {
       toast('Nothing to read aloud yet — load or extract a document first.');
@@ -1540,6 +1541,8 @@ export const DocumentAiPage: React.FC = () => {
           onAutoCropRescan={lastFile ? () => void executePillar(pillar, lastFile, true) : undefined}
         />
       </div>
+
+      <ElectoralRollReconcilerCard />
     </div>
   );
 };

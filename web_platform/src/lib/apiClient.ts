@@ -848,6 +848,26 @@ export class VaaniApiClient {
     );
   }
 
+  async reconcileDocumentBatch(pages: Array<Record<string, unknown>>): Promise<{
+    status: string;
+    verify_gate: string;
+    total_pages: number;
+    total_expected: number;
+    total_extracted: number;
+    completeness_pct: number;
+    missing_serials: Array<{ serial_no: number; page: number; severity: string; reason: string }>;
+    duplicate_ids: Array<{ id_no: string; first_page: number; duplicate_page: number }>;
+    records: Array<Record<string, unknown>>;
+    csv: string;
+    bytes_stored_on_disk: number;
+  }> {
+    return this.requestJson('/v1/documents/reconcile-batch', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ pages }),
+    });
+  }
+
   async listAgents(): Promise<{ count: number; agents: Array<Record<string, unknown>> }> {
     return this.requestJson('/api/v1/agents');
   }

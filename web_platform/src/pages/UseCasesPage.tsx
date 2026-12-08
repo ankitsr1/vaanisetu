@@ -2,6 +2,7 @@ import React from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { ArrowRight, CheckCircle2, Layers, MessageSquare, ShieldCheck } from 'lucide-react';
 import { VERTICAL_PLAYBOOKS_6 } from '../data/verticals';
+import { VerticalLiveSandbox } from '../components/usecases/VerticalLiveSandbox';
 
 export const UseCasesPage: React.FC = () => {
   const { vertical } = useParams<{ vertical?: string }>();
@@ -115,6 +116,7 @@ export const UseCasesPage: React.FC = () => {
       )}
 
       {/* All 6 Vertical Cards Grid */}
+      <VerticalLiveSandbox defaultText={focused?.sample_dialogue.user} />
       <div className="grid gap-6 md:grid-cols-2">
         {VERTICAL_PLAYBOOKS_6.map((u) => (
           <div id={u.slug} key={u.slug} className="vs-card flex scroll-mt-24 flex-col justify-between p-6">

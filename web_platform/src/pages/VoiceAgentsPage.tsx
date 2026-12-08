@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { PhoneCall, PhoneOff, Plus, ShieldCheck, Sparkles, Trash2 } from 'lucide-react';
 import { LANGUAGES_23 } from '../data/languages';
 import { usePlatform } from '../context/usePlatform';
@@ -73,7 +74,7 @@ const DEFAULT_TEMPLATES: AgentItem[] = [
     },
   },
   {
-    agent_id: 'agent_logistics_dispatch',
+    agent_id: 'agent_logistics_pod',
     name: 'Highway Logistics & POD Helpdesk',
     domain: 'travel',
     default_language: 'ta',
@@ -89,7 +90,7 @@ const DEFAULT_TEMPLATES: AgentItem[] = [
     },
   },
   {
-    agent_id: 'agent_bfsi_emi',
+    agent_id: 'agent_bfsi_trai',
     name: 'BFSI Vernacular EMI Concierge',
     domain: 'banking',
     default_language: 'te',
@@ -107,17 +108,29 @@ const DEFAULT_TEMPLATES: AgentItem[] = [
 ];
 
 export const VoiceAgentsPage: React.FC = () => {
+  const [searchParams] = useSearchParams();
+  const prefillName = (searchParams.get('prefill_name') || '').trim();
+  const verticalParam = (searchParams.get('vertical') || '').trim().toLowerCase();
+  const isBfsiKyc = Boolean(prefillName) || verticalParam === 'bfsi';
   const { backendStatus, backendWs, api, audio, toast } = usePlatform();
   const [tab, setTab] = useState<AgentTab>('builder');
   const [agents, setAgents] = useState<AgentItem[]>(DEFAULT_TEMPLATES);
-  const [selectedId, setSelectedId] = useState<string>('agent_hospital_opd');
-  const [promptInput, setPromptInput] = useState('Lucknow hospital OPD appointment booking desk in Hindi & Tamil');
+  const [selectedId, setSelectedId] = useState<string>(isBfsiKyc ? 'agent_bfsi_trai' : 'agent_hospital_opd');
+  const [promptInput, setPromptInput] = useState(
+    prefillName
+      ? `BFSI instant KYC & payment reminder verification call for ${prefillName} with RBI/DPDP disclosure`
+      : 'Lucknow hospital OPD appointment booking desk in Hindi & Tamil',
+  );
   const [agentLang, setAgentLang] = useState('hi');
-  const [agentDomain, setAgentDomain] = useState('medical');
+  const [agentDomain, setAgentDomain] = useState(isBfsiKyc ? 'banking' : 'medical');
   const [activeNodeIdx, setActiveNodeIdx] = useState(0);
   const [callActive, setCallActive] = useState(false);
   const [callLog, setCallLog] = useState<Array<{ role: string; text: string }>>([]);
-  const [callerMsg, setCallerMsg] = useState('Need Cardiology OPD appointment tomorrow at 10 AM');
+  const [callerMsg, setCallerMsg] = useState(
+    prefillName
+      ? `Haan ji, ${prefillName} speaking — please verify my KYC and send UPI link`
+      : 'Need Cardiology OPD appointment tomorrow at 10 AM',
+  );
   const [abSummary, setAbSummary] = useState<string>(
     'Ready — run 1-click A/B prompt safety & TRAI compliance verification.',
   );
@@ -402,6 +415,23 @@ export const VoiceAgentsPage: React.FC = () => {
       </div>
 
       {/* 4 Sub-Studio Tabs */}
+      {prefillName && (
+        <div
+          data-testid="voice-kyc-prefill-banner"
+          className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-2xl border px-4 py-2.5 text-xs font-bold"
+          style={{ background: 'var(--brand-saffron-soft)', borderColor: 'var(--brand-saffron)', color: 'var(--ink-primary)' }}
+        >
+          <span>BFSI KYC Voice Bridge Active · Holder: {prefillName} · TRAI 09–21 IST Guard Enforced</span>
+          <button
+            type="button"
+            onClick={() => setTab('calls')}
+            className="rounded-full px-3 py-1 text-[11px] font-bold text-white"
+            style={{ background: 'var(--brand-saffron)' }}
+          >
+            Jump to Test Call →
+          </button>
+        </div>
+      )}
       <div className="mb-6 flex flex-wrap gap-2">
         {(
           [

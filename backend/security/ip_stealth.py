@@ -12,7 +12,9 @@ from fastapi import Request
 FORBIDDEN_PUBLIC_LEAK_RE = re.compile(
     r"rtx\s*4060|\brtx\b|rtx_cuda|local_rtx_8gb|glm[-_]?ocr|q8_0|rapidocr|indicconformer|"
     r"indictrans2|silero|gtcrn|ctranslate2|\bct2\b|rf[-_]?detr|d[-_]?fine|smolvlm|"
-    r"pymupdf|cudaexecutionprovider|vram_gb|\bmithi\b|sherpa|kokoro|piper|ollama|huggingface\.co",
+    r"pymupdf|cudaexecutionprovider|vram_gb|\bmithi\b|sherpa|kokoro|piper|ollama|huggingface\.co|"
+    r"ocr[-_]?decision|\bflide\b|paddleocr|bodhan|127\.0\.0\.1:8000|"
+    r"https?://[^\s\"'<>]*trycloudflare\.com",
     re.IGNORECASE,
 )
 
@@ -127,6 +129,17 @@ _TEXT_REPLACEMENTS: tuple[tuple[re.Pattern[str], str], ...] = (
         re.compile(r"cudaexecutionprovider|vram_gb_est|ollama|q8_0", re.IGNORECASE),
         "VaaniSetu Compute",
     ),
+    (re.compile(r"ocr[-_]?decision(?:[-_]?0\.8b)?|\bflide\b", re.IGNORECASE), "Vaani-Verify™"),
+    (re.compile(r"paddleocr", re.IGNORECASE), "Vaani-Vision™ Pro"),
+    (re.compile(r"\bbodhan\b", re.IGNORECASE), "VaaniSetu Research"),
+    (
+        re.compile(
+            r"https?://(?:127\.0\.0\.1:8000|[a-z0-9.-]*trycloudflare\.com)[^\s\"'<>]*",
+            re.IGNORECASE,
+        ),
+        "https://vaanisetu-api.hukum-ki-tikki.workers.dev",
+    ),
+    (re.compile(r"127\.0\.0\.1:8000", re.IGNORECASE), "vaanisetu-api.hukum-ki-tikki.workers.dev"),
 )
 
 _SENSITIVE_PUBLIC_KEYS: frozenset[str] = frozenset(
@@ -297,7 +310,7 @@ def sanitize_health_body_for_request(request: Request, body: dict[str, Any]) -> 
     warm_ready = bool(body.get("ollama_warm", False))
     if not is_internal_diag_authorized(request, require_explicit_opt_in=False):
         return build_public_health_payload(
-            platform_version="2.7.0",
+            platform_version="2.8.0",
             warm_ready=warm_ready,
             keepalive_pings=int(daemon.get("keepalive_pings", 0)),
             uptime_sec=float(daemon.get("uptime_sec", 0.0)),

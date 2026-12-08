@@ -327,7 +327,7 @@ export const VAANISETU_TOOLS = [
   {
     name: "vaanisetu_analyze_ar_frame",
     description:
-      "Analyze a Smart AI Frame camera snapshot (.png, .jpg, .webp) strictly in RAM (0 B stored on disk): extracts salient objects, RapidOCR signage bounding boxes, DPDP PII-masked spans, 22-language translations, spatial decision cues, and AR_COG_SYNC_LOG telemetry.",
+      "Analyze a Smart AI Frame camera snapshot (.png, .jpg, .webp) strictly in RAM (0 B stored on disk): extracts salient objects, Vaani-Vision™ Pro signage bounding boxes, DPDP PII-masked spans, 22-language translations, spatial decision cues, and AR_COG_SYNC_LOG telemetry.",
     inputSchema: {
       type: "object",
       properties: {

@@ -1,5 +1,6 @@
 import React from 'react';
-import { Download, FileUp, Loader2, MessageSquare, Sparkles, Square, Volume2, X } from 'lucide-react';
+import { Link } from 'react-router-dom';
+import { Download, FileUp, Loader2, MessageSquare, PhoneCall, Sparkles, Square, Volume2, X } from 'lucide-react';
 import { LanguageMeta } from '../../data/languages';
 import { usePlatform } from '../../context/usePlatform';
 import { DEFAULT_PUBLIC_API_HTTP } from '../../lib/runtimeOrigin';
@@ -38,7 +39,7 @@ interface DocResultAndExportPanelProps {
   speakingState: 'idle' | 'loading' | 'playing';
   showApiModal: boolean;
   setShowApiModal: (v: boolean) => void;
-  handleReadAloud: () => Promise<void>;
+  handleReadAloud: (overrideText?: string) => Promise<void>;
   handleStopSpeaking: () => void;
   handleAskDoc: () => Promise<void>;
   handleExportFormat: (fmt: 'csv' | 'xlsx' | 'docx' | 'md' | 'json') => Promise<void>;
@@ -103,35 +104,67 @@ export const DocResultAndExportPanel: React.FC<DocResultAndExportPanelProps> = (
           <h2 className="text-lg font-extrabold" style={{ color: 'var(--ink-primary)' }}>
             Structured Result ({pillar.toUpperCase()})
           </h2>
-          {speakingState === 'idle' ? (
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              data-testid="doc-read-aloud-btn"
-              onClick={() => void handleReadAloud()}
-              className="inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-bold text-white"
-              style={{ background: 'var(--brand-saffron)' }}
+              data-testid="explain-rx-aloud-btn"
+              onClick={() => {
+                const holderVal = String(
+                  extractedData?.patient_name ||
+                    extractedData?.holder_name ||
+                    fields[0]?.value ||
+                    'Patient',
+                ).trim();
+                const summary = cleanPlainText?.trim()
+                  ? `Patient explanation in ${tgtMeta.name} (${holderVal}): ${cleanPlainText}`
+                  : `Medication & document guidance in ${tgtMeta.name}: ${fields.map((f) => `${f.label}: ${f.value}`).join('. ')}`;
+                void handleReadAloud(summary);
+              }}
+              className="inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-bold"
+              style={{ borderColor: 'var(--brand-emerald)', color: 'var(--brand-emerald)', background: 'var(--bg-subtle)' }}
             >
-              <Volume2 className="h-3.5 w-3.5" /> Read Aloud (24 kHz)
+              <Volume2 className="h-3.5 w-3.5" /> Explain Rx Aloud
             </button>
-          ) : (
-            <button
-              type="button"
-              data-testid="doc-read-aloud-btn"
-              onClick={handleStopSpeaking}
-              className="inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-bold text-white"
-              style={{ background: speakingState === 'loading' ? 'var(--ink-primary)' : 'var(--brand-emerald)' }}
+            <Link
+              to={`/products/voice-agents?prefill_name=${encodeURIComponent(
+                String(extractedData?.holder_name || extractedData?.patient_name || fields[0]?.value || 'SURUCHI DAS').trim(),
+              )}&vertical=bfsi`}
+              data-testid="kyc-voice-verify-link"
+              className="inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-bold no-underline"
+              style={{ borderColor: 'var(--brand-blue)', color: 'var(--brand-blue)', background: 'var(--bg-subtle)' }}
             >
-              {speakingState === 'loading' ? (
-                <>
-                  <Loader2 className="h-3.5 w-3.5 animate-spin" /> Synthesizing (24 kHz)...
-                </>
-              ) : (
-                <>
-                  <Square className="h-3 w-3 fill-current" /> Stop Reading
-                </>
-              )}
-            </button>
-          )}
+              <PhoneCall className="h-3.5 w-3.5" /> Verify via Voice Call
+            </Link>
+            {speakingState === 'idle' ? (
+              <button
+                type="button"
+                data-testid="doc-read-aloud-btn"
+                onClick={() => void handleReadAloud()}
+                className="inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-bold text-white"
+                style={{ background: 'var(--brand-saffron)' }}
+              >
+                <Volume2 className="h-3.5 w-3.5" /> Read Aloud (24 kHz)
+              </button>
+            ) : (
+              <button
+                type="button"
+                data-testid="doc-read-aloud-btn"
+                onClick={handleStopSpeaking}
+                className="inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-bold text-white"
+                style={{ background: speakingState === 'loading' ? 'var(--ink-primary)' : 'var(--brand-emerald)' }}
+              >
+                {speakingState === 'loading' ? (
+                  <>
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" /> Synthesizing (24 kHz)...
+                  </>
+                ) : (
+                  <>
+                    <Square className="h-3 w-3 fill-current" /> Stop Reading
+                  </>
+                )}
+              </button>
+            )}
+          </div>
         </div>
 
         {pillarBanner && (

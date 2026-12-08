@@ -262,7 +262,7 @@ export default {
     if (!upstreamResp) {
       return jsonResponse(
         {
-          error: "Upstream RTX/Cloud backend unreachable",
+          error: "Upstream Sovereign GPU/Cloud backend unreachable",
           detail: "Upstream origin unavailable or timed out",
         },
         502,

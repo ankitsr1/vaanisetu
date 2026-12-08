@@ -29,6 +29,7 @@ import { SmartGlasses3DFrame } from './SmartGlasses3DFrame';
 import { DocProcessingProgressBar } from '../doc/DocProcessingProgressBar';
 import { DocStructuredExtractCard } from '../doc/DocStructuredExtractCard';
 import { QVisionToolbar } from './QVisionToolbar';
+import { SmartFrameUseCaseActions } from './SmartFrameUseCaseActions';
 
 interface QVisionPillarPanelProps {
   scenario: SmartFrameScenarioSpec;
@@ -282,6 +283,7 @@ export const QVisionPillarPanel: React.FC<QVisionPillarPanelProps> = ({
             </div>
           )}
 
+          <SmartFrameUseCaseActions analysis={analysis} langName={langName} onExplainAloud={(txt) => void hearSignAloud(txt)} />
           {showDevControls && analysis && (
             <div className="font-mono-tabular rounded-xl border p-3 text-[11px]" style={{ borderColor: 'var(--border-hairline)', color: 'var(--ink-muted)' }}>
               Engine: {analysis.ocr_engine} · OCR {analysis.stage_ms.ocr_ms} ms · Redacted PII: {analysis.redacted_count} · 0 B Disk

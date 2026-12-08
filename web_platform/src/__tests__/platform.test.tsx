@@ -266,10 +266,10 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.2.0-web)', () => {
     unmount();
   });
 
-  it('verifies v2.7 release badge in footer, navbar banner & 4-Task Home Quick Launcher', async () => {
+  it('verifies v2.8 release badge in footer, navbar banner & 4-Task Home Quick Launcher', async () => {
     const { unmount } = renderAt('/');
-    expect(screen.getByText(/VaaniSetu Sovereign Stack v2\.7/i)).toBeInTheDocument();
-    expect(screen.getByText(/v2\.7\.0-web/i)).toBeInTheDocument();
+    expect(screen.getByText(/VaaniSetu Sovereign Stack v2\.8/i)).toBeInTheDocument();
+    expect(screen.getByText(/v2\.8\.0-web/i)).toBeInTheDocument();
     const launcher = screen.getByTestId('home-quick-launcher');
     expect(launcher.textContent).toContain('What Would You Like To Do?');
     expect(launcher.textContent).toContain('Translate Live Speech');
@@ -1774,6 +1774,31 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.2.0-web)', () => {
     const { unmount: unmountDevs } = renderAt('/developers');
     expect(await screen.findByText(/vaani-pulse-v2/i)).toBeInTheDocument();
     expect(leakRe.test(document.body.textContent || '')).toBe(false);
+    expect(document.body.textContent).not.toMatch(/trycloudflare|127\.0\.0\.1:8000|Gate 19|26-Gate|O\(1\) Hot Paths/i);
+    expect(document.body.textContent).not.toMatch(/\bMIT\b|Apache-2\.0/);
     unmountDevs();
+  });
+
+  it('wires Phase 41 4 live interactive use cases: Roll Reconciler, BFSI KYC->Voice prefill, OPD Explain Aloud & Use-Case Short-Reply NDR test', async () => {
+    // 1. Voice Agents consumes ?prefill_name= from BFSI KYC flow
+    const { unmount: unmountKycVoice } = renderAt('/products/voice-agents?prefill_name=SURUCHI%20DAS&vertical=bfsi');
+    expect((await screen.findByTestId('voice-kyc-prefill-banner')).textContent).toContain('SURUCHI DAS');
+    unmountKycVoice();
+
+    // 2. Document AI exposes Electoral Roll Reconciler + BFSI KYC Call Bridge + Explain Prescription Aloud
+    const { unmount: unmountDoc } = renderAt('/products/document-ai');
+    expect(await screen.findByTestId('electoral-roll-reconciler')).toBeInTheDocument();
+    expect(screen.getByTestId('explain-rx-aloud-btn')).toBeInTheDocument();
+    expect(screen.getByTestId('kyc-voice-verify-link')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('load-sample-roll-btn'));
+    expect((await screen.findAllByText(/Serial #15/i)).length).toBeGreaterThanOrEqual(1);
+    unmountDoc();
+
+    // 3. Use Cases exposes live Vaani-Pulse short-reply NDR tester
+    const { unmount: unmountUc } = renderAt('/use-cases/logistics');
+    expect(await screen.findByTestId('vertical-live-sandbox')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('run-short-reply-test-btn'));
+    expect(await screen.findByTestId('short-reply-result')).toBeInTheDocument();
+    unmountUc();
   });
 });

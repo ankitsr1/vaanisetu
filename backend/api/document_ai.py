@@ -38,6 +38,7 @@ from backend.pipeline.document_ai import (
     split_document_bundle,
     translate_document_batch,
 )
+from backend.pipeline.indic_roll_reconciler import reconcile_multi_page_serial_records
 from backend.pipeline.register_agent import RegisterToneAdapter
 from backend.security.guard import (
     AdaptiveTokenBucketRateLimiter,
@@ -62,6 +63,25 @@ class DocumentSpeakRequest(BaseModel):
     text: str = Field(..., min_length=1, max_length=MAX_SPEAK_CHARS)
     target_lang: str = Field(default="hi", min_length=2, max_length=24)
     speaker: str = Field(default="auto", max_length=40)
+
+
+class DocumentReconcileBatchRequest(BaseModel):
+    """Validated batch request for multi-page Indic roll / form serial reconciliation."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    pages: list[dict[str, Any]] = Field(..., min_length=1, max_length=100)
+
+    @field_validator("pages")
+    @classmethod
+    def _validate_pages(cls, value: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        assert_max_json_depth(value, max_depth=6)
+        total_rows = sum(
+            len(p.get("records", [])) for p in value if isinstance(p.get("records"), list)
+        )
+        if total_rows > 5000:
+            raise ValueError("Total records in reconcile-batch cannot exceed 5000")
+        return value
 
 
 class DocumentExportRequest(BaseModel):
@@ -1048,8 +1068,25 @@ def create_document_ai_router(
             headers={
                 "X-Sample-Rate": str(sr),
                 "X-VaaniSetu-Disk-Audio": "0",
+                "X-DPDP-Compliant": "true",
                 "Cache-Control": "no-store",
             },
+        )
+
+    @router.post("/reconcile-batch")
+    async def reconcile_document_batch(
+        request: Request,
+        payload: DocumentReconcileBatchRequest,
+    ) -> dict[str, Any]:
+        _guard_http(request, route_class="lightweight_qa")
+        report = await asyncio.to_thread(reconcile_multi_page_serial_records, payload.pages)
+        return sanitize_public_payload(
+            {
+                "status": "ok",
+                "bytes_stored_on_disk": 0,
+                "dpdp_compliant": True,
+                **report,
+            }
         )
 
     return router

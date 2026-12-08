@@ -565,6 +565,14 @@ def run_unified_qvision_extraction(
     result: dict[str, Any] = {
         "brand": "Smart AI Frame (Q-Translate AI · Q-Vision AI · Q-AR Nexus)",
         "status": "ok",
+        "verify_gate": str(clean_meta.get("verify_gate") or "Vaani-Verify™"),
+        "verify_telemetry": {
+            "blank_skipped": bool(clean_meta.get("blank_skipped", False)),
+            "auto_rotated_deg": int(clean_meta.get("auto_rotated_deg", 0) or 0),
+            "stamp_detected": bool(clean_meta.get("stamp_detected", False)),
+            "mojibake_rescued": bool(clean_meta.get("mojibake_rescued", False)),
+            "loop_prevented": bool(clean_meta.get("loop_prevented", False)),
+        },
         "scenario": resolved_scen,
         "scene_type": cat_label,
         "detected_format": fmt,

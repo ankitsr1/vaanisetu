@@ -1,4 +1,5 @@
 import React, { useRef, useState } from 'react';
+import { motion } from 'framer-motion';
 import { Eye, Glasses, Maximize2, Radio, Sparkles } from 'lucide-react';
 import type { SmartFramePillar } from './SmartFramePillarTabs';
 
@@ -139,6 +140,16 @@ export const SmartGlasses3DFrame: React.FC<SmartGlasses3DFrameProps> = ({
               <div aria-hidden="true" className="pointer-events-none absolute top-3 right-3 z-10 h-4 w-4 border-t-2 border-r-2 border-sky-400/65" />
               <div aria-hidden="true" className="pointer-events-none absolute bottom-3 left-3 z-10 h-4 w-4 border-b-2 border-l-2 border-emerald-400/65" />
               <div aria-hidden="true" className="pointer-events-none absolute bottom-3 right-3 z-10 h-4 w-4 border-b-2 border-r-2 border-[#F26419]/65" />
+              {isActiveStream && !prefersReducedMotion() && (
+                <motion.div
+                  aria-hidden="true"
+                  data-testid="smart-glasses-scan-beam"
+                  initial={{ top: '6%', opacity: 0.35 }}
+                  animate={{ top: ['6%', '92%', '6%'], opacity: [0.45, 0.9, 0.45] }}
+                  transition={{ duration: 2.2, repeat: Infinity, ease: 'easeInOut' }}
+                  className="pointer-events-none absolute inset-x-3 z-30 h-0.5 rounded-full bg-gradient-to-r from-transparent via-sky-300 to-transparent shadow-[0_0_14px_rgba(56,189,248,0.85)]"
+                />
+              )}
 
               {rightLensSlot ? (
                 <div className="relative z-20 grid grid-cols-1 gap-3 p-4 sm:p-5 md:grid-cols-2">

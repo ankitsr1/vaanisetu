@@ -644,6 +644,7 @@ class VaaniSetuEvalHarness:
             self.gate_24_mobile_smart_frame_and_bridge_parity(),
             self.gate_25_3d_smart_glasses_and_full_localization(),
             self.gate_26_ip_stealth_voice_suite_and_vision_speedup(),
+            self.gate_27_zero_leak_full_surface_and_decision_gate(),
         ]
         final_report = HarnessReport(
             mode=self.mode,
@@ -3340,7 +3341,7 @@ class VaaniSetuEvalHarness:
             for txt in (glasses_txt, loc_txt, q_tx_txt, q_vis_txt, hud_txt, mesh_txt)
         )
         web_v26_and_freeze_ok = (
-            ("v2.6.0-web" in footer_txt or "v2.7.0-web" in footer_txt)
+            ("v2.6.0-web" in footer_txt or "v2.7.0-web" in footer_txt or "v2.8.0-web" in footer_txt)
             and "branches:" not in mobile_ci
             and "tags:" in mobile_ci
             and zero_backtick_ok
@@ -3512,7 +3513,7 @@ class VaaniSetuEvalHarness:
         )
         web_zero_leak_ok = (
             len(leak_files) == 0
-            and "v2.7.0-web" in footer_txt
+            and ("v2.7.0-web" in footer_txt or "v2.8.0-web" in footer_txt)
             and "/partners" in app_txt
             and "/use-cases/:vertical" in app_txt
             and "branches:" not in mobile_ci
@@ -3541,10 +3542,201 @@ class VaaniSetuEvalHarness:
             },
         )
 
+    def gate_27_zero_leak_full_surface_and_decision_gate(self) -> GateResult:
+        """Gate 27: Vaani-Verify decision gate, roll reconciler, full stealth & use cases."""
+        t0 = time.perf_counter()
+        import cv2  # noqa: PLC0415
+        import numpy as np  # noqa: PLC0415
+        from fastapi.testclient import TestClient  # noqa: PLC0415
+
+        from backend.api.ws_stream import create_app  # noqa: PLC0415
+        from backend.pipeline.indic_roll_reconciler import (  # noqa: PLC0415
+            reconcile_multi_page_serial_records,
+        )
+        from backend.pipeline.local_rtx_profile import build_mock_runtime  # noqa: PLC0415
+        from backend.pipeline.ocr_decision_gate import (  # noqa: PLC0415
+            VaaniVerifyDecisionGate,
+            audit_pdf_text_layer_indic,
+            detect_repetition_loop_deterministic,
+            rotate_image_if_needed,
+        )
+        from backend.security.ip_stealth import FORBIDDEN_PUBLIC_LEAK_RE  # noqa: PLC0415
+
+        gate = VaaniVerifyDecisionGate()
+        kruti = audit_pdf_text_layer_indic(
+            "ekrk dk uke % lhrk nsoh\nfirk dk uke % jke yky dzekad 15"
+        )
+        blank = np.full((300, 400, 3), 255, dtype=np.uint8)
+        blank_res = gate.triage_page(blank, mode="image")
+
+        upright = np.full((240, 720, 3), 255, dtype=np.uint8)
+        for y in (40, 90, 140, 190):
+            cv2.rectangle(upright, (40, y), (660, y + 14), (20, 20, 20), -1)
+        sideways = cv2.rotate(upright, cv2.ROTATE_90_CLOCKWISE)
+        restored, rot_deg = rotate_image_if_needed(sideways)
+        loop_rep = detect_repetition_loop_deterministic("\n".join(["Father Name"] * 6))
+
+        decision_gate_ok = (
+            kruti.mojibake_rescued
+            and kruti.needs_ocr
+            and blank_res.blank_skipped
+            and rot_deg in (90, 270)
+            and restored.shape[1] > restored.shape[0]
+            and loop_rep.loop_detected
+        )
+
+        rec_rep = reconcile_multi_page_serial_records(
+            [
+                {
+                    "page": 1,
+                    "records": [
+                        {"serial_no": s, "name": f"मतदाता {s}", "id_no": f"ABC1Z34O{s:02d}"}
+                        for s in range(1, 15)
+                    ],
+                },
+                {
+                    "page": 2,
+                    "records": [
+                        {"serial_no": s, "name": "=CMD|'/c calc'!A0", "id_no": "0KEPDS429N"}
+                        for s in range(16, 21)
+                    ],
+                },
+            ]
+        )
+        reconcile_api_ok = False
+        app = create_app(runtime=build_mock_runtime())
+        with TestClient(app) as client:
+            bad = client.post(
+                "/v1/documents/reconcile-batch",
+                json={"pages": [{"page": 1, "records": [{"serial_no": 1, "name": "Test"}]}]},
+                headers={"Origin": "https://evil.example"},
+            )
+            good = client.post(
+                "/v1/documents/reconcile-batch",
+                json={
+                    "pages": [
+                        {
+                            "page": 1,
+                            "records": [
+                                {
+                                    "serial_no": 1,
+                                    "name": "रमेश",
+                                    "id_no": "ABC1Z34O01",
+                                    "gender": "पु०",
+                                },
+                                {
+                                    "serial_no": 3,
+                                    "name": "सीता",
+                                    "id_no": "0KEPDS429N",
+                                    "gender": "महिला",
+                                },
+                            ],
+                        }
+                    ]
+                },
+                headers={"Origin": "https://vaanisetu.pages.dev"},
+            )
+            reconcile_api_ok = (
+                bad.status_code == 403
+                and good.status_code == 200
+                and good.json().get("bytes_stored_on_disk") == 0
+                and [m["serial_no"] for m in good.json().get("missing_serials", [])] == [2]
+                and [m["serial_no"] for m in rec_rep["missing_serials"]] == [15]
+                and "'=CMD" in rec_rep["csv"]
+            )
+
+        web_root = self.repo_root / "web_platform"
+        manifest_path = web_root / "public" / "assets" / "phase3_pack_manifest.json"
+        mcp_path = self.repo_root / "packages" / "vaanisetu-mcp" / "src" / "server.mjs"
+        worker_path = self.repo_root / "deploy" / "cf_worker_gateway" / "src" / "index.js"
+        manifest_doc = json.loads(manifest_path.read_text(encoding="utf-8"))
+        manifest_raw = json.dumps(manifest_doc)
+
+        surface_leak_targets = [
+            manifest_path,
+            worker_path,
+            web_root / "public" / "llms.txt",
+            web_root / "functions" / "_middleware.js",
+            web_root / "src" / "pages" / "DevelopersPage.tsx",
+            web_root / "src" / "components" / "SdkQuickstart.tsx",
+            web_root / "src" / "components" / "Navbar.tsx",
+            web_root / "src" / "components" / "Footer.tsx",
+        ]
+        leaked_surfaces = [
+            str(p.relative_to(self.repo_root))
+            for p in surface_leak_targets
+            if FORBIDDEN_PUBLIC_LEAK_RE.search(p.read_text(encoding="utf-8", errors="ignore"))
+        ]
+        mcp_non_loopback = "\n".join(
+            ln
+            for ln in mcp_path.read_text(encoding="utf-8", errors="ignore").splitlines()
+            if "DEFAULT_LOCAL_API_URL" not in ln
+        )
+        if FORBIDDEN_PUBLIC_LEAK_RE.search(mcp_non_loopback):
+            leaked_surfaces.append(str(mcp_path.relative_to(self.repo_root)))
+        internal_chatter_re = re.compile(
+            r"trycloudflare|127\.0\.0\.1:8000|26-gate|27-gate|gate\s*19|o\(1\)\s*hot\s*paths",
+            re.IGNORECASE,
+        )
+        chatter_hits = [
+            str(p.relative_to(self.repo_root))
+            for p in surface_leak_targets[2:]
+            if internal_chatter_re.search(p.read_text(encoding="utf-8", errors="ignore"))
+        ]
+        footer_txt = (web_root / "src" / "components" / "Footer.tsx").read_text(encoding="utf-8")
+        surface_stealth_ok = (
+            len(manifest_doc.get("packs", [])) == 17
+            and "ai4bharat" not in manifest_raw.lower()
+            and not leaked_surfaces
+            and not chatter_hits
+            and "v2.8.0-web" in footer_txt
+        )
+
+        doc_page_txt = (
+            web_root / "src" / "pages" / "DocumentAiPage.tsx"
+        ).read_text(encoding="utf-8")
+        voice_page_txt = (
+            web_root / "src" / "pages" / "VoiceAgentsPage.tsx"
+        ).read_text(encoding="utf-8")
+        usecases_txt = (
+            web_root / "src" / "pages" / "UseCasesPage.tsx"
+        ).read_text(encoding="utf-8")
+        glasses_txt = (
+            web_root / "src" / "components" / "smartframe" / "SmartGlasses3DFrame.tsx"
+        ).read_text(encoding="utf-8")
+        usecase_ui_ok = (
+            "ElectoralRollReconcilerCard" in doc_page_txt
+            and "prefill_name" in voice_page_txt
+            and "VerticalLiveSandbox" in usecases_txt
+            and "smart-glasses-scan-beam" in glasses_txt
+        )
+
+        passed = all((decision_gate_ok, reconcile_api_ok, surface_stealth_ok, usecase_ui_ok))
+        leak_total = len(leaked_surfaces) + len(chatter_hits)
+        return GateResult(
+            gate_id="gate_27",
+            name="Vaani-Verify™ Decision Gate, Roll Reconciler & Full-Surface Stealth",
+            passed=passed,
+            duration_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+            summary=(
+                f"decision_gate={decision_gate_ok}, reconcile_api={reconcile_api_ok}, "
+                f"surface_stealth={surface_stealth_ok} (leaks={leak_total}), "
+                f"usecase_ui={usecase_ui_ok}"
+            ),
+            details={
+                "decision_gate_ok": decision_gate_ok,
+                "reconcile_api_ok": reconcile_api_ok,
+                "surface_stealth_ok": surface_stealth_ok,
+                "usecase_ui_ok": usecase_ui_ok,
+                "leaked_surfaces": leaked_surfaces,
+                "chatter_hits": chatter_hits,
+            },
+        )
+
 
 def build_cli_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Run VaaniSetu Google-grade 26-gate evaluation & security harness."
+        description="Run VaaniSetu Google-grade 27-gate evaluation & security harness."
     )
     parser.add_argument("--mode", choices=["local", "live"], default="local")
     parser.add_argument("--backend-url", default="")

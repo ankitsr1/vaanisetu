@@ -25,6 +25,6 @@
 - `/use-cases` · `/use-cases/bfsi` · `/use-cases/recruitment` · `/use-cases/ecommerce` · `/use-cases/logistics` · `/use-cases/customer-support` · `/use-cases/bpo` — Indian Vertical Playbooks
 - `/partners` — White-Label Sovereign Voice Partner Program & Margin Estimator
 - `/pricing` — Zero-COGS Sovereign & Enterprise Deployment Tiers
-- `/developers` — Branded REST / WebSocket APIs (`vaani-pulse-v2`, `vaani-bridge-v2`, `vaani-voice-hd`, `vaani-vision-v2`), 11-Tool `vaanisetu-mcp` & 26-Gate Eval Harness
+- `/developers` — Branded REST / WebSocket APIs (`vaani-pulse-v2`, `vaani-bridge-v2`, `vaani-voice-hd`, `vaani-vision-v2`) & 11-Tool `vaanisetu-mcp` (Zero-Disk RAM Architecture)
 - `/security` — Sovereign Privacy, Zero-Disk Audio & ISO 27001 / NIST AI RMF Posture
 - `/llms.txt` — Machine-readable platform summary
