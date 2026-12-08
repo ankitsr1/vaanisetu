@@ -11,6 +11,8 @@ import { SmartFrameAnalysisResponse, SmartFrameAnchor } from '../../lib/apiClien
 import {
   buildSmartFramePreviewResult,
   captureVideoOrCanvasBlob,
+  resolveHudSubtitleSrcLang,
+  sendHudPose6DofFrame,
 } from './smartFrameHudHelpers';
 
 interface UseHudControllerArgs {
@@ -35,6 +37,7 @@ export function useSmartFrameHudController({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const hudWsRef = useRef<WebSocket | null>(null);
+  const lastPoseSentAtRef = useRef(0);
 
   const [cameraActive, setCameraActive] = useState(false);
   const [wsConnected, setWsConnected] = useState(false);
@@ -243,14 +246,7 @@ export function useSmartFrameHudController({
   };
 
   const triggerSubtitleTurn = () => {
-    const srcLangForWs =
-      targetLang.trim().toLowerCase() === 'en'
-        ? scenario.spokenIndicSourceForEn.langTag.startsWith('Telugu')
-          ? 'te'
-          : scenario.spokenIndicSourceForEn.langTag.startsWith('Tamil')
-            ? 'ta'
-            : 'hi'
-        : 'en';
+    const srcLangForWs = resolveHudSubtitleSrcLang(targetLang, scenario);
     if (wsConnected && hudWsRef.current?.readyState === WebSocket.OPEN) {
       hudWsRef.current.send(
         JSON.stringify({
@@ -273,6 +269,14 @@ export function useSmartFrameHudController({
     onPushSyncLog('Q-Translate AI', `Simulated Q-Translate turn -> ${langLabel}`);
   };
 
+  const sendPose6Dof = useCallback((pose: { yaw: number; pitch: number; roll: number }) => {
+    const now = performance.now();
+    if (now - lastPoseSentAtRef.current < 50) return;
+    if (sendHudPose6DofFrame(hudWsRef.current, pose)) {
+      lastPoseSentAtRef.current = now;
+    }
+  }, []);
+
   return {
     videoRef,
     canvasRef,
@@ -286,5 +290,6 @@ export function useSmartFrameHudController({
     toggleHudSocket,
     handleScanFrame,
     triggerSubtitleTurn,
+    sendPose6Dof,
   };
 }

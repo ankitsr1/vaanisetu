@@ -6,6 +6,8 @@ import { SmartFrameAnalysisResponse, SmartFrameAnchor } from '../../lib/apiClien
 import { usePlatform } from '../../context/usePlatform';
 import { SmartFrameScenarioStrip } from './SmartFramePillarTabs';
 import { SmartGlasses3DFrame } from './SmartGlasses3DFrame';
+import { Hardware6DofSimulatorSection } from './Hardware6DofSimulatorSection';
+import { Pose6Dof } from './SmartGlassesWebGLRig';
 import { useSmartFrameHudController } from './useSmartFrameHudController';
 
 interface ArHudViewportProps {
@@ -31,7 +33,8 @@ export const ArHudViewport: React.FC<ArHudViewportProps> = ({
   onPushSyncLog,
   showDevControls = false,
 }) => {
-  const { use3D } = usePlatform();
+  const { use3D, theme } = usePlatform();
+  const [pose, setPose] = useState<Pose6Dof>({ yaw: 0, pitch: 0, roll: 0 });
   const [layers, setLayers] = useState({
     subtitles: true,
     signage: true,
@@ -53,6 +56,7 @@ export const ArHudViewport: React.FC<ArHudViewportProps> = ({
     toggleHudSocket,
     handleScanFrame,
     triggerSubtitleTurn,
+    sendPose6Dof,
   } = useSmartFrameHudController({
     scenario,
     targetLang,
@@ -104,43 +108,17 @@ export const ArHudViewport: React.FC<ArHudViewportProps> = ({
           )}
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => void toggleCamera()}
-            data-testid="smart-frame-camera-btn"
-            className="inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-bold transition-[transform,border-color,box-shadow,opacity] hover:opacity-90"
-            style={{
-              backgroundColor: 'var(--bg-subtle)',
-              borderColor: 'var(--border-strong)',
-              color: 'var(--ink-primary)',
-            }}
-          >
+          <button type="button" onClick={() => void toggleCamera()} data-testid="smart-frame-camera-btn" className="inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-bold transition-[transform,border-color,box-shadow,opacity] hover:opacity-90" style={{ backgroundColor: 'var(--bg-subtle)', borderColor: 'var(--border-strong)', color: 'var(--ink-primary)' }}>
             {cameraActive ? <CameraOff className="h-3.5 w-3.5 text-rose-500" /> : <Camera className="h-3.5 w-3.5" style={{ color: 'var(--brand-blue)' }} />}
             {cameraActive ? 'Pause Camera' : 'Enable Camera'}
           </button>
           {showDevControls && (
-            <button
-              type="button"
-              onClick={toggleHudSocket}
-              className="inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-bold transition-[transform,border-color,box-shadow,opacity] hover:opacity-90"
-              style={{
-                backgroundColor: wsConnected ? 'var(--brand-emerald-soft)' : 'var(--bg-subtle)',
-                borderColor: wsConnected ? 'var(--brand-emerald)' : 'var(--border-strong)',
-                color: wsConnected ? 'var(--brand-emerald)' : 'var(--ink-primary)',
-              }}
-            >
+            <button type="button" onClick={toggleHudSocket} className="inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-bold transition-[transform,border-color,box-shadow,opacity] hover:opacity-90" style={{ backgroundColor: wsConnected ? 'var(--brand-emerald-soft)' : 'var(--bg-subtle)', borderColor: wsConnected ? 'var(--brand-emerald)' : 'var(--border-strong)', color: wsConnected ? 'var(--brand-emerald)' : 'var(--ink-primary)' }}>
               <Radio className="h-3.5 w-3.5" style={{ color: wsConnected ? 'var(--brand-emerald)' : 'var(--ink-muted)' }} />
               {wsConnected ? 'WS HUD Connected' : 'Connect WS HUD'}
             </button>
           )}
-          <button
-            type="button"
-            onClick={() => void handleScanFrame()}
-            disabled={analyzing || localScanning}
-            data-testid="smart-frame-scan-btn"
-            className="inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-bold text-white transition-[transform,box-shadow,opacity] hover:opacity-95"
-            style={{ backgroundColor: 'var(--brand-saffron)' }}
-          >
+          <button type="button" onClick={() => void handleScanFrame()} disabled={analyzing || localScanning} data-testid="smart-frame-scan-btn" className="inline-flex items-center gap-1.5 rounded-full px-3.5 py-1.5 text-xs font-bold text-white transition-[transform,box-shadow,opacity] hover:opacity-95" style={{ backgroundColor: 'var(--brand-saffron)' }}>
             <ScanLine className="h-3.5 w-3.5" />
             {analyzing || localScanning ? 'Scanning View...' : "Scan What's In View"}
           </button>
@@ -197,7 +175,14 @@ export const ArHudViewport: React.FC<ArHudViewportProps> = ({
           <video ref={videoRef} muted playsInline className={`h-full w-full object-cover ${cameraActive ? 'block' : 'hidden'}`} />
           <canvas ref={canvasRef} width={960} height={540} className={`h-full w-full object-cover ${cameraActive ? 'hidden' : 'block'}`} />
 
-        {/* Dedicated Top HUD Header Strip — Prevents Collision With Borders or anc_01 */}
+        {/* Dedicated Top HUD + Optical Reticle Parallax Layer */}
+        <div
+          data-testid="ar-hud-reticle-parallax"
+          className="pointer-events-none absolute inset-0 transition-transform duration-150 ease-out"
+          style={{
+            transform: 'translate3d(' + (-pose.yaw * 0.45).toFixed(2) + 'px, ' + (pose.pitch * 0.45).toFixed(2) + 'px, 0) rotate(' + (pose.roll * 0.15).toFixed(2) + 'deg)',
+          }}
+        >
         <div className="pointer-events-none absolute inset-x-4 top-3 flex items-center justify-between gap-2">
           {layers.objects && topDetObj ? (
             <span className="font-mono-tabular inline-flex items-center gap-1.5 rounded-lg border border-cyan-400/50 bg-slate-950/85 px-2.5 py-1 text-[10px] font-bold text-cyan-300 backdrop-blur-sm">
@@ -251,6 +236,7 @@ export const ArHudViewport: React.FC<ArHudViewportProps> = ({
               <div className="indic-safe text-xs font-bold text-slate-50 sm:text-sm">{anc.translated_text}</div>
             </div>
           ))}
+        </div>
 
         {layers.subtitles && (
           <div className="absolute inset-x-3.5 bottom-3 rounded-xl border border-slate-700/80 bg-slate-950/90 px-3.5 py-2 backdrop-blur-md">
@@ -275,6 +261,8 @@ export const ArHudViewport: React.FC<ArHudViewportProps> = ({
         )}
         </div>
       </SmartGlasses3DFrame>
+
+      <Hardware6DofSimulatorSection enable3D={use3D} theme={theme} scanning={wsConnected || localScanning} pose={pose} onPoseChange={(next) => { setPose(next); sendPose6Dof(next); }} />
     </div>
   );
 };

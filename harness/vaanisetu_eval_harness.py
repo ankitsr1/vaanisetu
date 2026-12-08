@@ -2639,7 +2639,7 @@ class VaaniSetuEvalHarness:
         single_origin_ci_ok = (
             "DEFAULT_PUBLIC_API_HTTP" in origin_ts
             and "DEFAULT_PUBLIC_API_ORIGIN" in mcp_js
-            and "112+ Widget/Unit Tests" in ci_yml
+            and "119+ Widget/Unit Tests" in ci_yml
             and bool(re.search(r"(?:2[1-9]|3\d)-Gate", ci_yml))
             and qr_ts.is_file()
             and bridge_tsx.is_file()

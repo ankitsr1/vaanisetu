@@ -27,6 +27,7 @@ import { buildQrMatrix, buildQrSvgPath } from '../lib/qrSvg';
 import { DEFAULT_PUBLIC_API_HTTP, DEFAULT_PUBLIC_API_WS } from '../lib/runtimeOrigin';
 import { DocProcessingProgressBar } from '../components/doc/DocProcessingProgressBar';
 import { measureWarmHealthRtt, parseServerTimingMs } from '../lib/rttProbe';
+import { SmartGlassesWebGLRig } from '../components/smartframe/SmartGlassesWebGLRig';
 
 function renderAt(path: string) {
   return render(
@@ -1840,5 +1841,44 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.2.0-web)', () => {
 
     expect(seen).toEqual(['stage', 'complete']);
     expect(cancelSpy).not.toHaveBeenCalled();
+  });
+
+  it('renders SmartGlassesWebGLRig with 6-DoF pose sync, Center reset, and crisp 3D: Lite fallback', async () => {
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const onPoseChange = vi.fn();
+
+    // 1. Direct SmartGlassesWebGLRig with enable3D={false} -> crisp 3D: Lite card + interactive Yaw & Center reset
+    const { unmount: unmountLite } = render(
+      <SmartGlassesWebGLRig enable3D={false} theme="dark" scanning onPoseChange={onPoseChange} />,
+    );
+    const rig = screen.getByTestId('smart-glasses-webgl-rig');
+    expect(rig).toBeInTheDocument();
+    expect(screen.getByTestId('smart-glasses-lite-fallback').textContent).toContain('3D: Lite');
+
+    const yawSlider = screen.getByLabelText('Yaw (Left/Right)') as HTMLInputElement;
+    fireEvent.change(yawSlider, { target: { value: '18' } });
+    expect(onPoseChange).toHaveBeenCalledWith({ yaw: 18, pitch: 0, roll: 0 });
+
+    fireEvent.click(screen.getByTestId('webgl-pose-center-btn'));
+    expect(onPoseChange).toHaveBeenLastCalledWith({ yaw: 0, pitch: 0, roll: 0 });
+    unmountLite();
+
+    // 2. Mounted inside /products/smart-frame?pillar=q-ar-nexus -> collapsible toggle & HUD reticle parallax
+    const { unmount: unmountNexus } = renderAt('/products/smart-frame?pillar=q-ar-nexus');
+    const toggleBtn = await screen.findByTestId('toggle-hardware-6dof-btn');
+    fireEvent.click(toggleBtn);
+    expect(await screen.findByTestId('smart-glasses-webgl-rig')).toBeInTheDocument();
+
+    const nexusYaw = screen.getByLabelText('Yaw (Left/Right)') as HTMLInputElement;
+    fireEvent.change(nexusYaw, { target: { value: '20' } });
+    const reticle = screen.getByTestId('ar-hud-reticle-parallax');
+    expect(reticle.getAttribute('style')).toContain('translate3d(-9.00px');
+
+    fireEvent.click(screen.getByTestId('webgl-pose-center-btn'));
+    expect(reticle.getAttribute('style')).toContain('translate3d(0.00px');
+    unmountNexus();
+
+    expect(errSpy).not.toHaveBeenCalled();
+    errSpy.mockRestore();
   });
 });

@@ -261,3 +261,20 @@ export function buildSmartFramePreviewResult(
     },
   };
 }
+
+export function resolveHudSubtitleSrcLang(targetLang: string, scenario: SmartFrameScenarioSpec): string {
+  if (targetLang.trim().toLowerCase() !== 'en') return 'en';
+  const tag = scenario.spokenIndicSourceForEn.langTag;
+  if (tag.startsWith('Telugu')) return 'te';
+  if (tag.startsWith('Tamil')) return 'ta';
+  return 'hi';
+}
+
+export function sendHudPose6DofFrame(
+  ws: WebSocket | null,
+  pose: { yaw: number; pitch: number; roll: number },
+): boolean {
+  if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+  ws.send(JSON.stringify({ type: 'pose_6dof', yaw: pose.yaw, pitch: pose.pitch, roll: pose.roll }));
+  return true;
+}
