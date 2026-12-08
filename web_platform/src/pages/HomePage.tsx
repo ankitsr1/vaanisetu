@@ -92,7 +92,7 @@ export const HomePage: React.FC = () => {
                 setLiveTurn((prev) => ({
                   src: prev?.src || '',
                   tgt: String(msg.text || ''),
-                  meta: `Translated via Own CT2 INT8 (${String(msg.mt_ms || 0)} ms)`,
+                  meta: `Translated via Vaani-Bridge™ MT (${String(msg.mt_ms || 0)} ms)`,
                 }));
               } else if (msg.type === 'metrics') {
                 setLiveTurn((prev) =>
@@ -136,7 +136,7 @@ export const HomePage: React.FC = () => {
         });
         setListening(true);
         setWaveState('listening');
-        toast('Listening live via RTX GPU · Speak in any Indian language');
+        toast('Listening live via VaaniSetu Sovereign GPU · Speak in any Indian language');
         return;
       } catch (err) {
         audio.stopMicCapture();

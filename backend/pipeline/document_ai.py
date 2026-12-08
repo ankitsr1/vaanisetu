@@ -1669,8 +1669,8 @@ def _route_openai_vlm_endpoint(
     base_payload: dict[str, Any] = {
         "model": model_id,
         "temperature": 0.0,
-        "max_tokens": 384,
-        "keep_alive": "10m",
+        "max_tokens": 220,
+        "keep_alive": "30m",
         "messages": [
             {
                 "role": "user",

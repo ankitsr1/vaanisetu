@@ -34,7 +34,7 @@ export const SdkQuickstart: React.FC = () => {
         label: 'Smart AI Frame (AR HUD)',
         code: `import httpx
 
-# Q-Vision AI (Apache-2.0 OpenCV + RapidOCR CUDA) + Q-Translate AI + Q-AR Nexus (0 B Disk, 0 AGPL)
+# Q-Vision AI (Apache-2.0 Vaani-Vision™ Edge) + Q-Translate AI + Q-AR Nexus (0 B Disk, 0 AGPL)
 with open("station_signage.jpg", "rb") as img:
     hud = httpx.post(
         "${apiBase}/api/v1/smart-frame/analyze-frame",
@@ -64,7 +64,7 @@ const ws = new WebSocket("${wsBase}/v1/s2s/stream?target_lang=ta&asr_mode=transl
 ws.binaryType = "arraybuffer";
 ws.onmessage = (ev) => {
   if (typeof ev.data === "string") console.log("Stage telemetry:", JSON.parse(ev.data));
-  else playPcm24kChunk(ev.data); // 24 kHz streaming Mithi TTS audio
+  else playPcm24kChunk(ev.data); // 24 kHz streaming Vaani-Voice™ HD audio
 };`,
       },
       curl: {

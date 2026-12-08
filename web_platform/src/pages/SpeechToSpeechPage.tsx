@@ -440,10 +440,10 @@ export const SpeechToSpeechPage: React.FC = () => {
       {showWaterfall && (
         <div className="mb-6 grid grid-cols-2 gap-3 sm:grid-cols-4">
           {[
-            ['1. Silero VAD', 'Ready'],
-            ['2. Auto-LID + ASR', stageStats.asr],
-            ['3. CT2 22×22 MT', stageStats.mt],
-            ['4. 24 kHz TTS', stageStats.tts],
+            ['1. Vaani-VAD™', 'Ready'],
+            ['2. Vaani-Pulse™ LID', stageStats.asr],
+            ['3. Vaani-Bridge™ MT', stageStats.mt],
+            ['4. Vaani-Voice™ HD', stageStats.tts],
           ].map(([label, val], idx) => (
             <div
               key={label}

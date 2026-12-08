@@ -50,6 +50,7 @@ from backend.security.guard import (
     SessionAdmissionGuard,
     SlidingWindowRateLimiter,
 )
+from backend.security.ip_stealth import sanitize_public_payload, sanitize_public_text
 from backend.storage.category_store import DocumentCategoryStore
 
 logger = logging.getLogger(__name__)
@@ -122,33 +123,21 @@ def create_smart_frame_router(
 
     @router.get("/capabilities")
     async def smart_frame_capabilities() -> dict[str, Any]:
-        return {
-            "brand": "Smart AI Frame (Q-Translate AI · Q-Vision AI · Q-AR Nexus)",
-            "pillars": ["Q-Translate AI", "Q-Vision AI", "Q-AR Nexus"],
-            "detector": resolve_vision_detector_info(),
-            "scenarios": list(SMART_FRAME_SCENARIOS),
-            "languages": len(resolver.list_languages()),
-            "bytes_stored_on_disk": 0,
-            "dpdp_pii_redaction": True,
-            "third_party_ai_proxies": 0,
-            "agpl_engines": 0,
-            "max_frame_bytes": MAX_QVISION_UPLOAD_BYTES,
-            "ws_frame_cap_bytes": MAX_WS_HUD_FRAME_BYTES,
-            "hardware_profiles": [
-                {
-                    "id": "rtx_local",
-                    "name": "Local RTX GPU Node (Live Verified)",
-                    "status": "active",
-                    "notes": "Direct CUDA RapidOCR + IndicTrans2 CT2 INT8 + Mithi 24 kHz TTS",
-                },
-                {
-                    "id": "jetson_orin_nx",
-                    "name": "NVIDIA Jetson Orin / Xavier NX (Target Spec)",
-                    "status": "target_spec",
-                    "notes": "< 100 ms edge VAD/detector preprocessing + gRPC/WS neural handoff",
-                },
-            ],
-        }
+        return sanitize_public_payload(
+            {
+                "brand": "Smart AI Frame (Q-Translate AI · Q-Vision AI · Q-AR Nexus)",
+                "pillars": ["Q-Translate AI", "Q-Vision AI", "Q-AR Nexus"],
+                "detector": resolve_vision_detector_info(),
+                "scenarios": list(SMART_FRAME_SCENARIOS),
+                "languages": len(resolver.list_languages()),
+                "bytes_stored_on_disk": 0,
+                "dpdp_pii_redaction": True,
+                "third_party_ai_proxies": 0,
+                "agpl_engines": 0,
+                "max_frame_bytes": MAX_QVISION_UPLOAD_BYTES,
+                "ws_frame_cap_bytes": MAX_WS_HUD_FRAME_BYTES,
+            }
+        )
 
     @router.post("/analyze-frame")
     async def analyze_frame_endpoint(
@@ -197,7 +186,7 @@ def create_smart_frame_router(
                 out = await asyncio.to_thread(_run_frame)
             gateway.registry.record_call("vision_q_vision_edge", out["stage_ms"]["ocr_ms"])
             gateway.registry.record_call("ar_nexus_fusion", out["stage_ms"]["total_ms"])
-            return out
+            return sanitize_public_payload(out)
         except SmartFrameValidationError as exc:
             raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
         except ValueError as exc:
@@ -253,7 +242,7 @@ def create_smart_frame_router(
                 ev_payload: dict[str, Any] = {
                     "stage": stage_name,
                     "percent": int(pct),
-                    "message": msg,
+                    "message": sanitize_public_text(msg),
                     "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
                 }
                 if dur_ms is not None:
@@ -289,17 +278,18 @@ def create_smart_frame_router(
                     gateway.registry.record_call(
                         "ar_nexus_fusion", out["stage_ms"]["total_ms"]
                     )
+                    pub_out = sanitize_public_payload(out)
                     loop.call_soon_threadsafe(
                         queue.put_nowait,
                         (
                             "complete",
                             {
-                                **out,
+                                **pub_out,
                                 "stage": "completed",
                                 "percent": 100,
                                 "message": "Extraction complete · Clean Output Ready",
                                 "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
-                                "result": out,
+                                "result": pub_out,
                             },
                         ),
                     )

@@ -844,7 +844,7 @@ export function buildPreviewPillarOutput(
           ? sample.translatedTa
           : sample.translatedHi;
     return {
-      banner: `Batch Translate → ${langName} (${targetLang}) · Own IndicTrans2 1B CT2 INT8`,
+      banner: `Batch Translate → ${langName} (${targetLang}) · Vaani-Bridge™ Neural MT`,
       mdOut: translatedPreview,
       fields: activeFields,
     };

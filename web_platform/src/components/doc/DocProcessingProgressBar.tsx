@@ -69,7 +69,7 @@ const STAGES: Array<{
     id: 'vlm_verify',
     label: 'VLM Smart Verify',
     targetPct: 88,
-    defaultDetail: 'Cross-checked low-confidence fields with glm-ocr:q8_0 consensus.',
+    defaultDetail: 'Cross-checked low-confidence fields with Vaani-Vision™ Pro consensus.',
     Icon: Cpu,
   },
   {

@@ -118,10 +118,10 @@ export const DocStructuredExtractCard: React.FC<DocStructuredExtractProps> = ({
           <div className="flex items-start gap-2.5">
             <Cpu className="mt-0.5 h-5 w-5 shrink-0" style={{ color: 'var(--brand-saffron)' }} />
             <div>
-              <div className="font-bold">Laptop RTX 4060 GPU Server Is Offline</div>
+              <div className="font-bold">VaaniSetu Sovereign GPU Engine Is Offline</div>
               <p className="text-xs" style={{ color: 'var(--ink-secondary)' }}>
                 {gpuMessage ||
-                  'Live GLM-OCR and 15–30 DPI auto-crop extraction require your RTX 4060 daemon. Start start_vaanisetu_gpu.bat and click Retry.'}
+                  'Live Vaani-Vision™ Pro and 15–30 DPI auto-crop extraction require your Sovereign GPU server. Click Retry Link when online.'}
               </p>
             </div>
           </div>
@@ -262,7 +262,7 @@ export const DocStructuredExtractCard: React.FC<DocStructuredExtractProps> = ({
             </dl>
           ) : (
             <p className="text-sm text-[var(--ink-muted)]">
-              No reliable fields extracted yet. Upload a document or retry with the RTX GPU online.
+              No reliable fields extracted yet. Upload a document or retry with the Sovereign GPU online.
             </p>
           ))}
 

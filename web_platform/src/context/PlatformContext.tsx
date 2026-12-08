@@ -167,7 +167,7 @@ export const PlatformProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         toast(
           resolved
             ? `Synced with live VaaniSetu GPU (${resolved.rttMs} ms)`
-            : 'Interactive Preview Mode active — start RTX demo script to connect live GPU',
+            : 'Interactive Preview Mode active — connect live GPU node to unlock real-time streaming',
         );
       }
       return resolved;

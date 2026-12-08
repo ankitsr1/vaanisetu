@@ -197,9 +197,9 @@ def tighten_colored_card_crop(image: np.ndarray) -> tuple[np.ndarray, bool]:
     aspect = bw / float(max(1, bh))
 
     # Standard ID card aspect ratio sits around 1.15..2.20 (landscape card inside larger photo)
-    if 0.18 <= area_ratio <= 0.85 and 1.15 <= aspect <= 2.20 and bw >= 180 and bh >= 110:
-        pad_x = max(10, int(bw * 0.03))
-        pad_y = max(10, int(bh * 0.03))
+    if 0.15 <= area_ratio <= 0.90 and 1.15 <= aspect <= 2.25 and bw >= 180 and bh >= 110:
+        pad_x = max(6, int(bw * 0.015))
+        pad_y = max(6, int(bh * 0.015))
         x0, y0 = max(0, x - pad_x), max(0, y - pad_y)
         x1, y1 = min(w, x + bw + pad_x), min(h, y + bh + pad_y)
         return image[y0:y1, x0:x1], True

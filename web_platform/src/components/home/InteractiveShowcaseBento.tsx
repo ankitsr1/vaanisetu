@@ -72,7 +72,7 @@ export const InteractiveShowcaseBento: React.FC<InteractiveShowcaseBentoProps> =
         >
           <div className="flex items-center justify-between">
             <span className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500/12 px-2.5 py-1 font-mono text-xs font-bold text-emerald-700 dark:text-emerald-400">
-              <FileSearch className="h-3.5 w-3.5" /> 5 PILLARS · GLM-OCR
+              <FileSearch className="h-3.5 w-3.5" /> 5 PILLARS · VAANI-VISION™
             </span>
             <ArrowUpRight className="h-5 w-5 text-slate-400 transition group-hover:text-emerald-500" />
           </div>
@@ -161,8 +161,8 @@ export const InteractiveShowcaseBento: React.FC<InteractiveShowcaseBentoProps> =
           </h3>
           <p className="mt-1.5 text-sm text-slate-600 dark:text-slate-300">
             {airplaneMode
-              ? 'Running 100% on-device: 0.00% CT2 INT8 drop · 0.17–0.26 CPU RTF (4–6× real-time) · ₹0 server cost.'
-              : 'Bursting to VaaniSetu RTX / Scale-to-Zero L4 GPU for full 22-language flagship fidelity.'}
+              ? 'Running 100% on-device: 0.00% INT8 accuracy drop · 0.17–0.26 CPU RTF (4–6× real-time) · ₹0 server cost.'
+              : 'Bursting to VaaniSetu Sovereign GPU / Scale-to-Zero L4 for full 22-language flagship fidelity.'}
           </p>
           <div className="mt-4 flex flex-wrap items-center justify-between gap-2 text-xs font-semibold">
             <span className="font-mono text-emerald-600 dark:text-emerald-400">

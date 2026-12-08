@@ -284,11 +284,14 @@ def auto_crop_document_card(image: np.ndarray) -> AutoCropResult:
     cropped = image[y0:y1, x0:x1]
     ch, cw = cropped.shape[:2]
 
-    # Step 2: Strip bottom camera watermark bar (e.g., "REDMI NOTE 5 PRO") if inside dark edge
-    if letterbox_trimmed and ch > 200:
+    # Step 2: Strip bottom camera watermark bar (e.g., phone brand footer) if inside dark edge
+    if ch > 200:
         sub_gray = cv2.cvtColor(cropped, cv2.COLOR_BGR2GRAY) if cropped.ndim == 3 else cropped
         bottom_band = sub_gray[int(ch * 0.88) :, :]
-        if bottom_band.mean() < 65.0:
+        dark_watermark = bottom_band.mean() < 55.0 or (
+            letterbox_trimmed and bottom_band.mean() < 65.0
+        )
+        if dark_watermark:
             cropped = cropped[: int(ch * 0.90), :]
             ch, cw = cropped.shape[:2]
 
@@ -334,10 +337,10 @@ def auto_crop_document_card(image: np.ndarray) -> AutoCropResult:
 def prepare_low_dpi_image(
     image: np.ndarray,
     declared_dpi: float | None = None,
-    target_min_width: int = 1360,
+    target_min_width: int = 1280,
     enable_auto_crop: bool = True,
 ) -> LowDpiPrepResult:
-    """Auto-crop screenshot borders first, then upscale & sharpen 15-30 DPI / blurry images."""
+    """Auto-crop screenshot borders first, then upscale & sharpen 15-30 DPI / blurry images fast."""
     crop_res = (
         auto_crop_document_card(image)
         if enable_auto_crop
@@ -365,9 +368,17 @@ def prepare_low_dpi_image(
         # Do not misclassify tiny blank/uniform cards (< 140px handled separately by low-DPI branch)
         is_blurry = 1.0 < lap_var < 55.0 and longest >= 140
 
-    if not is_low_dpi and not is_blurry:
+    # Skip upscaling when an already-cropped card is >= 900px wide to avoid 3.0 MP CPU stalls
+    skip_upscale_cropped = crop_res.was_cropped and w >= 900
+
+    if skip_upscale_cropped or (not is_low_dpi and not is_blurry):
+        enhanced_work = work_img
+        if skip_upscale_cropped and is_blurry and _CV2_AVAILABLE and cv2 is not None:
+            denoised_fast = cv2.bilateralFilter(work_img, 5, 35, 35)
+            blur_g = cv2.GaussianBlur(denoised_fast, (0, 0), sigmaX=1.0)
+            enhanced_work = cv2.addWeighted(denoised_fast, 1.35, blur_g, -0.35, 0)
         return LowDpiPrepResult(
-            image=work_img,
+            image=enhanced_work,
             original_width=w,
             original_height=h,
             estimated_dpi=max(inferred_dpi, 72),
@@ -378,20 +389,33 @@ def prepare_low_dpi_image(
             quality_note=crop_res.crop_note,
         )
 
+    capped_target = min(max(640, target_min_width), 1280)
     base_scale = 1.5 if (is_blurry and not is_low_dpi) else 2.0
-    scale = min(6.0, max(base_scale, target_min_width / max(1, longest)))
+    scale = min(6.0, max(base_scale, capped_target / max(1, longest)))
+    if longest * scale > 1280 and scale > 2.0:
+        scale = max(2.0, 1280.0 / max(1, longest))
     new_w, new_h = int(round(w * scale)), int(round(h * scale))
     if _CV2_AVAILABLE and cv2 is not None:
         upscaled = cv2.resize(work_img, (new_w, new_h), interpolation=cv2.INTER_LANCZOS4)
+        pixel_count = new_w * new_h
         if upscaled.ndim == 3 and upscaled.shape[2] == 3:
-            denoised = cv2.fastNlMeansDenoisingColored(upscaled, None, 5, 5, 7, 15)
+            # Use O(N) edge-preserving bilateral filter on > 600px bitmaps (15x faster than NLM)
+            denoised = (
+                cv2.bilateralFilter(upscaled, 5, 35, 35)
+                if pixel_count > 360_000
+                else cv2.fastNlMeansDenoisingColored(upscaled, None, 5, 5, 7, 15)
+            )
             lab = cv2.cvtColor(denoised, cv2.COLOR_BGR2LAB)
             l_ch, a_ch, b_ch = cv2.split(lab)
             clahe = cv2.createCLAHE(clipLimit=1.9, tileGridSize=(8, 8))
             l_eq = clahe.apply(l_ch)
             enhanced = cv2.cvtColor(cv2.merge((l_eq, a_ch, b_ch)), cv2.COLOR_LAB2BGR)
         else:
-            enhanced = cv2.fastNlMeansDenoising(upscaled, None, 5, 7, 15)
+            enhanced = (
+                cv2.bilateralFilter(upscaled, 5, 35, 35)
+                if pixel_count > 360_000
+                else cv2.fastNlMeansDenoising(upscaled, None, 5, 7, 15)
+            )
         blurred = cv2.GaussianBlur(enhanced, (0, 0), sigmaX=1.15)
         sharpened = cv2.addWeighted(enhanced, 1.50, blurred, -0.50, 0)
     else:  # pragma: no cover - Pillow fallback

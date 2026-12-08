@@ -266,10 +266,10 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.2.0-web)', () => {
     unmount();
   });
 
-  it('verifies v2.6 release badge in footer, navbar banner & 4-Task Home Quick Launcher', async () => {
+  it('verifies v2.7 release badge in footer, navbar banner & 4-Task Home Quick Launcher', async () => {
     const { unmount } = renderAt('/');
-    expect(screen.getByText(/VaaniSetu Sovereign Stack v2\.6/i)).toBeInTheDocument();
-    expect(screen.getByText(/v2\.6\.0-web/i)).toBeInTheDocument();
+    expect(screen.getByText(/VaaniSetu Sovereign Stack v2\.7/i)).toBeInTheDocument();
+    expect(screen.getByText(/v2\.7\.0-web/i)).toBeInTheDocument();
     const launcher = screen.getByTestId('home-quick-launcher');
     expect(launcher.textContent).toContain('What Would You Like To Do?');
     expect(launcher.textContent).toContain('Translate Live Speech');
@@ -433,7 +433,7 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.2.0-web)', () => {
 
   it('extracts backend validation_report.checks and image_quality telemetry badges cleanly', () => {
     const badges = extractDocQualityBadges({
-      ocr_engine: 'rapidocr_onnx',
+      ocr_engine: 'Vaani-Vision™ Pro',
       image_quality: { blur_detected: true, auto_enhanced: true, glare_detected: true },
       validation_report: {
         checks: [
@@ -442,7 +442,7 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.2.0-web)', () => {
         ],
       },
     });
-    expect(badges).toContain('Engine: rapidocr_onnx');
+    expect(badges).toContain('Engine: Vaani-Vision™ Pro');
     expect(badges).toContain('Blur Restored ✓');
     expect(badges).toContain('Glare Dewarped ✓');
     expect(badges).toContain('Verhoeff ID ✓');
@@ -704,7 +704,9 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.2.0-web)', () => {
     const useCasesBtn = screen.getByRole('button', { name: /Use Cases/i });
     fireEvent.mouseEnter(useCasesBtn);
     fireEvent.click(useCasesBtn);
-    expect(screen.getByRole('link', { name: /Healthcare OPDs/i })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /BFSI & Collections/i })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /Customer Support & OPD/i })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /Explore Partnership/i })).toBeInTheDocument();
 
     const subtitle = screen.getByText('वाणीसेतु · वाणीसेतुः');
     expect(subtitle.className).toContain('leading-snug');
@@ -1496,7 +1498,7 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.2.0-web)', () => {
       if (url.includes('/v1/documents/process-stream')) {
         const ssePayload = [
           'event: stage\ndata: {"stage":"uploading","percent":16,"message":"Validated image in RAM"}\n\n',
-          'event: stage\ndata: {"stage":"vlm_verify","percent":88,"message":"Running glm-ocr consensus"}\n\n',
+          'event: stage\ndata: {"stage":"vlm_verify","percent":88,"message":"Running Vaani-Vision™ Pro consensus"}\n\n',
           'event: complete\ndata: {"doc_category":"ID_PAN","extracted_data":{"document_type":"e-PAN Card","pan_number":"GKEPD5429N","holder_name":"SURUCHI DAS","father_name":"NANPI DAS","date_of_birth":"01/02/1960"},"missing_fields":[],"clean_plain_text":"Holder Name: SURUCHI DAS\\nFather Name: NANPI DAS","markdown":"SURUCHI DAS"}\n\n',
         ].join('');
         const enc = new TextEncoder().encode(ssePayload);
@@ -1587,7 +1589,7 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.2.0-web)', () => {
     });
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
       callIdx += 1;
-      return new Response(JSON.stringify({ status: 'ok', platform_version: '2.2.0', ollama_warm: true }), {
+      return new Response(JSON.stringify({ status: 'ok', platform_version: '2.7.0', warm_ready: true }), {
         status: 200,
         headers: { 'Server-Timing': 'app;dur=0.35' },
       });
@@ -1600,7 +1602,7 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.2.0-web)', () => {
     expect(warmRes.warmSamplesMs).toEqual([68, 58]);
     expect(warmRes.rttMs).toBe(58);
     expect(warmRes.serverTimingMs).toBe(0.35);
-    expect(warmRes.ollamaWarm).toBe(true);
+    expect(warmRes.warmReady).toBe(true);
 
     fetchSpy.mockRestore();
     perfSpy.mockRestore();
@@ -1627,7 +1629,7 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.2.0-web)', () => {
     expect(screen.getByTestId('doc-progress-stage-vlm_verify').getAttribute('data-stage-state')).toBe('done');
 
     fireEvent.click(screen.getByTestId('doc-progress-stage-vlm_verify'));
-    expect(screen.getByTestId('doc-progress-stage-inspector').textContent).toContain('glm-ocr:q8_0');
+    expect(screen.getByTestId('doc-progress-stage-inspector').textContent).toContain('Vaani-Vision™ Pro');
 
     fireEvent.click(screen.getByTestId('doc-progress-compact-toggle'));
     expect(screen.queryByTestId('doc-progress-stage-vlm_verify')).not.toBeInTheDocument();
@@ -1666,8 +1668,8 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.2.0-web)', () => {
           document_type: 'ID_PAN',
           target_lang: 'en',
           target_language_name: 'Original',
-          ocr_engine: 'rtx_cuda_rapidocr+glm_ocr',
-          gpu_engine_used: 'rtx_cuda_rapidocr+glm_ocr',
+          ocr_engine: 'Vaani-Vision™ Pro',
+          gpu_engine_used: 'Vaani-Vision™ Pro',
           objects: [{ object_id: 'doc_1', label: 'Indian KYC ID Card', confidence: 0.96, bbox: [0.02, 0.02, 0.98, 0.98] }],
           ocr_anchors: [{ anchor_id: 'anc_01', bbox: [0.08, 0.14, 0.92, 0.23], source_text: 'Pan Number: GKEPD5429N', translated_text: 'Pan Number: GKEPD5429N', confidence: 0.96, z_depth_m: 1.4 }],
           spatial_cues: [{ cue_id: 'cue_doc_grounding', severity: 'ok', title: 'Aadhaar / PAN KYC Extraction', detail: 'PAN GKEPD5429N' }],
@@ -1740,5 +1742,38 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.2.0-web)', () => {
 
     fetchSpy.mockRestore();
     unmount();
+  });
+
+  it('renders /partners margin estimator & apply form, 6 /use-cases/:vertical pages, and scrubs internal model leaks across UI', async () => {
+    const leakRe =
+      /rtx\s*4060|rtx_cuda|local_rtx_8gb|glm[-_]?ocr|q8_0|rapidocr|indicconformer|indictrans2|silero|gtcrn|ctranslate2|\bct2\b|rf[-_]?detr|d[-_]?fine|smolvlm|pymupdf|cudaexecutionprovider|vram_gb|\bmithi\b|sherpa|ollama|huggingface\.co/i;
+
+    // 1. Partners page renders margin estimator and validates intake submission
+    const { unmount: unmountPartners } = renderAt('/partners');
+    expect(await screen.findByTestId('partners-page')).toBeInTheDocument();
+    expect(document.body.textContent).toContain('White-Label Sovereign Voice Partner Program');
+    expect(leakRe.test(document.body.textContent || '')).toBe(false);
+    unmountPartners();
+
+    // 2. Vertical deep route /use-cases/bfsi renders specialized playbook
+    const { unmount: unmountBfsi } = renderAt('/use-cases/bfsi');
+    expect(await screen.findByText(/BFSI & Loan Collections/i)).toBeInTheDocument();
+    expect(leakRe.test(document.body.textContent || '')).toBe(false);
+    unmountBfsi();
+
+    // 3. Voice Agents Analytics & Monitoring tabs expose zero leaked model tokens
+    const { unmount: unmountAgents } = renderAt('/products/voice-agents');
+    fireEvent.click(screen.getByRole('button', { name: /4\. Call Analytics/i }));
+    expect(await screen.findByText(/Vaani-VAD™/i)).toBeInTheDocument();
+    expect(screen.getByText(/Vaani-Voice™ HD/i)).toBeInTheDocument();
+    expect(screen.getByTestId('monitoring-autofix-feed')).toBeInTheDocument();
+    expect(leakRe.test(document.body.textContent || '')).toBe(false);
+    unmountAgents();
+
+    // 4. Developers & Edge pages zero model leak check
+    const { unmount: unmountDevs } = renderAt('/developers');
+    expect(await screen.findByText(/vaani-pulse-v2/i)).toBeInTheDocument();
+    expect(leakRe.test(document.body.textContent || '')).toBe(false);
+    unmountDevs();
   });
 });

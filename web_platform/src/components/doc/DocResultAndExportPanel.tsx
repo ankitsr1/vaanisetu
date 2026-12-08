@@ -93,7 +93,7 @@ export const DocResultAndExportPanel: React.FC<DocResultAndExportPanelProps> = (
   const hideLegacyExtractBoxes = pillar === 'extract';
   const gpuOfflineMsg =
     backendStatus === 'connecting'
-      ? 'Connecting to your Laptop RTX 4060 GPU daemon... Live GLM-OCR & 15–30 DPI extraction will unlock once linked.'
+      ? 'Connecting to your VaaniSetu Sovereign GPU engine... Live Vaani-Vision™ Pro & 15–30 DPI extraction will unlock once linked.'
       : undefined;
   return (
   <>

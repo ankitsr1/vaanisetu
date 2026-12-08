@@ -6,7 +6,7 @@ export interface WarmRttResult {
   coldRttMs: number | null;
   warmSamplesMs: number[];
   serverTimingMs: number | null;
-  ollamaWarm: boolean | null;
+  warmReady: boolean | null;
   platformVersion?: string;
 }
 
@@ -26,11 +26,11 @@ async function singleHealthFetch(
   ok: boolean;
   rttMs: number;
   serverTimingMs: number | null;
-  ollamaWarm: boolean | null;
+  warmReady: boolean | null;
   platformVersion?: string;
 }> {
   if (signal?.aborted) {
-    return { ok: false, rttMs: 0, serverTimingMs: null, ollamaWarm: null };
+    return { ok: false, rttMs: 0, serverTimingMs: null, warmReady: null };
   }
   const ctrl = new AbortController();
   const onAbort = () => ctrl.abort();
@@ -47,23 +47,23 @@ async function singleHealthFetch(
       Math.round((typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0),
     );
     if (!resp.ok) {
-      return { ok: false, rttMs: 0, serverTimingMs: null, ollamaWarm: null };
+      return { ok: false, rttMs: 0, serverTimingMs: null, warmReady: null };
     }
     const serverTimingMs = parseServerTimingMs(resp.headers.get('Server-Timing'));
     const body = (await resp.json()) as {
       status?: string;
       platform_version?: string;
-      ollama_warm?: boolean;
+      warm_ready?: boolean;
     };
     return {
       ok: body.status === 'ok',
       rttMs: elapsed,
       serverTimingMs,
-      ollamaWarm: typeof body.ollama_warm === 'boolean' ? body.ollama_warm : null,
+      warmReady: typeof body.warm_ready === 'boolean' ? body.warm_ready : null,
       platformVersion: body.platform_version,
     };
   } catch {
-    return { ok: false, rttMs: 0, serverTimingMs: null, ollamaWarm: null };
+    return { ok: false, rttMs: 0, serverTimingMs: null, warmReady: null };
   } finally {
     globalThis.clearTimeout(timer);
     signal?.removeEventListener('abort', onAbort);
@@ -86,7 +86,7 @@ export async function measureWarmHealthRtt(
       coldRttMs: null,
       warmSamplesMs: [],
       serverTimingMs: null,
-      ollamaWarm: null,
+      warmReady: null,
     };
   }
   const healthUrl = `${httpBase}/health`;
@@ -99,14 +99,14 @@ export async function measureWarmHealthRtt(
       coldRttMs: cold.ok ? cold.rttMs : null,
       warmSamplesMs: [],
       serverTimingMs: cold.serverTimingMs,
-      ollamaWarm: cold.ollamaWarm,
+      warmReady: cold.warmReady,
       platformVersion: cold.platformVersion,
     };
   }
 
   const warmSamples: number[] = [];
   let latestServerTiming = cold.serverTimingMs;
-  let latestOllamaWarm = cold.ollamaWarm;
+  let latestWarmReady = cold.warmReady;
   let latestVersion = cold.platformVersion;
 
   for (let i = 0; i < 2; i += 1) {
@@ -115,7 +115,7 @@ export async function measureWarmHealthRtt(
     if (sample.ok) {
       warmSamples.push(sample.rttMs);
       if (sample.serverTimingMs !== null) latestServerTiming = sample.serverTimingMs;
-      if (sample.ollamaWarm !== null) latestOllamaWarm = sample.ollamaWarm;
+      if (sample.warmReady !== null) latestWarmReady = sample.warmReady;
       if (sample.platformVersion) latestVersion = sample.platformVersion;
     }
   }
@@ -127,7 +127,7 @@ export async function measureWarmHealthRtt(
       coldRttMs: cold.ok ? cold.rttMs : null,
       warmSamplesMs: warmSamples,
       serverTimingMs: latestServerTiming,
-      ollamaWarm: latestOllamaWarm,
+      warmReady: latestWarmReady,
       platformVersion: latestVersion,
     };
   }
@@ -139,7 +139,7 @@ export async function measureWarmHealthRtt(
       coldRttMs: cold.rttMs,
       warmSamplesMs: [],
       serverTimingMs: cold.serverTimingMs,
-      ollamaWarm: cold.ollamaWarm,
+      warmReady: cold.warmReady,
       platformVersion: cold.platformVersion,
     };
   }
@@ -150,6 +150,6 @@ export async function measureWarmHealthRtt(
     coldRttMs: null,
     warmSamplesMs: [],
     serverTimingMs: null,
-    ollamaWarm: null,
+    warmReady: null,
   };
 }

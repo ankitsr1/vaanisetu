@@ -3,12 +3,19 @@
   <url><loc>https://vaanisetu.pages.dev/</loc><priority>1.0</priority></url>
   <url><loc>https://vaanisetu.pages.dev/products/speech-to-speech</loc><priority>0.95</priority></url>
   <url><loc>https://vaanisetu.pages.dev/products/document-ai</loc><priority>0.95</priority></url>
-  <url><loc>https://vaanisetu.pages.dev/products/voice-agents</loc><priority>0.9</priority></url>
+  <url><loc>https://vaanisetu.pages.dev/products/voice-agents</loc><priority>0.95</priority></url>
   <url><loc>https://vaanisetu.pages.dev/products/content-studio</loc><priority>0.9</priority></url>
   <url><loc>https://vaanisetu.pages.dev/products/smart-frame</loc><priority>0.95</priority></url>
   <url><loc>https://vaanisetu.pages.dev/products/edge</loc><priority>0.85</priority></url>
-  <url><loc>https://vaanisetu.pages.dev/use-cases</loc><priority>0.85</priority></url>
-  <url><loc>https://vaanisetu.pages.dev/pricing</loc><priority>0.8</priority></url>
+  <url><loc>https://vaanisetu.pages.dev/use-cases</loc><priority>0.9</priority></url>
+  <url><loc>https://vaanisetu.pages.dev/use-cases/bfsi</loc><priority>0.85</priority></url>
+  <url><loc>https://vaanisetu.pages.dev/use-cases/recruitment</loc><priority>0.85</priority></url>
+  <url><loc>https://vaanisetu.pages.dev/use-cases/ecommerce</loc><priority>0.85</priority></url>
+  <url><loc>https://vaanisetu.pages.dev/use-cases/logistics</loc><priority>0.85</priority></url>
+  <url><loc>https://vaanisetu.pages.dev/use-cases/customer-support</loc><priority>0.85</priority></url>
+  <url><loc>https://vaanisetu.pages.dev/use-cases/bpo</loc><priority>0.85</priority></url>
+  <url><loc>https://vaanisetu.pages.dev/partners</loc><priority>0.9</priority></url>
+  <url><loc>https://vaanisetu.pages.dev/pricing</loc><priority>0.85</priority></url>
   <url><loc>https://vaanisetu.pages.dev/developers</loc><priority>0.85</priority></url>
   <url><loc>https://vaanisetu.pages.dev/security</loc><priority>0.85</priority></url>
   <url><loc>https://vaanisetu.pages.dev/llms.txt</loc><priority>0.7</priority></url>

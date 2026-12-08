@@ -135,7 +135,7 @@ export const SmartFrameMeshSidebar: React.FC<SmartFrameMeshSidebarProps> = ({
               <Terminal className="h-3.5 w-3.5" /> AR_COG_SYNC_LOG
             </span>
             <span className="font-mono-tabular text-[10px] font-bold" style={{ color: 'var(--brand-emerald)' }}>
-              {analysis ? 'LIVE RTX TELEMETRY' : 'INTERACTIVE HUD'}
+              {analysis ? 'LIVE GPU TELEMETRY' : 'INTERACTIVE HUD'}
             </span>
           </div>
           <div data-testid="ar-cog-sync-log" className="font-mono-tabular max-h-40 space-y-1.5 overflow-y-auto rounded-xl border p-3 text-[11px]" style={{ backgroundColor: 'var(--bg-subtle)', borderColor: 'var(--border-hairline)' }}>
@@ -243,7 +243,7 @@ export const SmartFrameMeshSidebar: React.FC<SmartFrameMeshSidebarProps> = ({
           <div className="grid grid-cols-2 gap-2">
             <div className="rounded-xl p-2.5" style={{ backgroundColor: 'var(--bg-subtle)' }}>
               <div className="text-[10px] font-bold uppercase" style={{ color: 'var(--ink-muted)' }}>
-                Measured ({analysis ? 'Live RTX' : 'Preview'})
+                Measured ({analysis ? 'Live GPU' : 'Preview'})
               </div>
               <div className="font-mono-tabular mt-1 text-base font-extrabold" style={{ color: 'var(--brand-saffron)' }}>
                 {stages.total_ms} ms

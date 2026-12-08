@@ -478,7 +478,7 @@ export class VaaniApiClient {
 
   private async requestWithSelfHeal(path: string, init: RequestInit = {}, timeoutMs = 25000): Promise<Response> {
     if (!this.httpBase) {
-      throw new Error('Preview mode active — start local RTX server to run live inference.');
+      throw new Error('Preview mode active — connect Sovereign GPU node to run live inference.');
     }
     const headers: Record<string, string> = {
       'X-VaaniSetu-Client-Id': getClientId(),
@@ -1213,6 +1213,108 @@ export class VaaniApiClient {
     speak_answer: boolean;
   }): Promise<SmartFrameMeshResponse> {
     return this.requestJson('/api/v1/smart-frame/agent-mesh', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  }
+
+  async classifyShortReply(
+    text: string,
+    language = 'hi',
+  ): Promise<{
+    matched: boolean;
+    intent: string;
+    canonical_action: string;
+    confidence: number;
+    trai_dnd_action: string;
+    normalization_ms: number;
+  }> {
+    return this.requestJson('/api/v1/voice/short-reply', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ text, language }),
+    });
+  }
+
+  async listMonitoringIssues(): Promise<{
+    count: number;
+    open_count: number;
+    issues: Array<{
+      issue_id: string;
+      agent_id: string;
+      agent_name: string;
+      severity: string;
+      status: string;
+      csat_impact: string;
+      failed_calls_24h: number;
+      root_cause: string;
+      suggested_fix: string;
+      proposed_prompt_patch: string;
+      applied_version: number;
+    }>;
+  }> {
+    return this.requestJson('/api/v1/monitoring/issues');
+  }
+
+  async approveMonitoringFix(
+    issueId: string,
+    customPromptPatch?: string,
+  ): Promise<{
+    status: string;
+    issue: {
+      issue_id: string;
+      agent_id: string;
+      agent_name: string;
+      severity: string;
+      status: string;
+      csat_impact: string;
+      failed_calls_24h: number;
+      root_cause: string;
+      suggested_fix: string;
+      proposed_prompt_patch: string;
+      applied_version: number;
+    };
+  }> {
+    return this.requestJson(`/api/v1/monitoring/issues/${encodeURIComponent(issueId)}/approve-fix`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(customPromptPatch ? { custom_prompt_patch: customPromptPatch } : {}),
+    });
+  }
+
+  async getCallAnalytics(): Promise<{
+    bytes_stored_on_disk: number;
+    summary: Record<string, number>;
+    dispositions: Array<{ label: string; share_pct: number }>;
+    daily_volume: Array<{ day: string; calls: number; resolved_pct?: number }>;
+    retry_workflows: Array<{ workflow_id: string; name: string; rule: string; active: boolean }>;
+  }> {
+    return this.requestJson('/api/v1/analytics/calls');
+  }
+
+  async getVertical(slug: string): Promise<{ vertical: Record<string, unknown> }> {
+    return this.requestJson(`/api/v1/verticals/${encodeURIComponent(slug)}`);
+  }
+
+  async applyPartner(payload: {
+    company_name: string;
+    contact_name: string;
+    work_email: string;
+    monthly_minutes: number;
+    deployment_mode: string;
+    primary_vertical: string;
+    notes: string;
+  }): Promise<{
+    status: string;
+    lead: {
+      lead_id: string;
+      partner_tier: string;
+      estimated_partner_margin_pct: number;
+      wholesale_paise_per_min: number;
+    };
+  }> {
+    return this.requestJson('/api/v1/partners/apply', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),

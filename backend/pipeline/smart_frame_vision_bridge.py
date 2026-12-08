@@ -19,10 +19,7 @@ from backend.pipeline.doc_clean_extractor import (
     sanitize_plain_display_text,
 )
 from backend.pipeline.doc_id_name_recovery import encode_cropped_preview_data_url
-from backend.pipeline.doc_spatial_verifier import (
-    should_force_vlm_verification,
-    tighten_colored_card_crop,
-)
+from backend.pipeline.doc_spatial_verifier import should_force_vlm_verification
 from backend.pipeline.document_ai import (
     DocumentAIProcessor,
     detect_document_format,
@@ -274,28 +271,16 @@ def run_unified_qvision_extraction(
     else:
         raise SmartFrameValidationError("No image bytes or array provided.", status_code=400)
 
-    # Stage 1: Auto-Crop (Letterbox + HSV Card Isolation) & 15-30 DPI Super-Resolution
+    # Stage 1: Single-pass Auto-Crop (Letterbox + HSV Card Isolation) & Fast Clarity Enhance
     t_enh0 = time.perf_counter()
-    _emit("enhancing", 38, "Auto-cropping borders & enhancing 15–30 DPI clarity...", None)
+    _emit("enhancing", 38, "Auto-cropping borders & enhancing clarity...", None)
     prep = prepare_low_dpi_image(
         bgr_arr,
         declared_dpi=eff_dpi,
         enable_auto_crop=force_auto_crop,
     )
     work_img = prep.image
-    hsv_cropped = False
-    if force_auto_crop:
-        tight_img, did_tight = tighten_colored_card_crop(work_img)
-        if did_tight:
-            work_img = tight_img
-            hsv_cropped = True
-            if max(work_img.shape[:2]) < 1200:
-                re_prep = prepare_low_dpi_image(
-                    work_img, declared_dpi=eff_dpi, enable_auto_crop=False
-                )
-                work_img = re_prep.image
-
-    was_cropped = bool(prep.was_auto_cropped or hsv_cropped)
+    was_cropped = bool(prep.was_auto_cropped)
     cropped_preview_b64 = (
         encode_cropped_preview_data_url(work_img)
         if (was_cropped or prep.low_dpi_detected or prep.upscale_factor > 1.0)
@@ -320,7 +305,7 @@ def run_unified_qvision_extraction(
 
     # Stage 2 & 3: Unified GPU OCR + Mandatory VLM Consensus + Spatial Verification
     t_ocr0 = time.perf_counter()
-    _emit("ocr", 62, "Running GPU RapidOCR & spatial field recovery...", None)
+    _emit("ocr", 62, "Running Vaani-Vision™ Pro OCR & spatial field recovery...", None)
 
     def _doc_progress_adapter(stage_name: str, pct: int, msg: str) -> None:
         _emit(stage_name, pct, msg, None)

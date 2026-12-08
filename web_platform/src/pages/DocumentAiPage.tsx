@@ -761,8 +761,8 @@ export const DocumentAiPage: React.FC = () => {
       if (!useSse) {
         const stageSteps: Array<[number, DocPipelineStageId, string]> = [
           [220, 'enhancing', 'Auto-cropping borders & enhancing 15-30 DPI clarity...'],
-          [750, 'ocr', 'Running GPU RapidOCR & spatial BBox anchor binding...'],
-          [1450, 'vlm_verify', 'Running glm-ocr:q8_0 consensus verification...'],
+          [750, 'ocr', 'Running Vaani-Vision™ Pro & spatial BBox anchor binding...'],
+          [1450, 'vlm_verify', 'Running Vaani-Vision™ Pro consensus verification...'],
           [2600, 'finalizing', 'Finalizing Clean Text, JSON & missing-field checks...'],
         ];
         for (const [delayMs, st, msg] of stageSteps) {
@@ -1096,7 +1096,7 @@ export const DocumentAiPage: React.FC = () => {
       }
     }
 
-    toast(`24 kHz Voice Read-Aloud (${tgtMeta.nativeName}) — connect RTX server via start_vaanisetu_gpu.bat for live audio`);
+    toast(`24 kHz Voice Read-Aloud (${tgtMeta.nativeName}) — connect Sovereign GPU node for live audio`);
   };
 
   const downloadBlob = (content: BlobPart, filename: string, mime: string) => {
@@ -1154,7 +1154,7 @@ export const DocumentAiPage: React.FC = () => {
       <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
         <div className="min-w-0">
           <span className="text-xs font-extrabold uppercase tracking-[0.12em]" style={{ color: 'var(--brand-saffron)' }}>
-            5-Pillar Sovereign Document AI · GLM-OCR + Stage-0 Office + Indian Checksums
+            5-Pillar Sovereign Document AI · Vaani-Vision™ Pro + Stage-0 Office + Indian Checksums
           </span>
           <h1 className="font-display mt-1 text-3xl sm:text-5xl" style={{ color: 'var(--ink-primary)' }}>
             Parse, Extract, Classify, Split &amp; Translate

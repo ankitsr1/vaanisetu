@@ -43,9 +43,9 @@ export const ROUTE_META = {
     category: "MultimediaApplication",
   },
   "/products/edge": {
-    title: "Offline Edge & 17 Verified Mobile Packs (Android & iOS v2.0.0) — VaaniSetu",
+    title: "Offline Edge & 17 Verified Mobile Packs (Android & iOS v2.1.0) — VaaniSetu",
     description:
-      "Airplane-mode Android APK (49.4 MB) and iOS IPA (20.4 MB) powered by 17 SHA-256 verified CTranslate2 INT8 and Sherpa-ONNX packs with Rs. 0 marginal cloud inference cost.",
+      "Airplane-mode Android APK (49.4 MB) and iOS IPA (20.4 MB) powered by 17 SHA-256 verified Vaani-Bridge™ and Vaani-Pulse™ sovereign edge packs with Rs. 0 marginal cloud inference cost.",
     canonical: `${SITE_ORIGIN}/products/edge`,
     headline: "Zero-COGS Offline Edge & 17 Verified Mobile Packs",
     category: "MobileApplication",
@@ -61,7 +61,7 @@ export const ROUTE_META = {
   "/use-cases": {
     title: "Indian Vertical Playbooks & Unit Economics — VaaniSetu",
     description:
-      "Healthcare OPD desks, railway passenger kiosks, banking/KYC voice agents, agritech advisories, and Quantum Mind Network Smart AI Frame wearable deployments across India.",
+      "BFSI collections, AI recruitment, E-Commerce COD, Logistics dispatch, Customer Support OPDs, and BPO enterprise deployments across India.",
     canonical: `${SITE_ORIGIN}/use-cases`,
     headline: "Indian Enterprise & Sovereign Vertical Playbooks",
     category: "BusinessApplication",
@@ -75,11 +75,11 @@ export const ROUTE_META = {
     category: "BusinessApplication",
   },
   "/developers": {
-    title: "Developers, Model Registry & 11-Tool MCP — VaaniSetu",
+    title: "Developers, Branded API Catalog & 11-Tool MCP — VaaniSetu",
     description:
-      "Own-Model InferenceGateway registry (third_party_ai_proxies: 0), 11-tool stdio MCP server (npx vaanisetu-mcp), Smart AI Frame REST/WS HUD APIs, and 22-gate automated evaluation harness.",
+      "Proprietary Vaani-Pulse, Vaani-Bridge, Vaani-Voice HD & Vaani-Vision Pro APIs (third_party_ai_proxies: 0), 11-tool stdio MCP server (npx vaanisetu-mcp), and 26-gate evaluation harness.",
     canonical: `${SITE_ORIGIN}/developers`,
-    headline: "Developer Hub · Model Registry · 11-Tool MCP Server",
+    headline: "Developer Hub · Branded APIs · 11-Tool MCP Server",
     category: "DeveloperApplication",
   },
   "/security": {
@@ -121,9 +121,61 @@ export function isHtmlRouteRequest(pathname) {
   return true;
 }
 
+export const EXTENDED_ROUTE_META = {
+  "/use-cases/bfsi": {
+    title: "BFSI & Loan Collections Voice AI — VaaniSetu",
+    description: "TRAI 09:00-21:00 IST DND guarded vernacular EMI reminders and KYC voice agents at Rs. 0.55/min.",
+    canonical: `${SITE_ORIGIN}/use-cases/bfsi`,
+    headline: "BFSI & Collections Voice AI Playbook",
+    category: "BusinessApplication",
+  },
+  "/use-cases/recruitment": {
+    title: "AI Recruitment Screening Voice Agents — VaaniSetu",
+    description: "Screen regional candidates across 22 Indian languages with instant shift & rubric scoring.",
+    canonical: `${SITE_ORIGIN}/use-cases/recruitment`,
+    headline: "AI Recruitment Voice Screening Playbook",
+    category: "BusinessApplication",
+  },
+  "/use-cases/ecommerce": {
+    title: "E-Commerce COD & NDR Voice Confirmation — VaaniSetu",
+    description: "Reduce Tier-2/3 COD RTO returns with sub-250ms Indian short-reply confirmation.",
+    canonical: `${SITE_ORIGIN}/use-cases/ecommerce`,
+    headline: "E-Commerce & D2C COD Voice Playbook",
+    category: "BusinessApplication",
+  },
+  "/use-cases/logistics": {
+    title: "Logistics & Highway POD Voice + Document AI — VaaniSetu",
+    description: "Airplane-mode driver voice hub and GSTIN Mod-36 POD extraction across Indian highways.",
+    canonical: `${SITE_ORIGIN}/use-cases/logistics`,
+    headline: "Logistics & Fleet Dispatch Playbook",
+    category: "BusinessApplication",
+  },
+  "/use-cases/customer-support": {
+    title: "Hospital OPDs & 24x7 Customer Support Voice AI — VaaniSetu",
+    description: "180-deg counter translation, instant VAD barge-in, and 0 B DPDP medical storage.",
+    canonical: `${SITE_ORIGIN}/use-cases/customer-support`,
+    headline: "Customer Support & OPD Desk Playbook",
+    category: "BusinessApplication",
+  },
+  "/use-cases/bpo": {
+    title: "Enterprise BPO & Sovereign VPC Contact Center AI — VaaniSetu",
+    description: "Air-gapped multi-tenant voice orchestration with SIP/Exotel/Plivo and QA monitoring.",
+    canonical: `${SITE_ORIGIN}/use-cases/bpo`,
+    headline: "BPO & Enterprise Desk Playbook",
+    category: "BusinessApplication",
+  },
+  "/partners": {
+    title: "White-Label Sovereign Voice Partner Program — VaaniSetu",
+    description: "Resell or white-label VaaniSetu Voice, Document & Smart Frame AI with 42-65% partner margin.",
+    canonical: `${SITE_ORIGIN}/partners`,
+    headline: "White-Label Sovereign Voice Partner Program",
+    category: "BusinessApplication",
+  },
+};
+
 export function resolveRouteMeta(pathname) {
   const norm = normalizePathname(pathname);
-  return ROUTE_META[norm] || ROUTE_META["/"];
+  return ROUTE_META[norm] || EXTENDED_ROUTE_META[norm] || ROUTE_META["/"];
 }
 
 function escapeHtml(value) {

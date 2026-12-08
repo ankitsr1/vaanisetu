@@ -46,6 +46,7 @@ from backend.security.guard import (
     TokenBucketPolicy,
     assert_max_json_depth,
 )
+from backend.security.ip_stealth import sanitize_public_payload, sanitize_public_text
 from backend.storage.category_store import DocumentCategoryStore
 
 DEFAULT_DOCS_PER_MIN_LIMIT = 10
@@ -215,7 +216,7 @@ def create_document_ai_router(
                 "blur_glare_dewarp_enhancer",
                 "stage0_digital_office_routing",
                 "auto_category_classifier",
-                "vlm_routing_glm_ocr_paddle_vl",
+                "vlm_routing_vaani_vision_pro",
                 "indian_id_gst_tax_checksums",
                 "general_picture_scene_mode",
                 "structured_schema_templates",
@@ -231,7 +232,7 @@ def create_document_ai_router(
                 "adaptive_token_bucket_rate_limit",
                 "auto_template_inference",
                 "unified_id_taxonomy",
-                "cuda_warm_rapidocr",
+                "vaani_vision_accelerated",
             ],
             "schema_modes": list(SCHEMA_MODES),
         }
@@ -307,7 +308,7 @@ def create_document_ai_router(
             **rec.to_dict(),
             "is_newly_created": is_new,
         }
-        return payload
+        return sanitize_public_payload(payload)
 
     @router.get("/categories")
     async def list_categories() -> dict[str, Any]:
@@ -509,7 +510,7 @@ def create_document_ai_router(
                         {
                             "stage": stage_name,
                             "percent": int(percent),
-                            "message": message,
+                            "message": sanitize_public_text(message),
                             "elapsed_ms": round((time.perf_counter() - t0) * 1000.0, 2),
                         },
                     ),
@@ -551,7 +552,9 @@ def create_document_ai_router(
                                     engine_used = "pypdf_native"
                                 records.append(rec)
                                 page_pct = min(86, 44 + int((len(records) / max(1, tot)) * 40))
-                                pg_eng = rec.get("engine_used", engine_used)
+                                pg_eng = sanitize_public_text(
+                                    str(rec.get("engine_used", engine_used))
+                                )
                                 _emit_stage(
                                     "vlm_verify" if used_ocr else "ocr",
                                     page_pct,
@@ -570,7 +573,9 @@ def create_document_ai_router(
                                         {
                                             "page": rec["page"],
                                             "total_pages": tot,
-                                            "ocr_engine": rec.get("engine_used", engine_used),
+                                            "ocr_engine": sanitize_public_text(
+                                                str(rec.get("engine_used", engine_used))
+                                            ),
                                             "text": stream_text,
                                             "preview": rec.get("preview"),
                                             "boxes": stream_boxes,
@@ -664,7 +669,9 @@ def create_document_ai_router(
                                             "page": idx,
                                             "total_pages": total_entries,
                                             "filename": entry_name,
-                                            "ocr_engine": sub_dict.get("ocr_engine", ""),
+                                            "ocr_engine": sanitize_public_text(
+                                                str(sub_dict.get("ocr_engine", ""))
+                                            ),
                                             "text": sub_dict.get("markdown", ""),
                                             "preview": previews[0] if previews else None,
                                             "boxes": (sub_dict.get("bounding_boxes") or [])[:24],
@@ -723,7 +730,9 @@ def create_document_ai_router(
                                     {
                                         "page": 1,
                                         "total_pages": res_dict.get("page_count", 1),
-                                        "ocr_engine": res_dict.get("ocr_engine", ""),
+                                        "ocr_engine": sanitize_public_text(
+                                            str(res_dict.get("ocr_engine", ""))
+                                        ),
                                         "text": res_dict.get("markdown", ""),
                                         "preview": previews[0] if previews else None,
                                         "boxes": (res_dict.get("bounding_boxes") or [])[:24],
@@ -845,7 +854,7 @@ def create_document_ai_router(
         )
         try:
             async with doc_sem:
-                return await asyncio.to_thread(
+                out_cls = await asyncio.to_thread(
                     classify_document_custom,
                     shared_proc,
                     data=raw_bytes,
@@ -854,6 +863,7 @@ def create_document_ai_router(
                     redact_pii=redact_pii,
                     page_range=page_range or None,
                 )
+                return sanitize_public_payload(out_cls)
         except DocumentValidationError as exc:
             raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
         except ValueError as exc:
@@ -884,7 +894,7 @@ def create_document_ai_router(
         )
         try:
             async with doc_sem:
-                return await asyncio.to_thread(
+                out_spl = await asyncio.to_thread(
                     split_document_bundle,
                     shared_proc,
                     data=raw_bytes,
@@ -892,6 +902,7 @@ def create_document_ai_router(
                     categories=cat_clean,
                     redact_pii=redact_pii,
                 )
+                return sanitize_public_payload(out_spl)
         except DocumentValidationError as exc:
             raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
         except ValueError as exc:
@@ -938,7 +949,7 @@ def create_document_ai_router(
         try:
             async with doc_sem:
                 rt = await asyncio.to_thread(runtime_getter)
-                return await asyncio.to_thread(
+                out_tx = await asyncio.to_thread(
                     translate_document_batch,
                     shared_proc,
                     data=raw_bytes,
@@ -950,6 +961,7 @@ def create_document_ai_router(
                     page_range=page_range or None,
                     mt_stage=rt.mt,
                 )
+                return sanitize_public_payload(out_tx)
         except DocumentValidationError as exc:
             raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
         except ValueError as exc:

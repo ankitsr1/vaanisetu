@@ -49,6 +49,7 @@ class VaaniStateStore:
             "campaigns": 0,
             "clone_profiles": 0,
         }
+        self._partner_leads_count = 0
         if not self.is_memory:
             Path(self.db_path).parent.mkdir(parents=True, exist_ok=True)
         self.wal_enabled = False
@@ -133,6 +134,11 @@ class VaaniStateStore:
                         payload_json TEXT NOT NULL,
                         created_at REAL NOT NULL
                     );
+                    CREATE TABLE IF NOT EXISTS partner_leads (
+                        lead_id TEXT PRIMARY KEY,
+                        payload_json TEXT NOT NULL,
+                        created_at REAL NOT NULL
+                    );
                     """
                 )
                 conn.commit()
@@ -152,8 +158,10 @@ class VaaniStateStore:
         for tbl, stmt in count_queries:
             row = conn.execute(stmt).fetchone()
             counts[tbl] = int(row["n"]) if row is not None else 0
+        prow = conn.execute("SELECT COUNT(*) AS n FROM partner_leads").fetchone()
         with self._counts_lock:
             self._cached_counts = dict(counts)
+            self._partner_leads_count = int(prow["n"]) if prow is not None else 0
         return counts
 
     # --- Preferences ---
@@ -378,6 +386,47 @@ class VaaniStateStore:
                     (pid, json.dumps(entry, ensure_ascii=False), time.time()),
                 )
                 conn.commit()
+            finally:
+                self._close_if_disk(conn)
+
+    # --- Partner Program Leads (capped at 500 metadata records) ---
+    def list_partner_leads(self) -> list[dict[str, Any]]:
+        with self._lock:
+            conn = self._connect()
+            try:
+                rows = conn.execute(
+                    "SELECT payload_json FROM partner_leads ORDER BY created_at DESC"
+                ).fetchall()
+                return [json.loads(r["payload_json"]) for r in rows]
+            finally:
+                self._close_if_disk(conn)
+
+    def save_partner_lead(self, entry: dict[str, Any], *, max_leads: int = 500) -> None:
+        lid = str(entry["lead_id"])
+        with self._lock:
+            conn = self._connect()
+            try:
+                existing = conn.execute(
+                    "SELECT 1 FROM partner_leads WHERE lead_id = ?", (lid,)
+                ).fetchone()
+                if existing is None:
+                    row = conn.execute("SELECT COUNT(*) AS n FROM partner_leads").fetchone()
+                    count = int(row["n"]) if row is not None else 0
+                    if count >= max_leads:
+                        raise ValueError(
+                            f"Partner lead intake queue reached maximum capacity ({max_leads})."
+                        )
+                conn.execute(
+                    """
+                    INSERT INTO partner_leads (lead_id, payload_json, created_at)
+                    VALUES (?, ?, ?)
+                    ON CONFLICT(lead_id) DO UPDATE SET
+                        payload_json=excluded.payload_json
+                    """,
+                    (lid, json.dumps(entry, ensure_ascii=False), time.time()),
+                )
+                conn.commit()
+                self._refresh_cached_counts(conn)
             finally:
                 self._close_if_disk(conn)
 

@@ -95,7 +95,7 @@ export const S2SLiveStreamCard: React.FC<S2SLiveStreamCardProps> = ({
                 {stageStats.mt}
               </div>
               <div className="text-[10px]" style={{ color: 'var(--ink-muted)' }}>
-                CT2 INT8 MT
+                Vaani-Bridge™ MT
               </div>
             </div>
             <div className="rounded-lg px-2 py-1.5" style={{ background: 'var(--bg-surface-solid)' }}>

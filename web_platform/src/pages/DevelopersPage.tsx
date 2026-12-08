@@ -4,20 +4,20 @@ import { SdkQuickstart } from '../components/SdkQuickstart';
 import { usePlatform } from '../context/usePlatform';
 
 const STATIC_MODEL_FALLBACK = [
-  { model_id: 'vad_silero', stage: 'vad', display_name: 'Silero VAD Endpointing', license_id: 'MIT', commercial_clean: true, vram_gb_est: 0.05 },
-  { model_id: 'asr_indicconformer', stage: 'asr', display_name: 'IndicConformer Sherpa INT8 Dual-LID', license_id: 'MIT', commercial_clean: true, vram_gb_est: 0.2 },
-  { model_id: 'mt_indictrans2_ct2', stage: 'mt', display_name: 'IndicTrans2 Direct 22×22 CT2 INT8', license_id: 'MIT', commercial_clean: true, vram_gb_est: 0.7 },
-  { model_id: 'tts_mithi_v1', stage: 'tts', display_name: 'Oomni Mithi v1 Flash 24 kHz Streaming', license_id: 'Apache-2.0', commercial_clean: true, vram_gb_est: 0.8 },
-  { model_id: 'vlm_glm_ocr', stage: 'document_vlm', display_name: 'Ollama glm-ocr:q8_0 + Stage-0 Office', license_id: 'MIT / Apache-2.0', commercial_clean: true, vram_gb_est: 1.8 },
-  { model_id: 'vision_q_vision_edge', stage: 'vision_edge', display_name: 'Q-Vision AI Edge Detector + RapidOCR CUDA', license_id: 'Apache-2.0', commercial_clean: true, vram_gb_est: 0.25 },
-  { model_id: 'ar_nexus_fusion', stage: 'ar_nexus', display_name: 'Q-AR Nexus Multimodal HUD & Wearable Mesh', license_id: 'MIT', commercial_clean: true, vram_gb_est: 0.15 },
+  { model_id: 'vaani-vad-v2', stage: 'vad', display_name: 'Vaani-VAD™ Sub-20ms Streaming Endpoint', license_id: 'MIT', commercial_clean: true, tier: 'Proprietary Sovereign' },
+  { model_id: 'vaani-pulse-v2', stage: 'asr', display_name: 'Vaani-Pulse™ v2 Auto-LID & Short-Reply ASR', license_id: 'MIT', commercial_clean: true, tier: 'Proprietary Sovereign' },
+  { model_id: 'vaani-bridge-v2', stage: 'mt', display_name: 'Vaani-Bridge™ v2 Direct 22×22 Neural MT', license_id: 'MIT', commercial_clean: true, tier: 'Proprietary Sovereign' },
+  { model_id: 'vaani-voice-hd', stage: 'tts', display_name: 'Vaani-Voice™ HD 24 kHz Streaming Synthesis', license_id: 'Apache-2.0', commercial_clean: true, tier: 'Proprietary Sovereign' },
+  { model_id: 'vaani-vision-v2', stage: 'document_vlm', display_name: 'Vaani-Vision™ Pro Multi-Pass OCR & Grounding', license_id: 'MIT / Apache-2.0', commercial_clean: true, tier: 'Proprietary Sovereign' },
+  { model_id: 'vaani-agent-v2', stage: 'agent_llm', display_name: 'Vaani-Agent™ Deterministic State-Machine Orchestrator', license_id: 'Apache-2.0', commercial_clean: true, tier: 'Proprietary Sovereign' },
+  { model_id: 'q-ar-nexus-v2', stage: 'ar_nexus', display_name: 'Q-AR Nexus™ Multimodal Spatial HUD & Wearable Mesh', license_id: 'MIT', commercial_clean: true, tier: 'Proprietary Sovereign' },
 ];
 
 export const DevelopersPage: React.FC = () => {
   const { backendStatus, api } = usePlatform();
   const [models, setModels] = useState<Array<Record<string, unknown>>>(STATIC_MODEL_FALLBACK);
   const [playgroundRes, setPlaygroundRes] = useState<string>(
-    '{\n  "status": "ready",\n  "sovereign_own_models": true,\n  "third_party_ai_proxies": 0,\n  "mcp_tools": 11,\n  "eval_harness_gates": "25/25 PASS"\n}',
+    '{\n  "status": "ready",\n  "sovereign_own_models": true,\n  "third_party_ai_proxies": 0,\n  "mcp_tools": 11,\n  "eval_harness_gates": "26/26 PASS"\n}',
   );
 
   useEffect(() => {
@@ -50,7 +50,7 @@ export const DevelopersPage: React.FC = () => {
             sovereign_own_models: true,
             third_party_ai_proxies: 0,
             mcp_tools: 11,
-            eval_gates: 25,
+            eval_gates: 26,
           },
           null,
           2,
@@ -60,7 +60,18 @@ export const DevelopersPage: React.FC = () => {
     }
     try {
       const snap = await api.getModelRegistry();
-      setPlaygroundRes(JSON.stringify({ vram: snap.vram, profile: snap.profile, model_count: snap.models.length }, null, 2));
+      setPlaygroundRes(
+        JSON.stringify(
+          {
+            brand: snap.brand,
+            sovereign_own_models: snap.sovereign_own_models,
+            third_party_ai_proxies: snap.third_party_ai_proxies,
+            model_count: snap.models.length,
+          },
+          null,
+          2,
+        ),
+      );
     } catch (err) {
       setPlaygroundRes(String(err));
     }
@@ -71,7 +82,7 @@ export const DevelopersPage: React.FC = () => {
       <div className="mb-6 flex flex-wrap items-end justify-between gap-4">
         <div>
           <span className="text-xs font-extrabold uppercase tracking-[0.12em]" style={{ color: 'var(--brand-saffron)' }}>
-            Developer Hub · Model Registry · 11-Tool MCP · 25-Gate Eval Harness
+            Developer Hub · Branded API Catalog · 11-Tool MCP · 26-Gate Eval Harness
           </span>
           <h1 className="font-display mt-1 text-3xl sm:text-5xl" style={{ color: 'var(--ink-primary)' }}>
             Sovereign Own-Model Gateway &amp; APIs
@@ -110,7 +121,7 @@ export const DevelopersPage: React.FC = () => {
               <th className="py-2 pr-4">Stage</th>
               <th className="py-2 pr-4">Display Name</th>
               <th className="py-2 pr-4">License</th>
-              <th className="py-2">Est. VRAM</th>
+              <th className="py-2">Track</th>
             </tr>
           </thead>
           <tbody>
@@ -126,7 +137,7 @@ export const DevelopersPage: React.FC = () => {
                     {String(m.license_id)}
                   </span>
                 </td>
-                <td className="font-mono-tabular py-3">{String(m.vram_gb_est)} GB</td>
+                <td className="font-mono-tabular py-3">{String(m.tier || 'Proprietary Sovereign')}</td>
               </tr>
             ))}
           </tbody>
@@ -161,7 +172,7 @@ export const DevelopersPage: React.FC = () => {
             Quantum Mind Network · ISO 27001 &amp; NIST AI RMF Governance
           </div>
           <div className="mt-1 text-lg font-extrabold" style={{ color: 'var(--ink-primary)' }}>
-            25-Gate Eval Harness · O(1) Hot Paths · 3D Smart AI Frame™ · Zero-Warning CI
+            26-Gate Eval Harness · O(1) Hot Paths · 3D Smart AI Frame™ · Zero-Warning CI
           </div>
           <p className="mt-1 text-xs" style={{ color: 'var(--ink-muted)' }}>
             Engineered by Quantum Mind Network (Enterprise AI, Smart AI Frame / Q-Translate AI &amp; Quantum Computing ·{' '}

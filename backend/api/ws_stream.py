@@ -22,6 +22,7 @@ from backend.api.audio_translate import create_audio_translate_router
 from backend.api.bridge_rooms import create_bridge_rooms_router
 from backend.api.content_studio import create_content_studio_router
 from backend.api.document_ai import create_document_ai_router
+from backend.api.enterprise_voice import create_enterprise_voice_router
 from backend.api.feedback import FeedbackStore, create_feedback_router
 from backend.api.pack_catalog import PackCatalog, create_edge_router
 from backend.api.preferences import PreferencesStore, create_preferences_router
@@ -51,6 +52,11 @@ from backend.security.guard import (
     SecurityPolicy,
     SessionAdmissionGuard,
     SlidingWindowRateLimiter,
+)
+from backend.security.ip_stealth import (
+    format_registry_for_request,
+    format_telemetry_for_request,
+    sanitize_health_body_for_request,
 )
 from backend.storage.category_store import DocumentCategoryStore
 from backend.storage.sqlite_store import VaaniStateStore
@@ -168,13 +174,16 @@ def create_app(
     app.state.daemon_supervisor = daemon_supervisor
 
     @app.get("/health")
-    async def health() -> JSONResponse:
+    async def health(request: Request) -> JSONResponse:
         body, headers = build_o1_health_payload(
             daemon_supervisor=daemon_supervisor,
             persistence=state_store.status_fast(),
             languages=cached_languages_count,
         )
-        return JSONResponse(content=body, headers=headers)
+        return JSONResponse(
+            content=sanitize_health_body_for_request(request, body),
+            headers=headers,
+        )
 
     def _warm_stages_blocking(rt: PipelineRuntime) -> None:
         if hasattr(rt.asr, "_ensure_loaded") and getattr(rt.asr, "_model", None) is None:
@@ -269,30 +278,16 @@ def create_app(
         return HTMLResponse(html_content)
 
     @app.get("/api/v1/models/registry")
-    async def get_model_registry() -> dict[str, Any]:
-        return model_registry.snapshot()
+    async def get_model_registry(request: Request) -> dict[str, Any]:
+        return format_registry_for_request(
+            request, model_registry.snapshot(), require_explicit_opt_in=True
+        )
 
     @app.get("/api/v1/models/telemetry")
-    async def get_model_telemetry() -> dict[str, Any]:
-        snap = model_registry.snapshot()
-        return {
-            "brand": snap["brand"],
-            "sovereign_own_models": True,
-            "third_party_ai_proxies": 0,
-            "profile": snap["profile"],
-            "license_mode": snap["license_mode"],
-            "vram": snap["vram"],
-            "persistence": state_store.status(),
-            "stages": {
-                m["model_id"]: {
-                    "stage": m["stage"],
-                    "display_name": m["display_name"],
-                    "license_id": m["license_id"],
-                    **m["telemetry"],
-                }
-                for m in snap["models"]
-            },
-        }
+    async def get_model_telemetry(request: Request) -> dict[str, Any]:
+        return format_telemetry_for_request(
+            request, model_registry.snapshot(), state_store.status()
+        )
 
     app.include_router(
         create_edge_router(catalog=PackCatalog(), resolver=shared_resolver, rate_limiter=http_rl)
@@ -346,6 +341,9 @@ def create_app(
             security_policy=shared_sec, tone_adapter=shared_tone, gpu_semaphore=shared_gpu_sem,
             rate_limiter=http_rl, doc_processor=shared_doc_proc, category_store=shared_cat_store,
         )
+    )
+    app.include_router(
+        create_enterprise_voice_router(security_policy=shared_sec, state_store=state_store)
     )
 
     @app.websocket("/v1/s2s/stream")

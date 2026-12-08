@@ -18,7 +18,7 @@ const PILLARS = [
     Icon: Server,
     badge: 'AIR-GAPPED L4 DOCKER + SQLITE WAL',
     title: 'TRAI 09:00–21:00 IST DND & On-Premises Sovereignty',
-    body: 'Voice Agent campaigns block prohibited hours and DND flags programmatically. Deploy anywhere: offline mid-range Android/iOS, local 8 GB RTX laptops, Cloud Run L4 (min-instances=0), or air-gapped hospital/BFSI clusters with SQLite WAL metadata persistence.',
+    body: 'Voice Agent campaigns block prohibited hours and DND flags programmatically. Deploy anywhere: offline mid-range Android/iOS, local Sovereign GPU nodes, Cloud Run L4 (min-instances=0), or air-gapped hospital/BFSI clusters with SQLite WAL metadata persistence.',
   },
 ];
 

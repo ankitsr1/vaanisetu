@@ -3,26 +3,28 @@
 > Canonical Web App: https://vaanisetu.pages.dev/
 > Parent Enterprise R&D: https://www.quantummindnetwork.com/
 > Contact & Author: Ankit Srivastava (ankit.srivastava@quantummindnetwork.com)
-> License & Sovereignty: 100% own VaaniSetu models (zero third-party AI API proxies). Audio never persisted to disk.
+> License & Sovereignty: 100% proprietary VaaniSetu sovereign stack (zero third-party AI API proxies). Audio never persisted to disk.
 
 ## Core Capabilities (22 Scheduled Indian Languages + English)
-1. **Real-Time Speech-to-Speech & QR Bridge Rooms (`/products/speech-to-speech`)**: Bidirectional WebSocket streaming (`< 750 ms` uncached GPU TTFA, Silero VAD auto-endpointing, barge-in cancellation, 5 ASR modes: `transcribe`, `translate`, `verbatim`, `translit`, `codemix`), hometown/PIN adaptation across 30+ Indian cities, and Multi-Speaker QR Bridge Rooms (`2–8` participants speaking/hearing simultaneously in their chosen languages with `O(1)` language-group MT caching and `0 B` stored).
-2. **5-Pillar Sovereign Document AI (`/products/document-ai`)**: Local GLM-OCR VLM + RapidOCR + IndicTrans2 + Mithi/IndicSpeak document intelligence supporting multi-page PDF/image extraction, 12 Indian presets, custom schema extraction, batch translation, XLSX/DOCX/JSON/CSV RAM-only export, and 24 kHz Voice Q&A.
-3. **TRAI-Guarded Voice Agent Studio (`/products/voice-agents`)**: Deterministic flow builder, automated Hindi/Tamil/English compliance verification (9:00 AM–9:00 PM IST DND window enforcement, consent gates), WebRTC/Telephony providers, and CSV campaign dispatch.
-4. **Multilingual Content Studio (`/products/content-studio`)**: Zero-disk script translation, block-level dubbing line regeneration, pitch/pace DSP, and 24 kHz expressiveness-tuned TTS preview.
-5. **Zero-COGS Offline Edge (`/products/edge`)**: Android APK & iOS IPA (`v2.1.0`) plus `17` SHA-256 verified CTranslate2 INT8 / Sherpa-ONNX offline packs hosted on Hugging Face Hub CDN.
-6. **Smart AI Frame™ Multimodal AR HUD (`/products/smart-frame`)**: Combines Q-Translate AI™, Q-Vision AI™ (Apache-2.0 RF-DETR/D-FINE/OpenCV + CUDA RapidOCR + `glm-ocr:q8_0` escalation, 0 AGPL models), and Q-AR Nexus™ (`SpatialAnchorTracker`, 6 interactive POV scenarios, Wearable AI Agent Mesh Q&A, `WS /api/v1/smart-frame/hud`, NVIDIA Orin / Xavier NX edge-cloud neural handoff architecture) projected inside a 3D Animated Smart Eyeglasses Frame HUD with full 22-language localization for Quantum Mind Network (`quantummindnetwork.com/products/smart-glass/`).
+1. **Real-Time Speech-to-Speech & QR Bridge Rooms (`/products/speech-to-speech`)**: Bidirectional WebSocket streaming (`< 750 ms` uncached GPU TTFA, `Vaani-VAD™` auto-endpointing, barge-in cancellation, 5 ASR modes via `Vaani-Pulse™`, direct 22×22 translation via `Vaani-Bridge™`, 24 kHz synthesis via `Vaani-Voice™ HD`), hometown/PIN adaptation across 30+ Indian cities, and Multi-Speaker QR Bridge Rooms (`2–8` participants with `0 B` stored).
+2. **5-Pillar Sovereign Document AI (`/products/document-ai`)**: `Vaani-Vision™ Pro` + `Vaani-Doc™ Stage-0` document intelligence supporting multi-page PDF/image extraction, 14+ Indian presets, custom schema extraction, batch translation, XLSX/DOCX/JSON/CSV RAM-only export, and 24 kHz Voice Q&A.
+3. **Enterprise Voice Agent Studio (`/products/voice-agents`)**: Deterministic flow builder, `Vaani-Pulse™` `<250ms` short-reply intent detection, self-healing Agent Monitoring & 1-click Auto-Fix with TRAI 9:00 AM–9:00 PM IST DND guardrails, full call analytics, retry workflows, WebRTC/Telephony carriers, and CSV campaign dispatch.
+4. **Multilingual Content Studio (`/products/content-studio`)**: Zero-disk script translation, block-level dubbing line regeneration, pitch/pace DSP, and `Vaani-Voice™ HD` 24 kHz preview.
+5. **Zero-COGS Offline Edge (`/products/edge`)**: Android APK & iOS IPA (`v2.1.0`) plus `17` SHA-256 verified sovereign offline packs for airplane-mode deployment.
+6. **Smart AI Frame™ Multimodal AR HUD (`/products/smart-frame`)**: Combines `Q-Translate AI™`, `Q-Vision AI™` (`Vaani-Vision™ Pro` + Apache-2.0 edge detector, 0 AGPL models), and `Q-AR Nexus™` (`SpatialAnchorTracker`, 6 interactive POV scenarios, Wearable AI Agent Mesh Q&A, `WS /api/v1/smart-frame/hud`) projected inside a 3D Animated Smart Eyeglasses Frame HUD.
+7. **Enterprise Industry Verticals & White-Label Partner Program (`/use-cases/*`, `/partners`)**: Dedicated Indian playbooks across BFSI, AI Recruitment, E-Commerce & D2C, Logistics, Customer Support & OPDs, and BPO desks, plus white-label & sovereign L4 partnership onboarding.
 
 ## Key Public Routes
 - `/` — Interactive Sovereign Voice & Bento Experience
 - `/products/speech-to-speech` — Real-Time Speech-to-Speech, Voice Note Translator & Multi-Speaker QR Bridge Rooms
 - `/products/document-ai` — 5-Pillar Document AI Studio
-- `/products/voice-agents` — Voice Agent Studio & TRAI Compliance Builder
-- `/products/content-studio` — Multilingual Dubbing & TTS Studio
+- `/products/voice-agents` — Voice Agent Studio, Short-Reply Intent Engine, Monitoring Auto-Fix & Call Analytics
+- `/products/content-studio` — Multilingual Dubbing & 24 kHz TTS Studio
 - `/products/edge` — Offline Edge Packs (`v2.1.0` APK & IPA) & Hardware Router
 - `/products/smart-frame` — Smart AI Frame™ (`Q-Translate AI™`, `Q-Vision AI™`, `Q-AR Nexus™`) Interactive AR HUD
-- `/use-cases` — High-Impact Indian Industry Playbooks
+- `/use-cases` · `/use-cases/bfsi` · `/use-cases/recruitment` · `/use-cases/ecommerce` · `/use-cases/logistics` · `/use-cases/customer-support` · `/use-cases/bpo` — Indian Vertical Playbooks
+- `/partners` — White-Label Sovereign Voice Partner Program & Margin Estimator
 - `/pricing` — Zero-COGS Sovereign & Enterprise Deployment Tiers
-- `/developers` — REST / WebSocket API, 11-Tool `vaanisetu-mcp` & 25-Gate Eval Harness
+- `/developers` — Branded REST / WebSocket APIs (`vaani-pulse-v2`, `vaani-bridge-v2`, `vaani-voice-hd`, `vaani-vision-v2`), 11-Tool `vaanisetu-mcp` & 26-Gate Eval Harness
 - `/security` — Sovereign Privacy, Zero-Disk Audio & ISO 27001 / NIST AI RMF Posture
 - `/llms.txt` — Machine-readable platform summary

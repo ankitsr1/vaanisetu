@@ -31,7 +31,7 @@ export function resolveInitialQTranslateTurn(targetLang: string, langName: strin
       srcTag: 'Hindi · Auto-LID',
       src: sample.text,
       tx: sample.enFallback,
-      metrics: 'Noise Shield ON · CT2 INT8 · 0 B Disk',
+      metrics: 'Noise Shield ON · Vaani-Bridge™ · 0 B Disk',
     };
   }
   const sample = DEMO_TURNS_FOR_INDIC[0];
@@ -39,7 +39,7 @@ export function resolveInitialQTranslateTurn(targetLang: string, langName: strin
     srcTag: 'English · Auto-LID',
     src: sample.text,
     tx: sample.previewByLang[targetLang] ?? `${langName}: ${sample.text}`,
-    metrics: 'Noise Shield ON · CT2 INT8 · 0 B Disk',
+    metrics: 'Noise Shield ON · Vaani-Bridge™ · 0 B Disk',
   };
 }
 

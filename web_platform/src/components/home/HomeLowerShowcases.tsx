@@ -20,7 +20,7 @@ const DEMO_CARDS = [
   },
   {
     route: 'Chennai → Kanpur (TA → HI)',
-    badge: 'MITHI V1 · 24 kHz VOICE',
+    badge: 'VAANI-VOICE™ HD · 24 kHz',
     src: 'வணக்கம், இன்று வானிலை மிகவும் நன்றாக உள்ளது.',
     tgt: 'नमस्ते, आज मौसम बहुत सुहावना है।',
     file: '/assets/demo_audio/demo_ta_to_hi.wav',

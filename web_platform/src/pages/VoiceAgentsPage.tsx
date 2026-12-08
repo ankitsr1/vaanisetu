@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { PhoneCall, PhoneOff, Plus, ShieldCheck, Sparkles, Trash2 } from 'lucide-react';
 import { LANGUAGES_23 } from '../data/languages';
 import { usePlatform } from '../context/usePlatform';
+import { VoiceAnalyticsAndMonitoring } from '../components/voice/VoiceAnalyticsAndMonitoring';
 
 type AgentTab = 'builder' | 'graph' | 'calls' | 'insights';
 
@@ -638,6 +639,8 @@ export const VoiceAgentsPage: React.FC = () => {
               })}
             </div>
           </div>
+
+          <VoiceAnalyticsAndMonitoring />
         </div>
       )}
 
@@ -902,11 +905,11 @@ export const VoiceAgentsPage: React.FC = () => {
                 </button>
               </div>
               {[
-                ['Silero VAD', '8%', '#10B981', '14 ms'],
-                ['Own ASR', '28%', '#2563EB', '152 ms'],
+                ['Vaani-VAD™', '8%', '#10B981', '14 ms'],
+                ['Vaani-Pulse™', '28%', '#2563EB', '152 ms'],
                 ['Graph Plan', '6%', '#8B5CF6', '12 ms'],
-                ['CT2 INT8 MT', '30%', '#F59E0B', '165 ms'],
-                ['Mithi TTFA', '52%', '#F26419', '305 ms'],
+                ['Vaani-Bridge™ MT', '30%', '#F59E0B', '165 ms'],
+                ['Vaani-Voice™ HD', '52%', '#F26419', '305 ms'],
               ].map(([name, w, col, ms]) => (
                 <div key={name} className="mb-2.5 grid grid-cols-[100px_1fr_64px] items-center gap-3 text-xs font-semibold">
                   <span>{name}</span>
@@ -947,6 +950,8 @@ export const VoiceAgentsPage: React.FC = () => {
 }`}</pre>
             </div>
           </div>
+
+          <VoiceAnalyticsAndMonitoring />
         </div>
       )}
     </div>

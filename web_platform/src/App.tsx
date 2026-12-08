@@ -35,6 +35,9 @@ const DevelopersPage = lazy(() =>
 const SecurityPage = lazy(() =>
   import('./pages/SecurityPage').then((m) => ({ default: m.SecurityPage })),
 );
+const PartnersPage = lazy(() =>
+  import('./pages/PartnersPage').then((m) => ({ default: m.PartnersPage })),
+);
 
 const ROUTE_TITLES: Record<string, string> = {
   '/': 'VaaniSetu (वाणीसेतु) — Sovereign Voice, Document & Agent AI · Quantum Mind Network',
@@ -45,8 +48,15 @@ const ROUTE_TITLES: Record<string, string> = {
   '/products/edge': 'Offline Edge & 17 Verified Mobile Packs — VaaniSetu',
   '/products/smart-frame': 'Smart AI Frame™ (Q-Translate · Q-Vision · Q-AR Nexus) — VaaniSetu',
   '/use-cases': 'Indian Vertical Playbooks & Unit Economics — VaaniSetu',
+  '/use-cases/bfsi': 'BFSI & Loan Collections Voice AI — VaaniSetu',
+  '/use-cases/recruitment': 'AI Recruitment Screening Voice Agents — VaaniSetu',
+  '/use-cases/ecommerce': 'E-Commerce COD & NDR Voice Confirmation — VaaniSetu',
+  '/use-cases/logistics': 'Logistics & Highway POD Voice + Document AI — VaaniSetu',
+  '/use-cases/customer-support': 'Hospital OPDs & 24x7 Customer Support Voice AI — VaaniSetu',
+  '/use-cases/bpo': 'Enterprise BPO & Sovereign VPC Contact Center AI — VaaniSetu',
+  '/partners': 'White-Label Sovereign Voice Partner Program — VaaniSetu',
   '/pricing': 'Pricing & Hybrid Edge Cost Calculator — VaaniSetu',
-  '/developers': 'Developers, Model Registry & 11-Tool MCP — VaaniSetu',
+  '/developers': 'Developers, Branded API Catalog & 11-Tool MCP — VaaniSetu',
   '/security': 'Security, ISO 27001, NIST AI RMF & DPDP Trust Center — VaaniSetu',
 };
 
@@ -80,6 +90,8 @@ export const AppRoutes: React.FC = () => (
           <Route path="/products/edge" element={<EdgePacksPage />} />
           <Route path="/products/smart-frame" element={<SmartFramePage />} />
           <Route path="/use-cases" element={<UseCasesPage />} />
+          <Route path="/use-cases/:vertical" element={<UseCasesPage />} />
+          <Route path="/partners" element={<PartnersPage />} />
           <Route path="/pricing" element={<PricingPage />} />
           <Route path="/developers" element={<DevelopersPage />} />
           <Route path="/security" element={<SecurityPage />} />

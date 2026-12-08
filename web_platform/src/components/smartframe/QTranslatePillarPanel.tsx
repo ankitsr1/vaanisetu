@@ -274,7 +274,7 @@ export const QTranslatePillarPanel: React.FC<QTranslatePillarPanelProps> = ({
               </span>
             </div>
             <p className="indic-safe text-sm font-semibold leading-relaxed text-slate-100">{activeTurn.src}</p>
-            <div className="font-mono text-[10px] text-slate-400">Step 3A · Silero VAD + Auto-LID Waveguide</div>
+            <div className="font-mono text-[10px] text-slate-400">Step 3A · Vaani-VAD™ + Auto-LID Waveguide</div>
           </div>
         </SmartGlasses3DFrame>
       </div>

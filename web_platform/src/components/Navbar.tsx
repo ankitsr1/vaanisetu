@@ -15,7 +15,7 @@ import {
   Volume2,
   X,
 } from 'lucide-react';
-import { USE_CASE_PLAYBOOKS } from '../data/languages';
+import { VERTICAL_PLAYBOOKS_6 } from '../data/verticals';
 import { usePlatform } from '../context/usePlatform';
 
 const PRODUCT_MENU = [
@@ -57,8 +57,8 @@ const PRODUCT_MENU = [
   },
   {
     to: '/developers',
-    title: 'Own-Model Hub & MCP',
-    desc: 'Live Model Registry · 11-Tool npx vaanisetu-mcp · 25-Gate Harness',
+    title: 'Branded API Hub & MCP',
+    desc: 'Vaani-Pulse™ & Vaani-Vision™ Catalog · 11-Tool npx vaanisetu-mcp · 26-Gate Harness',
     Icon: Sparkles,
   },
 ];
@@ -92,7 +92,7 @@ export const Navbar: React.FC = () => {
         }}
       >
         <span>
-          ✦ VaaniSetu Sovereign Stack v2.6 · Built by{' '}
+          ✦ VaaniSetu Sovereign Stack v2.7 · Built by{' '}
           <a
             href="https://www.quantummindnetwork.com"
             target="_blank"
@@ -209,32 +209,43 @@ export const Navbar: React.FC = () => {
                 }}
                 className="flex items-center gap-1 rounded-lg px-3 py-2 text-sm font-semibold transition"
                 style={{
-                  color: location.pathname === '/use-cases' ? 'var(--brand-saffron)' : 'var(--ink-secondary)',
+                  color: location.pathname.startsWith('/use-cases') ? 'var(--brand-saffron)' : 'var(--ink-secondary)',
                 }}
               >
                 Use Cases <ChevronDown className="h-3.5 w-3.5" />
               </button>
               {openMenu === 'usecases' && (
                 <div
-                  className="vs-card absolute left-0 top-full mt-2 grid w-[480px] grid-cols-2 gap-2 p-4"
+                  className="vs-card absolute left-0 top-full mt-2 w-[500px] p-4"
                   style={{ background: 'var(--bg-surface-solid)', boxShadow: 'var(--shadow-float)' }}
                 >
-                  {USE_CASE_PLAYBOOKS.map((uc) => (
-                    <Link
-                      key={uc.id}
-                      to={`/use-cases#${uc.id}`}
-                      onClick={() => setOpenMenu(null)}
-                      className="rounded-xl p-2.5 no-underline transition hover:opacity-90"
-                      style={{ background: 'var(--bg-subtle)' }}
-                    >
-                      <div className="text-sm font-bold" style={{ color: 'var(--ink-primary)' }}>
-                        {uc.label}
-                      </div>
-                      <div className="text-[11px]" style={{ color: 'var(--ink-muted)' }}>
-                        {uc.badge}
-                      </div>
-                    </Link>
-                  ))}
+                  <div className="grid grid-cols-2 gap-2">
+                    {VERTICAL_PLAYBOOKS_6.map((uc) => (
+                      <Link
+                        key={uc.slug}
+                        to={`/use-cases/${uc.slug}`}
+                        onClick={() => setOpenMenu(null)}
+                        className="rounded-xl p-2.5 no-underline transition hover:opacity-90"
+                        style={{ background: 'var(--bg-subtle)' }}
+                      >
+                        <div className="text-sm font-bold" style={{ color: 'var(--ink-primary)' }}>
+                          {uc.label}
+                        </div>
+                        <div className="text-[11px]" style={{ color: 'var(--ink-muted)' }}>
+                          {uc.badge}
+                        </div>
+                      </Link>
+                    ))}
+                  </div>
+                  <Link
+                    to="/partners"
+                    onClick={() => setOpenMenu(null)}
+                    className="mt-3 flex items-center justify-between rounded-xl px-3.5 py-2.5 text-xs font-extrabold text-white no-underline"
+                    style={{ background: 'linear-gradient(90deg, var(--brand-saffron), #FF9F43)' }}
+                  >
+                    <span>White-Label Sovereign Partner Program (32–48% Margin)</span>
+                    <span>Explore Partnership →</span>
+                  </Link>
                 </div>
               )}
             </div>
@@ -247,6 +258,15 @@ export const Navbar: React.FC = () => {
               })}
             >
               Pricing
+            </NavLink>
+            <NavLink
+              to="/partners"
+              className="rounded-lg px-3 py-2 text-sm font-semibold no-underline"
+              style={({ isActive }) => ({
+                color: isActive ? 'var(--brand-saffron)' : 'var(--ink-secondary)',
+              })}
+            >
+              Partners
             </NavLink>
             <NavLink
               to="/developers"
@@ -365,6 +385,7 @@ export const Navbar: React.FC = () => {
               <div className="mt-1 grid grid-cols-2 gap-1.5">
                 {[
                   ['/use-cases', 'Use Cases'],
+                  ['/partners', 'Partners'],
                   ['/pricing', 'Pricing'],
                   ['/developers', 'Developers'],
                   ['/security', 'Security'],

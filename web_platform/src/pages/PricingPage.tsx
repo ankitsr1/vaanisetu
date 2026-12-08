@@ -21,7 +21,7 @@ const PLANS = [
   {
     name: 'Clinic Desk & SMB Agents',
     price: '₹2,999 – ₹14,999 / mo',
-    sub: 'Zero meter anxiety on Local RTX or Hybrid Cloud L4',
+    sub: 'Zero meter anxiety on Sovereign Node or Hybrid Cloud L4',
     features: [
       'Unlimited OPD / Counter S2S & 5-Pillar Document AI',
       'Interactive BBox grounding, Ask-Doc Q&A & .xlsx export',

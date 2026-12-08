@@ -205,7 +205,7 @@ export function useSmartFrameHudController({
       return;
     }
     if (backendStatus !== 'live' || !backendWs) {
-      onPushSyncLog('Q-AR Nexus', 'Live RTX WS unavailable; running interactive HUD simulation.');
+      onPushSyncLog('Q-AR Nexus', 'Live GPU WS unavailable; running interactive HUD simulation.');
       return;
     }
     try {

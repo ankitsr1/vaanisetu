@@ -38,8 +38,8 @@ export const SmartFramePage: React.FC = () => {
   const [showDevControls, setShowDevControls] = useState(false);
   const [analysis, setAnalysis] = useState<SmartFrameAnalysisResponse | null>(null);
   const [syncLogs, setSyncLogs] = useState<Array<{ id: string; tag: string; msg: string }>>([
-    { id: 's1', tag: 'Speech Engine', msg: 'Silero VAD + IndicConformer + Mithi 24 kHz standing by.' },
-    { id: 's2', tag: 'Q-Vision AI', msg: 'RapidOCR + Apache-2.0 edge region detector active (0 AGPL).' },
+    { id: 's1', tag: 'Speech Engine', msg: 'Vaani-VAD™ + Vaani-Pulse™ + Vaani-Voice™ HD standing by.' },
+    { id: 's2', tag: 'Q-Vision AI', msg: 'Vaani-Vision™ Pro + Apache-2.0 edge region detector active (0 AGPL).' },
     { id: 's3', tag: 'Q-AR Nexus', msg: 'EMA SpatialAnchorTracker (32 slots) initialized · 0 B disk.' },
   ]);
 
@@ -78,7 +78,7 @@ export const SmartFramePage: React.FC = () => {
             className="inline-flex items-center gap-1.5 text-xs font-extrabold uppercase tracking-[0.12em]"
             style={{ color: 'var(--brand-saffron)' }}
           >
-            <Glasses className="h-4 w-4" /> Quantum Mind Network · Smart AI Frame™ v2.6
+            <Glasses className="h-4 w-4" /> Quantum Mind Network · Smart AI Frame™ v2.7
           </span>
           <h1 className="font-display mt-1 text-3xl sm:text-5xl" style={{ color: 'var(--ink-primary)' }}>
             Q-Translate AI™ · Q-Vision AI™ · Q-AR Nexus™
