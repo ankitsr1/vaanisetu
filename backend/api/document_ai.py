@@ -54,7 +54,11 @@ from backend.security.guard import (
     TokenBucketPolicy,
     assert_max_json_depth,
 )
-from backend.security.ip_stealth import sanitize_public_payload, sanitize_public_text
+from backend.security.ip_stealth import (
+    sanitize_public_error,
+    sanitize_public_payload,
+    sanitize_public_text,
+)
 from backend.storage.category_store import DocumentCategoryStore
 
 DEFAULT_DOCS_PER_MIN_LIMIT = 10
@@ -526,7 +530,7 @@ def create_document_ai_router(
         except DocumentValidationError as exc:
             raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
         except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise HTTPException(status_code=400, detail=sanitize_public_error(exc)) from exc
 
         return await asyncio.to_thread(
             _attach_resolved_category, result.to_dict(output_format=fmt_norm)
@@ -572,7 +576,7 @@ def create_document_ai_router(
         except DocumentValidationError as exc:
             raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
         except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise HTTPException(status_code=400, detail=sanitize_public_error(exc)) from exc
 
         if not shared_stream_guard.acquire(client_ip):
             raise HTTPException(
@@ -837,12 +841,18 @@ def create_document_ai_router(
                     except DocumentValidationError as exc:
                         loop.call_soon_threadsafe(
                             queue.put_nowait,
-                            ("error", {"status_code": exc.status_code, "detail": exc.detail}),
+                            (
+                                "error",
+                                {
+                                    "status_code": exc.status_code,
+                                    "detail": sanitize_public_error(exc),
+                                },
+                            ),
                         )
                     except ValueError as exc:
                         loop.call_soon_threadsafe(
                             queue.put_nowait,
-                            ("error", {"status_code": 400, "detail": str(exc)}),
+                            ("error", {"status_code": 400, "detail": sanitize_public_error(exc)}),
                         )
                     except Exception:  # noqa: BLE001
                         loop.call_soon_threadsafe(
@@ -929,7 +939,7 @@ def create_document_ai_router(
         except DocumentValidationError as exc:
             raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
         except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise HTTPException(status_code=400, detail=sanitize_public_error(exc)) from exc
 
     @router.post("/classify")
     async def classify_document(
@@ -970,7 +980,7 @@ def create_document_ai_router(
         except DocumentValidationError as exc:
             raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
         except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise HTTPException(status_code=400, detail=sanitize_public_error(exc)) from exc
 
     @router.post("/split")
     async def split_document(
@@ -1009,7 +1019,7 @@ def create_document_ai_router(
         except DocumentValidationError as exc:
             raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
         except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise HTTPException(status_code=400, detail=sanitize_public_error(exc)) from exc
 
     @router.post("/translate-batch")
     async def translate_batch_endpoint(
@@ -1068,7 +1078,7 @@ def create_document_ai_router(
         except DocumentValidationError as exc:
             raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
         except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise HTTPException(status_code=400, detail=sanitize_public_error(exc)) from exc
 
     @router.post("/export")
     async def export_document(request: Request, payload: DocumentExportRequest) -> Response:
@@ -1088,7 +1098,7 @@ def create_document_ai_router(
                 validation_report=payload.validation_report,
             )
         except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise HTTPException(status_code=400, detail=sanitize_public_error(exc)) from exc
 
         return Response(
             content=content,
@@ -1121,7 +1131,7 @@ def create_document_ai_router(
         except DocumentValidationError as exc:
             raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
         except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise HTTPException(status_code=400, detail=sanitize_public_error(exc)) from exc
 
     @router.post("/speak")
     async def speak_document(request: Request, payload: DocumentSpeakRequest) -> Response:
@@ -1129,7 +1139,7 @@ def create_document_ai_router(
         try:
             match = shared_resolver.resolve(payload.target_lang)
         except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise HTTPException(status_code=400, detail=sanitize_public_error(exc)) from exc
 
         speaker = match.language.female_voice if payload.speaker == "auto" else payload.speaker
         async with shared_sem:
@@ -1173,7 +1183,7 @@ def create_document_ai_router(
                 anonymize_ids=payload.anonymize_ids,
             )
         except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise HTTPException(status_code=400, detail=sanitize_public_error(exc)) from exc
         return sanitize_public_payload(
             {
                 "status": "ok",
@@ -1284,7 +1294,7 @@ def create_document_ai_router(
         except DocumentValidationError as exc:
             raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
         except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise HTTPException(status_code=400, detail=sanitize_public_error(exc)) from exc
         return sanitize_public_payload(out_payload)
 
     return router

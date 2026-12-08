@@ -28,6 +28,7 @@ from backend.security.guard import (
     SessionAdmissionGuard,
     SlidingWindowRateLimiter,
 )
+from backend.security.ip_stealth import sanitize_public_error
 
 ROOM_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 ROOM_CODE_RE = re.compile(r"^VS-[A-Z2-9]{4}$")
@@ -36,6 +37,7 @@ MAX_ROOM_SEATS = 8
 ROOM_TTL_SEC = 1800.0
 MAX_HISTORY_TURNS = 24
 MAX_TURN_CHARS = 1000
+MAX_ROOM_TURN_CHARS = MAX_TURN_CHARS
 MAX_PCM_BUFFER_BYTES = 2 * 1024 * 1024  # 2 MiB transient RAM buffer per spoken turn
 
 
@@ -152,7 +154,9 @@ class BridgeRoomRegistry:
             if idle_code is not None:
                 del self._rooms[idle_code]
             else:
-                self._rooms.popitem(last=False)
+                raise RuntimeError(
+                    "All bridge room slots currently have active participants; retry shortly."
+                )
         code = self._new_code()
         room = BridgeRoomState(
             room_code=code,
@@ -237,9 +241,15 @@ def create_bridge_rooms_router(
                 resolver, lang=payload.host_lang, hometown=payload.hometown
             )
         except ValueError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
+            raise HTTPException(status_code=422, detail=sanitize_public_error(exc)) from exc
 
-        room = room_registry.create_room(title=payload.title)
+        try:
+            room = room_registry.create_room(title=payload.title)
+        except RuntimeError as exc:
+            raise HTTPException(
+                status_code=429,
+                detail=sanitize_public_error(exc, "Bridge room capacity reached."),
+            ) from exc
         return {
             **room.snapshot(),
             "host_name": payload.host_name.strip()[:48] or "Host",
@@ -283,7 +293,9 @@ def create_bridge_rooms_router(
         speak: bool,
         cache_bypass: bool,
     ) -> None:
-        clean_text = normalize_indian_asr_text(raw_text)[:MAX_TURN_CHARS].strip()
+        clean_text = normalize_indian_asr_text((raw_text or "")[: MAX_TURN_CHARS * 2])[
+            :MAX_TURN_CHARS
+        ].strip()
         if not clean_text:
             return
         src_code, src_flores = _resolve_src_flores(
@@ -535,11 +547,21 @@ def create_bridge_rooms_router(
         await _broadcast_room_state(room)
 
         pcm_buf = bytearray()
+        ws_started = time.monotonic()
         try:
             while True:
-                msg = await asyncio.wait_for(
-                    websocket.receive(), timeout=security_policy.ws_idle_timeout_sec
+                elapsed_s = time.monotonic() - ws_started
+                if elapsed_s >= security_policy.ws_max_session_sec:
+                    await websocket.close(code=1000, reason="Bridge session duration limit reached")
+                    return
+                recv_timeout = max(
+                    0.05,
+                    min(
+                        security_policy.ws_idle_timeout_sec,
+                        security_policy.ws_max_session_sec - elapsed_s,
+                    ),
                 )
+                msg = await asyncio.wait_for(websocket.receive(), timeout=recv_timeout)
                 if msg.get("type") == "websocket.disconnect":
                     break
                 raw_bytes = msg.get("bytes")

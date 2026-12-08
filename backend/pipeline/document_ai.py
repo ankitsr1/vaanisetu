@@ -87,6 +87,7 @@ MAX_SPEAK_CHARS = 1500
 MAX_TRANSLATE_SEGMENTS = 24
 MAX_TRANSLATE_WALL_S = 14.0
 MAX_OOXML_UNCOMPRESSED_BYTES = 20 * 1024 * 1024
+MAX_OOXML_ENTRIES = 512
 MAX_ZIP_ARCHIVE_UNCOMPRESSED_BYTES = 15 * 1024 * 1024
 MAX_ZIP_ENTRIES = 25
 MAX_TRANSLATE_BATCH_LANGS = 5
@@ -299,13 +300,37 @@ class DocumentAnalysisResult:
         return base
 
 
+def _validate_zip_member_path(raw_name: str) -> PurePosixPath:
+    """Validate archive entry path against zip-slip traversal and drive prefixes."""
+    if not raw_name or "\\" in raw_name or raw_name.startswith("/"):
+        raise DocumentValidationError(
+            f"Blocked unsafe ZIP member path: {raw_name!r}", status_code=415
+        )
+    posix = PurePosixPath(raw_name)
+    if posix.is_absolute() or ".." in posix.parts or ":" in raw_name:
+        raise DocumentValidationError(
+            f"Blocked zip-slip traversal entry: {raw_name!r}", status_code=415
+        )
+    return posix
+
+
 def _validate_ooxml_zip(data: bytes, expected_member: str) -> None:
-    """Safely validate DOCX/XLSX/PPTX ZIP archives in RAM without zip-bomb expansion."""
+    """Safely validate DOCX/XLSX/PPTX ZIP archives in RAM via streaming decompression bounds."""
     try:
         with zipfile.ZipFile(io.BytesIO(data), "r") as zf:
-            names = set(zf.namelist())
-            total_uncompressed = sum(info.file_size for info in zf.infolist())
-            if total_uncompressed > MAX_OOXML_UNCOMPRESSED_BYTES:
+            infos = zf.infolist()
+            if len(infos) > MAX_OOXML_ENTRIES:
+                raise DocumentValidationError(
+                    f"Office archive contains too many entries (max {MAX_OOXML_ENTRIES})",
+                    status_code=413,
+                )
+            names: set[str] = set()
+            header_total = 0
+            for info in infos:
+                _validate_zip_member_path(info.filename)
+                names.add(info.filename)
+                header_total += max(0, info.file_size)
+            if header_total > MAX_OOXML_UNCOMPRESSED_BYTES:
                 raise DocumentValidationError(
                     "Office document uncompressed XML exceeds 20 MB safety budget",
                     status_code=413,
@@ -315,6 +340,21 @@ def _validate_ooxml_zip(data: bytes, expected_member: str) -> None:
                     "Invalid or corrupted Office XML package structure",
                     status_code=415,
                 )
+            actual_total = 0
+            for info in infos:
+                if info.is_dir() or info.filename.endswith("/"):
+                    continue
+                with zf.open(info, "r") as member_fp:
+                    while True:
+                        chunk = member_fp.read(65536)
+                        if not chunk:
+                            break
+                        actual_total += len(chunk)
+                        if actual_total > MAX_OOXML_UNCOMPRESSED_BYTES:
+                            raise DocumentValidationError(
+                                "Office document uncompressed XML exceeds 20 MB safety budget",
+                                status_code=413,
+                            )
     except DocumentValidationError:
         raise
     except Exception as exc:
@@ -4948,15 +4988,7 @@ def safe_extract_zip_entries(data: bytes) -> list[tuple[str, bytes]]:
                 )
             for info in infolist:
                 raw_name = info.filename
-                if not raw_name or "\\" in raw_name or raw_name.startswith("/"):
-                    raise DocumentValidationError(
-                        f"Blocked unsafe ZIP member path: {raw_name!r}", status_code=415
-                    )
-                posix = PurePosixPath(raw_name)
-                if posix.is_absolute() or ".." in posix.parts or ":" in raw_name:
-                    raise DocumentValidationError(
-                        f"Blocked zip-slip traversal entry: {raw_name!r}", status_code=415
-                    )
+                posix = _validate_zip_member_path(raw_name)
                 if info.is_dir() or raw_name.endswith("/"):
                     continue
                 if "__MACOSX" in posix.parts or posix.name.startswith("._"):

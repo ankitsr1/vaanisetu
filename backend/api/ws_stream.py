@@ -50,6 +50,7 @@ from backend.pipeline.register_agent import RegisterToneAdapter
 from backend.security.guard import (
     DEFAULT_WARMUP_PER_MIN_LIMIT,
     DEFAULT_WS_STARTS_PER_HOUR_LIMIT,
+    DEMO_HTML_SECURITY_HEADERS,
     ConcurrentStreamGuard,
     SecurityPolicy,
     SessionAdmissionGuard,
@@ -279,7 +280,7 @@ def create_app(
     @app.get("/demo", response_class=HTMLResponse)
     async def demo_client() -> HTMLResponse:
         html_content = await asyncio.to_thread(DEMO_HTML_PATH.read_text, encoding="utf-8")
-        return HTMLResponse(html_content)
+        return HTMLResponse(html_content, headers=DEMO_HTML_SECURITY_HEADERS)
 
     @app.get("/api/v1/models/registry")
     async def get_model_registry(request: Request) -> dict[str, Any]:

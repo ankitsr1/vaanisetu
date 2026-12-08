@@ -130,12 +130,15 @@ export function isEphemeralTunnel(url: string): boolean {
   return url.toLowerCase().includes('.trycloudflare.com');
 }
 
-function isBlockedIpv4Octets(a: number, b: number): boolean {
+function isBlockedIpv4Octets(a: number, b: number, c = 0): boolean {
   if (a === 10 || a === 127 || a === 0) return true;
   if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT RFC 6598
   if (a === 169 && b === 254) return true; // Cloud instance metadata SSRF block
   if (a === 192 && b === 168) return true;
+  if (a === 192 && b === 0 && c === 0) return true; // RFC 6890 IETF protocol assignments
+  if (a === 198 && (b === 18 || b === 19)) return true; // RFC 2544 benchmarking
   if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a >= 224) return true; // Multicast & reserved 224.0.0.0/3
   return false;
 }
 
@@ -151,7 +154,10 @@ function isBlockedPrivateIp(host: string): boolean {
     h === '0.0.0.0' ||
     h === '::1' ||
     h === '::' ||
+    h.startsWith('0:') ||
     h.startsWith('fe80:') ||
+    h.startsWith('fec0:') ||
+    h.startsWith('ff') ||
     h.startsWith('fc') ||
     h.startsWith('fd') ||
     h.startsWith('64:ff9b:')
@@ -166,15 +172,19 @@ function isBlockedPrivateIp(host: string): boolean {
     const hexParts = tail.split(':');
     if (hexParts.length === 2 && hexParts.every((p) => /^[0-9a-f]{1,4}$/.test(p))) {
       const hi = Number.parseInt(hexParts[0], 16);
-      return isBlockedIpv4Octets((hi >> 8) & 0xff, hi & 0xff);
+      const lo = Number.parseInt(hexParts[1], 16);
+      return isBlockedIpv4Octets((hi >> 8) & 0xff, hi & 0xff, (lo >> 8) & 0xff);
     }
     return true;
+  }
+  if (h.startsWith('::')) {
+    return true; // Deprecated IPv4-compatible ::/96 and unspecified prefixes
   }
   const parts = h.split('.').map((p) => Number(p));
   if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
     return false;
   }
-  return isBlockedIpv4Octets(parts[0], parts[1]);
+  return isBlockedIpv4Octets(parts[0], parts[1], parts[2]);
 }
 
 export function validateBackendUrl(raw: string): string | null {

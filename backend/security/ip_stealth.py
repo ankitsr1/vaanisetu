@@ -163,8 +163,19 @@ _PROXY_HEADER_NAMES: tuple[str, ...] = (
     "cf-ray",
     "x-forwarded-for",
     "x-forwarded-host",
+    "x-forwarded-proto",
+    "x-forwarded-port",
+    "x-real-ip",
+    "true-client-ip",
+    "x-cluster-client-ip",
+    "forwarded",
+    "via",
     "cdn-loop",
     "x-vaanisetu-public",
+)
+_ABS_WIN_PATH_RE = re.compile(r"[A-Za-z]:\\(?:[^\s\"'<>|]+\\)*[^\s\"'<>|]*")
+_ABS_POSIX_PATH_RE = re.compile(
+    r"(?:^|(?<=[\s(\"'=,:]))/(?:home|Users|var|opt|srv|root|etc|app|workspace|content)/[^\s\"'<>)]+"
 )
 
 _LOCAL_HOSTS: frozenset[str] = frozenset(
@@ -192,13 +203,27 @@ def map_public_engine_label(raw_engine: str) -> str:
 
 
 def sanitize_public_text(text: str) -> str:
-    """Scrub internal model names, runtimes, quantization tags, and hardware specs."""
+    """Scrub internal model names, runtimes, quantization tags, and filesystem paths."""
     cleaned = str(text or "")
+    cleaned = _ABS_WIN_PATH_RE.sub("[path]", cleaned)
+    cleaned = _ABS_POSIX_PATH_RE.sub("[path]", cleaned)
     for pat, repl in _TEXT_REPLACEMENTS:
         cleaned = pat.sub(repl, cleaned)
     if FORBIDDEN_PUBLIC_LEAK_RE.search(cleaned):
         cleaned = FORBIDDEN_PUBLIC_LEAK_RE.sub("VaaniSetu Compute", cleaned)
     return cleaned
+
+
+def sanitize_public_error(
+    exc: BaseException | str,
+    fallback: str = "Request processing failed.",
+) -> str:
+    """Return a public-safe, path-scrubbed single-line error message."""
+    raw = str(exc or "").strip()
+    if not raw or "Traceback" in raw or 'File "' in raw:
+        return fallback
+    cleaned = sanitize_public_text(raw).splitlines()[0].strip()
+    return cleaned[:200] if cleaned else fallback
 
 
 def sanitize_public_payload(obj: Any) -> Any:

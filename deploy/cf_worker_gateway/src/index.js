@@ -7,12 +7,15 @@ const ALLOWED_ORIGINS = new Set([
   "http://127.0.0.1:8080",
 ]);
 
-function isBlockedIpv4Octets(a, b) {
+function isBlockedIpv4Octets(a, b, c = 0) {
   if (a === 10 || a === 127 || a === 0) return true;
   if (a === 100 && b >= 64 && b <= 127) return true;
   if (a === 169 && b === 254) return true;
   if (a === 192 && b === 168) return true;
+  if (a === 192 && b === 0 && c === 0) return true;
+  if (a === 198 && (b === 18 || b === 19)) return true;
   if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a >= 224) return true;
   return false;
 }
 
@@ -27,7 +30,10 @@ function isPrivateOrMetadataHost(host) {
     h === "0.0.0.0" ||
     h === "::1" ||
     h === "::" ||
+    h.startsWith("0:") ||
     h.startsWith("fe80:") ||
+    h.startsWith("fec0:") ||
+    h.startsWith("ff") ||
     h.startsWith("fc") ||
     h.startsWith("fd") ||
     h.startsWith("64:ff9b:") ||
@@ -43,15 +49,19 @@ function isPrivateOrMetadataHost(host) {
     const hexParts = tail.split(":");
     if (hexParts.length === 2 && hexParts.every((p) => /^[0-9a-f]{1,4}$/.test(p))) {
       const hi = Number.parseInt(hexParts[0], 16);
-      return isBlockedIpv4Octets((hi >> 8) & 0xff, hi & 0xff);
+      const lo = Number.parseInt(hexParts[1], 16);
+      return isBlockedIpv4Octets((hi >> 8) & 0xff, hi & 0xff, (lo >> 8) & 0xff);
     }
+    return true;
+  }
+  if (h.startsWith("::")) {
     return true;
   }
   const parts = h.split(".").map((p) => Number(p));
   if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
     return false;
   }
-  return isBlockedIpv4Octets(parts[0], parts[1]);
+  return isBlockedIpv4Octets(parts[0], parts[1], parts[2]);
 }
 
 const ALLOWED_HTTP_METHODS = new Set(["GET", "POST", "PUT", "DELETE", "OPTIONS", "HEAD"]);

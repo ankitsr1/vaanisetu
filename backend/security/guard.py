@@ -5,6 +5,8 @@ from __future__ import annotations
 import hmac
 import ipaddress
 import os
+import re
+import socket
 import threading
 import time
 from collections import defaultdict, deque
@@ -14,6 +16,19 @@ from typing import Any
 from urllib.parse import urlparse
 
 from fastapi import HTTPException, Request, WebSocket
+
+DEMO_HTML_SECURITY_HEADERS: dict[str, str] = {
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "no-referrer",
+    "Content-Security-Policy": (
+        "default-src 'self'; script-src 'self' 'unsafe-inline'; "
+        "style-src 'self' 'unsafe-inline'; connect-src 'self' ws: wss:; frame-ancestors 'none'"
+    ),
+}
+_PAGES_PREVIEW_HOST_RE = re.compile(
+    r"^[a-z0-9-]{1,63}\.(?:vaanisetu|bhashasetu-s2s)\.pages\.dev$"
+)
 
 DEFAULT_ALLOWED_ORIGINS: tuple[str, ...] = (
     "https://vaanisetu.pages.dev",
@@ -44,6 +59,74 @@ _TRUSTED_PROXY_NETWORKS_V6 = (
     ipaddress.IPv6Network("fc00::/7"),
     ipaddress.IPv6Network("fe80::/10"),
 )
+_BLOCKED_OUTBOUND_V4_EXTRA = (
+    ipaddress.IPv4Network("0.0.0.0/8"),
+    ipaddress.IPv4Network("192.0.0.0/24"),
+    ipaddress.IPv4Network("198.18.0.0/15"),
+    ipaddress.IPv4Network("224.0.0.0/4"),
+    ipaddress.IPv4Network("240.0.0.0/4"),
+)
+_BLOCKED_OUTBOUND_V6_EXTRA = (
+    ipaddress.IPv6Network("64:ff9b::/96"),
+    ipaddress.IPv6Network("64:ff9b:1::/48"),
+    ipaddress.IPv6Network("fec0::/10"),
+    ipaddress.IPv6Network("ff00::/8"),
+)
+
+
+def _unwrap_ipv4_embedded_v6(
+    addr: ipaddress.IPv6Address,
+) -> ipaddress.IPv4Address | None:
+    """Return embedded IPv4 for ::ffff:0:0/96 or deprecated ::/96 IPv4-compatible literals."""
+    if addr.ipv4_mapped is not None:
+        return addr.ipv4_mapped
+    packed = addr.packed
+    if packed[:12] == b"\x00" * 12 and addr not in {
+        ipaddress.IPv6Address("::"),
+        ipaddress.IPv6Address("::1"),
+    }:
+        return ipaddress.IPv4Address(packed[12:])
+    return None
+
+
+def _is_blocked_outbound_ip(
+    addr: ipaddress.IPv4Address | ipaddress.IPv6Address,
+    *,
+    allow_loopback: bool,
+) -> bool:
+    """Return True if an IP literal or resolved address points to internal/non-public space."""
+    if isinstance(addr, ipaddress.IPv6Address):
+        embedded = _unwrap_ipv4_embedded_v6(addr)
+        if embedded is not None:
+            return _is_blocked_outbound_ip(embedded, allow_loopback=False)
+        if any(addr in net for net in _BLOCKED_OUTBOUND_V6_EXTRA):
+            return True
+        if any(addr in net for net in _TRUSTED_PROXY_NETWORKS_V6):
+            if allow_loopback and addr.is_loopback:
+                return False
+            return True
+        return (
+            addr.is_multicast
+            or addr.is_unspecified
+            or addr.is_link_local
+            or addr.is_site_local
+            or addr.is_private
+            or (addr.is_loopback and not allow_loopback)
+        )
+    if any(addr in net for net in _BLOCKED_OUTBOUND_V4_EXTRA):
+        return True
+    if any(addr in net for net in _TRUSTED_PROXY_NETWORKS_V4):
+        if allow_loopback and addr.is_loopback:
+            return False
+        return True
+    return (
+        addr.is_multicast
+        or addr.is_unspecified
+        or addr.is_link_local
+        or addr.is_private
+        or addr.is_reserved
+        or (addr.is_loopback and not allow_loopback)
+    )
 
 
 def _parse_normalized_ip(raw: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
@@ -74,7 +157,7 @@ def _is_trusted_proxy_peer(peer_host: str) -> bool:
 
 
 def is_safe_outbound_http_url(endpoint: str) -> bool:
-    """Allow loopback HTTP or non-private, non-metadata HTTPS outbound URLs only."""
+    """Allow loopback HTTP or non-private, non-metadata, non-rebinding HTTPS outbound URLs only."""
     try:
         parsed = urlparse(endpoint.strip())
     except ValueError:
@@ -91,21 +174,36 @@ def is_safe_outbound_http_url(endpoint: str) -> bool:
         or host.endswith((".local", ".internal", ".arpa"))
     ):
         return False
-    parsed_ip = _parse_normalized_ip(host)
-    is_loopback = host in {"localhost", "127.0.0.1", "::1"} or (
-        parsed_ip is not None and parsed_ip.is_loopback
+    try:
+        raw_ip: ipaddress.IPv4Address | ipaddress.IPv6Address | None = ipaddress.ip_address(
+            host.split("%", 1)[0]
+        )
+    except ValueError:
+        raw_ip = None
+
+    is_embedded_v6 = (
+        isinstance(raw_ip, ipaddress.IPv6Address) and _unwrap_ipv4_embedded_v6(raw_ip) is not None
     )
-    if parsed_ip is not None and not is_loopback:
-        if isinstance(parsed_ip, ipaddress.IPv4Address) and any(
-            parsed_ip in net for net in _TRUSTED_PROXY_NETWORKS_V4
-        ):
+    is_loopback = host in {"localhost", "127.0.0.1", "::1"} or (
+        raw_ip is not None and not is_embedded_v6 and raw_ip.is_loopback
+    )
+    if raw_ip is not None:
+        if _is_blocked_outbound_ip(raw_ip, allow_loopback=is_loopback):
             return False
-        if isinstance(parsed_ip, ipaddress.IPv6Address) and any(
-            parsed_ip in net for net in _TRUSTED_PROXY_NETWORKS_V6
-        ):
-            return False
-        if parsed_ip.is_multicast or parsed_ip.is_unspecified or parsed_ip.is_link_local:
-            return False
+    elif not is_loopback:
+        # Guard external hostnames against DNS rebinding into private/metadata/loopback space
+        try:
+            addr_infos = socket.getaddrinfo(host, None)
+        except OSError:
+            addr_infos = []
+        for info in addr_infos:
+            resolved_raw = str(info[4][0]).split("%", 1)[0]
+            try:
+                resolved_ip = ipaddress.ip_address(resolved_raw)
+            except ValueError:
+                continue
+            if _is_blocked_outbound_ip(resolved_ip, allow_loopback=False):
+                return False
     return not (scheme == "http" and not is_loopback)
 DEFAULT_WS_IDLE_TIMEOUT_SEC = 90.0
 DEFAULT_WS_MAX_SESSION_SEC = 300.0
@@ -417,8 +515,10 @@ class SecurityPolicy:
         host = (parsed.hostname or "").lower()
         if parsed.scheme in {"http", "https"} and host in {"localhost", "127.0.0.1"}:
             return True
-        return parsed.scheme == "https" and host.endswith(
-            (".vaanisetu.pages.dev", ".bhashasetu-s2s.pages.dev")
+        return (
+            parsed.scheme == "https"
+            and parsed.port is None
+            and bool(_PAGES_PREVIEW_HOST_RE.match(host))
         )
 
     def is_origin_allowed(self, origin: str | None) -> bool:

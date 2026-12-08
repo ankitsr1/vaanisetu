@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { AlertTriangle, CheckCircle2, Download, FileSpreadsheet, Play } from 'lucide-react';
 import { usePlatform } from '../../context/usePlatform';
+import { formatCsvRow } from '../../lib/csvSanitize';
 
 interface ReconciledReport {
   verify_gate: string;
@@ -58,13 +59,9 @@ function previewReconcileOffline(pages: Array<{ page: number; records: Array<{ s
       missing_serials.push({ serial_no: s, page: estPage, reason: `Serial #${s} missing near page ${estPage}` });
     }
   }
-  const esc = (v: string | number | null) => {
-    const t = String(v ?? '');
-    return /^[=+\-@\t\r]/.test(t) ? `'${t}` : t;
-  };
   const csv = [
     'page,serial_no,name,id_no,gender',
-    ...flat.map((r) => `${r.page},${r.serial_no ?? ''},${JSON.stringify(esc(r.name))},${JSON.stringify(esc(r.id_no))},${JSON.stringify(esc(r.gender))}`),
+    ...flat.map((r) => `${r.page},${r.serial_no ?? ''},${formatCsvRow([r.name, r.id_no, r.gender])}`),
   ].join('\n');
   return {
     verify_gate: 'Vaani-Verify™',

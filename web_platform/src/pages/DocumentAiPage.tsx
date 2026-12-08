@@ -3,6 +3,7 @@ import { Check, Code2, UploadCloud } from 'lucide-react';
 import { LANGUAGES_23, getLanguageMeta } from '../data/languages';
 import { usePlatform } from '../context/usePlatform';
 import { isAbortError } from '../lib/apiClient';
+import { formatCsvRow } from '../lib/csvSanitize';
 import { preprocessImageForOcr } from '../lib/imagePreprocess';
 import { DocBBoxField, DocResultAndExportPanel } from '../components/doc/DocResultAndExportPanel';
 import { ElectoralRollReconcilerCard } from '../components/doc/ElectoralRollReconcilerCard';
@@ -1115,7 +1116,7 @@ export const DocumentAiPage: React.FC = () => {
 
   const handleExportFormat = async (fmt: 'csv' | 'xlsx' | 'docx' | 'md' | 'json') => {
     const slug = selectedTemplate.toLowerCase().replace(/[^a-z0-9]+/g, '_') || 'vaanisetu_document';
-    const csvRows = fields.map((f) => `${JSON.stringify(f.label)},${JSON.stringify(f.value)},${f.confidence}`);
+    const csvRows = fields.map((f) => formatCsvRow([f.label, f.value, f.confidence]));
     const csvText = ['Field,Value,Confidence', ...csvRows].join('\n');
     const fieldsDict = Object.fromEntries(fields.map((f) => [f.label, f.value]));
     const activeDocMd = pillar !== 'parse' || translateDoc ? translatedMd : extractedMd;

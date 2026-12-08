@@ -13,6 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from backend.core.hometown_resolver import HometownResolver
 from backend.pipeline.register_agent import ASRMode, RegisterToneAdapter
 from backend.security.guard import SecurityPolicy, SlidingWindowRateLimiter
+from backend.security.ip_stealth import sanitize_public_error
 from backend.storage.sqlite_store import VaaniStateStore
 
 _CLIENT_ID_RE = re.compile(r"^[A-Za-z0-9._:-]{1,64}$")
@@ -172,6 +173,6 @@ def create_preferences_router(
         try:
             return shared_store.update(cid, payload)
         except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise HTTPException(status_code=400, detail=sanitize_public_error(exc)) from exc
 
     return router

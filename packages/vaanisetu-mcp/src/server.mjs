@@ -409,11 +409,41 @@ export function resolveApiUrl(env = process.env) {
   return cleaned;
 }
 
+const VALID_CLIENT_ID_RE = /^[A-Za-z0-9._:-]{1,64}$/;
+
+function sanitizeClientId(rawId, fallback = "default") {
+  const raw = rawId === undefined || rawId === null ? fallback : String(rawId);
+  const cleaned = raw.trim();
+  if (!cleaned) return fallback;
+  if (!VALID_CLIENT_ID_RE.test(cleaned)) {
+    return null;
+  }
+  return cleaned;
+}
+
+function sanitizeMultipartFilename(rawName) {
+  const base = path.basename(String(rawName || "upload.bin"));
+  const safe = base.replace(/[^A-Za-z0-9._-]/g, "_").replace(/^\.+/, "");
+  return (safe || "upload.bin").slice(0, 120);
+}
+
 function buildHeaders(env = process.env, extra = {}) {
-  const headers = { ...extra };
+  const headers = {};
+  for (const [k, v] of Object.entries(extra)) {
+    if (typeof k === "string" && typeof v === "string" && !/[\r\n]/.test(k) && !/[\r\n]/.test(v)) {
+      headers[k] = v;
+    }
+  }
   const key = (env.VAANISETU_API_KEY || "").trim();
-  if (key) {
+  if (key && !/[\r\n]/.test(key)) {
     headers["X-API-Key"] = key;
+  }
+  const envClientId = (env.VAANISETU_CLIENT_ID || "").trim();
+  if (envClientId && !("X-VaaniSetu-Client-Id" in headers)) {
+    const cleanEnvClientId = sanitizeClientId(envClientId, "");
+    if (cleanEnvClientId) {
+      headers["X-VaaniSetu-Client-Id"] = cleanEnvClientId;
+    }
   }
   return headers;
 }
@@ -535,7 +565,7 @@ async function loadBinaryInput({ b64Value, filePathValue, fallbackName, maxBytes
     if (buf.length > maxBytes) {
       throw new Error(`Payload exceeds ${Math.round(maxBytes / (1024 * 1024))} MiB cap.`);
     }
-    return { buffer: buf, safeName: path.basename(fallbackName || "upload.bin") };
+    return { buffer: buf, safeName: sanitizeMultipartFilename(fallbackName || "upload.bin") };
   }
 
   if (typeof filePathValue === "string" && filePathValue.trim().length > 0) {
@@ -543,22 +573,38 @@ async function loadBinaryInput({ b64Value, filePathValue, fallbackName, maxBytes
     assertSafeInputFilePath(rawPath);
     const resolved = path.resolve(rawPath);
     assertSafeInputFilePath(resolved);
-    const lstat = await fs.lstat(resolved);
+    let cur = resolved;
+    for (let depth = 0; depth < 32; depth += 1) {
+      const parent = path.dirname(cur);
+      const isDarwinSysLink =
+        process.platform === "darwin" && (cur === "/tmp" || cur === "/var" || cur === "/etc");
+      if (!isDarwinSysLink) {
+        const curStat = await fs.lstat(cur);
+        if (curStat.isSymbolicLink()) {
+          throw new Error(`Symlink inputs are blocked for security: ${cur}`);
+        }
+      }
+      if (parent === cur) break;
+      cur = parent;
+    }
+    const realResolved = await fs.realpath(resolved);
+    assertSafeInputFilePath(realResolved);
+    const lstat = await fs.lstat(realResolved);
     if (lstat.isSymbolicLink()) {
-      throw new Error(`Symlink inputs are blocked for security: ${resolved}`);
+      throw new Error(`Symlink inputs are blocked for security: ${realResolved}`);
     }
     if (!lstat.isFile()) {
-      throw new Error(`Path is not a regular file: ${resolved}`);
+      throw new Error(`Path is not a regular file: ${realResolved}`);
     }
     if (lstat.size <= 0 || lstat.size > maxBytes) {
       throw new Error(
         `File size (${lstat.size} bytes) must be within 1..${maxBytes} bytes.`
       );
     }
-    const buf = await fs.readFile(resolved);
+    const buf = await fs.readFile(realResolved);
     return {
       buffer: buf,
-      safeName: path.basename(fallbackName || resolved),
+      safeName: sanitizeMultipartFilename(fallbackName || realResolved),
     };
   }
 
@@ -730,8 +776,12 @@ export async function callTool(name, args = {}, env = process.env) {
 
     case "vaanisetu_speech_preferences": {
       const action = String(safeArgs.action || "get").toLowerCase();
+      const validatedClientId = sanitizeClientId(safeArgs.client_id, "default");
+      if (!validatedClientId) {
+        throw new Error("Invalid client_id header value; permitted [A-Za-z0-9._:-]{1,64}.");
+      }
       const clientHeaders = {
-        "X-VaaniSetu-Client-Id": String(safeArgs.client_id || "default"),
+        "X-VaaniSetu-Client-Id": validatedClientId,
       };
       if (action === "update") {
         const body = {};

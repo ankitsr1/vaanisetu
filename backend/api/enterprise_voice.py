@@ -19,6 +19,7 @@ from backend.agents.monitoring_and_workflows import (
     get_vertical_playbook,
 )
 from backend.security.guard import SecurityPolicy, SlidingWindowRateLimiter
+from backend.security.ip_stealth import sanitize_public_error
 from backend.storage.sqlite_store import VaaniStateStore
 
 _EMAIL_RE = re.compile(r"^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,24}$")
@@ -117,9 +118,9 @@ def create_enterprise_voice_router(
             )
             return {"status": "applied", "issue": updated}
         except KeyError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
+            raise HTTPException(status_code=404, detail=sanitize_public_error(exc)) from exc
         except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise HTTPException(status_code=400, detail=sanitize_public_error(exc)) from exc
 
     @router.get("/analytics/calls")
     async def get_call_analytics(request: Request) -> dict[str, Any]:
@@ -215,7 +216,7 @@ def create_enterprise_voice_router(
         try:
             state_store.save_partner_lead(lead)
         except ValueError as exc:
-            raise HTTPException(status_code=429, detail=str(exc)) from exc
+            raise HTTPException(status_code=429, detail=sanitize_public_error(exc)) from exc
         return {"status": "submitted", "lead": lead}
 
     return router

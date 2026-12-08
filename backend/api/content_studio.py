@@ -34,6 +34,7 @@ from backend.security.guard import (
     SlidingWindowRateLimiter,
     TokenBucketPolicy,
 )
+from backend.security.ip_stealth import sanitize_public_error
 from backend.storage.sqlite_store import VaaniStateStore
 
 MAX_STUDIO_TTS_CHARS = 1000
@@ -218,7 +219,7 @@ def create_content_studio_router(
         try:
             tgt = resolver.resolve(payload.target_lang).language
         except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise HTTPException(status_code=400, detail=sanitize_public_error(exc)) from exc
 
         speaker = (
             "male"
@@ -277,7 +278,7 @@ def create_content_studio_router(
             if mode not in {"translate", "translit", "codemix"}:
                 raise ValueError("mode must be translate, translit, or codemix")
         except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise HTTPException(status_code=400, detail=sanitize_public_error(exc)) from exc
 
         cleaned = shared_tone.prepare_for_mt(
             payload.text.strip(), tone=parsed_tone, domain=parsed_domain
@@ -389,7 +390,7 @@ def create_content_studio_router(
             parsed_domain = shared_tone.parse_domain(payload.domain).value
             parsed_tone = shared_tone.parse_tone(payload.tone).value
         except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise HTTPException(status_code=400, detail=sanitize_public_error(exc)) from exc
 
         speaker = (
             "male"

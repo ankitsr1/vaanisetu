@@ -18,7 +18,11 @@ import numpy as np
 
 MAX_AUDIO_UPLOAD_BYTES = 10 * 1024 * 1024  # 10 MiB
 MAX_AUDIO_DURATION_SEC = 120.0
+MAX_AUDIO_CHANNELS = 16
+MIN_AUDIO_SAMPLE_RATE = 1000
+MAX_AUDIO_SAMPLE_RATE = 384000
 TARGET_ASR_SAMPLE_RATE = 16000
+MAX_DECODED_AUDIO_PCM_BYTES = int((MAX_AUDIO_DURATION_SEC + 2.0) * TARGET_ASR_SAMPLE_RATE * 2)
 
 _DISALLOWED_NON_AUDIO_PREFIXES = (
     b"%PDF-",
@@ -98,12 +102,27 @@ def _resample_float_mono(
 ) -> bytes:
     if samples.size == 0:
         return b""
-    if src_rate <= 0:
-        raise AudioIngestError("Invalid audio sample rate in container.", status_code=422)
+    if src_rate < MIN_AUDIO_SAMPLE_RATE or src_rate > MAX_AUDIO_SAMPLE_RATE:
+        raise AudioIngestError(
+            "Audio sample rate outside safe decoding bounds (1 kHz–384 kHz).",
+            status_code=422,
+        )
     mono = samples.astype(np.float32, copy=False)
+    n_src = int(mono.shape[0])
+    max_src_samples = int((MAX_AUDIO_DURATION_SEC + 2.0) * MAX_AUDIO_SAMPLE_RATE)
+    if n_src > max_src_samples:
+        raise AudioIngestError(
+            "Audio stream exceeds maximum decoded duration safety limit.",
+            status_code=413,
+        )
     if src_rate != dst_rate:
-        n_src = mono.shape[0]
         n_dst = max(1, round(n_src * (dst_rate / float(src_rate))))
+        max_dst_samples = int((MAX_AUDIO_DURATION_SEC + 2.0) * dst_rate)
+        if n_dst > max_dst_samples:
+            raise AudioIngestError(
+                "Audio stream exceeds maximum decoded duration safety limit.",
+                status_code=413,
+            )
         x_old = np.linspace(0.0, 1.0, num=n_src, endpoint=False)
         x_new = np.linspace(0.0, 1.0, num=n_dst, endpoint=False)
         mono = np.interp(x_new, x_old, mono).astype(np.float32, copy=False)
@@ -112,15 +131,34 @@ def _resample_float_mono(
 
 
 def _decode_wav_stdlib(raw_bytes: bytes) -> bytes:
+    max_frames_limit = 0
     with wave.open(io.BytesIO(raw_bytes), "rb") as wf:
         channels = wf.getnchannels()
         sampwidth = wf.getsampwidth()
         framerate = wf.getframerate()
         nframes = wf.getnframes()
-        raw_pcm = wf.readframes(nframes)
 
-    if channels < 1 or framerate <= 0:
-        raise AudioIngestError("Corrupt WAV stream metadata.", status_code=422)
+        if (
+            channels < 1
+            or channels > MAX_AUDIO_CHANNELS
+            or framerate < MIN_AUDIO_SAMPLE_RATE
+            or framerate > MAX_AUDIO_SAMPLE_RATE
+        ):
+            raise AudioIngestError("Corrupt or unsafe WAV stream metadata.", status_code=422)
+        if sampwidth not in {1, 2, 4}:
+            raise AudioIngestError(
+                f"Unsupported WAV sample width: {sampwidth * 8}-bit.", status_code=422
+            )
+
+        max_frames_limit = int((MAX_AUDIO_DURATION_SEC + 2.0) * framerate)
+        if nframes < 0 or nframes > max_frames_limit:
+            raise AudioIngestError(
+                "WAV stream exceeds maximum duration safety limit.", status_code=413
+            )
+        expected_pcm_bytes = nframes * channels * sampwidth
+        if expected_pcm_bytes > max(len(raw_bytes) * 4, MAX_AUDIO_UPLOAD_BYTES):
+            raise AudioIngestError("Corrupt WAV stream length header.", status_code=422)
+        raw_pcm = wf.readframes(min(nframes, max_frames_limit))
 
     if sampwidth == 1:
         arr = (np.frombuffer(raw_pcm, dtype=np.uint8).astype(np.float32) - 128.0) / 128.0
@@ -142,7 +180,27 @@ def _decode_wav_stdlib(raw_bytes: bytes) -> bytes:
 def _decode_soundfile(raw_bytes: bytes) -> bytes:
     import soundfile as sf
 
-    data, samplerate = sf.read(io.BytesIO(raw_bytes), dtype="float32", always_2d=True)
+    info = sf.info(io.BytesIO(raw_bytes))
+    if (
+        info.channels < 1
+        or info.channels > MAX_AUDIO_CHANNELS
+        or info.samplerate < MIN_AUDIO_SAMPLE_RATE
+        or info.samplerate > MAX_AUDIO_SAMPLE_RATE
+    ):
+        raise AudioIngestError("Unsafe audio container stream metadata.", status_code=422)
+    if info.duration > (MAX_AUDIO_DURATION_SEC + 2.0) or (
+        info.frames > 0 and info.frames > int((MAX_AUDIO_DURATION_SEC + 2.0) * info.samplerate)
+    ):
+        raise AudioIngestError(
+            "Audio stream exceeds maximum duration safety limit.", status_code=413
+        )
+
+    data, samplerate = sf.read(
+        io.BytesIO(raw_bytes),
+        frames=int((MAX_AUDIO_DURATION_SEC + 2.0) * info.samplerate),
+        dtype="float32",
+        always_2d=True,
+    )
     mono = data.mean(axis=1)
     return _resample_float_mono(mono, int(samplerate), TARGET_ASR_SAMPLE_RATE)
 
@@ -163,6 +221,8 @@ def _decode_ffmpeg_pipe(raw_bytes: bytes, container: str) -> bytes:
         "-i",
         "pipe:0",
         "-vn",
+        "-t",
+        f"{MAX_AUDIO_DURATION_SEC + 1.0:.1f}",
         "-ac",
         "1",
         "-ar",
@@ -187,6 +247,11 @@ def _decode_ffmpeg_pipe(raw_bytes: bytes, container: str) -> bytes:
         raise AudioIngestError(
             f"Failed to decode .{container} audio in RAM: {stderr or 'invalid stream'}",
             status_code=422,
+        )
+    if len(proc.stdout) > MAX_DECODED_AUDIO_PCM_BYTES:
+        raise AudioIngestError(
+            "Decoded audio stream exceeds maximum RAM duration limit.",
+            status_code=413,
         )
     return proc.stdout
 

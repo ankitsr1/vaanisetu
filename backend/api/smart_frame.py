@@ -7,6 +7,7 @@ import base64
 import contextlib
 import json
 import logging
+import math
 import threading
 import time
 from collections.abc import AsyncIterator, Callable
@@ -51,7 +52,11 @@ from backend.security.guard import (
     SessionAdmissionGuard,
     SlidingWindowRateLimiter,
 )
-from backend.security.ip_stealth import sanitize_public_payload, sanitize_public_text
+from backend.security.ip_stealth import (
+    sanitize_public_error,
+    sanitize_public_payload,
+    sanitize_public_text,
+)
 from backend.storage.category_store import DocumentCategoryStore
 
 logger = logging.getLogger(__name__)
@@ -193,7 +198,7 @@ def create_smart_frame_router(
         except SmartFrameValidationError as exc:
             raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
         except ValueError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
+            raise HTTPException(status_code=422, detail=sanitize_public_error(exc)) from exc
 
     @router.post("/analyze-frame-stream")
     async def analyze_smart_frame_stream_endpoint(
@@ -305,12 +310,22 @@ def create_smart_frame_router(
                 except SmartFrameValidationError as exc:
                     loop.call_soon_threadsafe(
                         queue.put_nowait,
-                        ("error", {"detail": exc.detail, "status_code": exc.status_code}),
+                        (
+                            "error",
+                            {"detail": sanitize_public_error(exc), "status_code": exc.status_code},
+                        ),
                     )
-                except Exception as exc:
+                except Exception:
+                    logger.exception("Smart Frame streaming analysis failed")
                     loop.call_soon_threadsafe(
                         queue.put_nowait,
-                        ("error", {"detail": str(exc), "status_code": 500}),
+                        (
+                            "error",
+                            {
+                                "detail": "Smart Frame streaming analysis failed.",
+                                "status_code": 500,
+                            },
+                        ),
                     )
                 finally:
                     loop.call_soon_threadsafe(queue.put_nowait, None)
@@ -386,7 +401,7 @@ def create_smart_frame_router(
             )
             return res
         except ValueError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
+            raise HTTPException(status_code=422, detail=sanitize_public_error(exc)) from exc
 
     @router.websocket("/hud")
     async def smart_frame_hud_ws(
@@ -453,10 +468,20 @@ def create_smart_frame_router(
                     result = await asyncio.to_thread(_proc)
                 await _send_hud({"type": "hud_frame", **result})
 
+            ws_started = time.monotonic()
             while True:
-                msg = await asyncio.wait_for(
-                    websocket.receive(), timeout=security_policy.ws_idle_timeout_sec
+                elapsed_s = time.monotonic() - ws_started
+                if elapsed_s >= security_policy.ws_max_session_sec:
+                    await websocket.close(code=1000, reason="Session duration limit reached")
+                    return
+                recv_timeout = max(
+                    0.05,
+                    min(
+                        security_policy.ws_idle_timeout_sec,
+                        security_policy.ws_max_session_sec - elapsed_s,
+                    ),
                 )
+                msg = await asyncio.wait_for(websocket.receive(), timeout=recv_timeout)
                 if msg.get("type") == "websocket.disconnect":
                     break
                 raw_bytes = msg.get("bytes")
@@ -576,12 +601,26 @@ def create_smart_frame_router(
                         }
                     )
                 elif ctype == "pose_6dof":
+                    try:
+                        yaw = float(cmd.get("yaw", 0.0))
+                        pitch = float(cmd.get("pitch", 0.0))
+                        roll = float(cmd.get("roll", 0.0))
+                    except (TypeError, ValueError):
+                        await _send_hud(
+                            {"type": "error", "detail": "pose_6dof coordinates must be numeric"}
+                        )
+                        continue
+                    if not (math.isfinite(yaw) and math.isfinite(pitch) and math.isfinite(roll)):
+                        await _send_hud(
+                            {"type": "error", "detail": "pose_6dof coordinates must be finite"}
+                        )
+                        continue
                     await _send_hud(
                         {
                             "type": "hud_pose_ack",
-                            "yaw": round(float(cmd.get("yaw", 0.0)), 3),
-                            "pitch": round(float(cmd.get("pitch", 0.0)), 3),
-                            "roll": round(float(cmd.get("roll", 0.0)), 3),
+                            "yaw": round(yaw, 3),
+                            "pitch": round(pitch, 3),
+                            "roll": round(roll, 3),
                         }
                     )
         except (TimeoutError, WebSocketDisconnect) as exc:

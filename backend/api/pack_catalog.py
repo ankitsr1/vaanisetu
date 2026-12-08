@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from backend.core.hometown_resolver import HometownResolver
 from backend.edge.hardware_router import DeviceTelemetry, HardwareRouter
 from backend.security.guard import SecurityPolicy, SlidingWindowRateLimiter, assert_https_url
+from backend.security.ip_stealth import sanitize_public_error
 from backend.storage.r2_store import resolve_pack_store
 from edge_export.build_pack_manifest import build_default_manifest, validate_manifest_document
 
@@ -147,7 +148,7 @@ def create_edge_router(
                 resolved_lang = match.language.code
                 hometown_meta = match.to_dict()
             except ValueError as exc:
-                raise HTTPException(status_code=400, detail=str(exc)) from exc
+                raise HTTPException(status_code=400, detail=sanitize_public_error(exc)) from exc
 
         telemetry = DeviceTelemetry(
             total_ram_gb=req.total_ram_gb,

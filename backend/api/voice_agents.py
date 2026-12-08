@@ -9,6 +9,7 @@ import re
 import threading
 import time
 import uuid
+from collections import deque
 from datetime import datetime
 from typing import Any
 
@@ -36,6 +37,10 @@ from backend.security.guard import (
     SlidingWindowRateLimiter,
     assert_max_json_depth,
 )
+from backend.security.ip_stealth import sanitize_public_error
+
+MAX_CALL_TRANSCRIPT_TURNS = 200
+MAX_CALL_USER_TEXT_CHARS = 1500
 
 
 class AutoBuildAgentRequest(BaseModel):
@@ -177,7 +182,7 @@ def create_voice_agents_router(
         try:
             created = shared_store.create_agent(payload.model_dump())
         except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise HTTPException(status_code=400, detail=sanitize_public_error(exc)) from exc
         return {"agent": created}
 
     @router.get("/agents/{agent_id}")
@@ -210,7 +215,7 @@ def create_voice_agents_router(
             shared_store.delete_agent(agent_id)
             return {"deleted": True, "agent_id": agent_id}
         except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise HTTPException(status_code=400, detail=sanitize_public_error(exc)) from exc
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=f"Unknown agent {agent_id}") from exc
 
@@ -240,7 +245,7 @@ def create_voice_agents_router(
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=f"Unknown agent {agent_id}") from exc
         except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise HTTPException(status_code=400, detail=sanitize_public_error(exc)) from exc
         if not result["published"]:
             raise HTTPException(
                 status_code=400,
@@ -297,7 +302,7 @@ def create_voice_agents_router(
             if str(agent.get("voice_persona", "")).lower() in {"satvik", "arjun", "dev"}
             else "female"
         )
-        transcript_log: list[dict[str, Any]] = []
+        transcript_log: deque[dict[str, Any]] = deque(maxlen=MAX_CALL_TRANSCRIPT_TURNS)
         execution_id = f"call_{uuid.uuid4().hex[:8]}"
         cancel_lock = threading.Lock()
         active_cancel: threading.Event | None = None
@@ -349,6 +354,7 @@ def create_voice_agents_router(
 
         async def _send_agent_step(user_text: str) -> None:
             nonlocal active_cancel, active_tts_task
+            bounded_user = (user_text or "").strip()[:MAX_CALL_USER_TEXT_CHARS]
             cancel_ev = threading.Event()
             with cancel_lock:
                 if active_cancel is not None:
@@ -357,7 +363,7 @@ def create_voice_agents_router(
             if active_tts_task is not None and not active_tts_task.done():
                 active_tts_task.cancel()
             t0 = time.perf_counter()
-            step = runner.step(user_text)
+            step = runner.step(bounded_user)
             safe_reply, violations = evaluate_turn_guardrails(
                 step.reply_text, guardrails, turn_index=step.turn_count
             )
@@ -383,8 +389,8 @@ def create_voice_agents_router(
                 "tts_ttfa_ms": tts_ttfa_est,
                 "e2e_ttfa_ms": round(12.0 + planner_ms + mt_ms, 2),
             }
-            if user_text:
-                transcript_log.append({"role": "user", "text": user_text})
+            if bounded_user:
+                transcript_log.append({"role": "user", "text": bounded_user})
             transcript_log.append({"role": "agent", "node_id": step.node_id, "text": final_reply})
             default_sr = int(getattr(gateway.runtime_getter().tts, "sample_rate", 24_000))
             await websocket.send_text(
@@ -446,11 +452,21 @@ def create_voice_agents_router(
         # Emit opening disclosure node immediately when caller connects
         await _send_agent_step("")
 
+        ws_started = time.monotonic()
         try:
             while True:
-                msg = await asyncio.wait_for(
-                    websocket.receive(), timeout=shared_sec.ws_idle_timeout_sec
+                elapsed_s = time.monotonic() - ws_started
+                if elapsed_s >= shared_sec.ws_max_session_sec:
+                    await websocket.close(code=1000, reason="Call session duration limit reached")
+                    break
+                recv_timeout = max(
+                    0.05,
+                    min(
+                        shared_sec.ws_idle_timeout_sec,
+                        shared_sec.ws_max_session_sec - elapsed_s,
+                    ),
                 )
+                msg = await asyncio.wait_for(websocket.receive(), timeout=recv_timeout)
                 if msg.get("type") == "websocket.disconnect":
                     break
                 text_frame = msg.get("text")
@@ -472,7 +488,7 @@ def create_voice_agents_router(
                         continue
                     kind = str(cmd.get("type", "")).lower()
                     if kind == "user_text":
-                        user_msg = str(cmd.get("text", "")).strip()
+                        user_msg = str(cmd.get("text", "")).strip()[:MAX_CALL_USER_TEXT_CHARS]
                         await _send_agent_step(user_msg)
                     elif kind == "barge_in":
                         _trigger_call_barge_in()
@@ -559,7 +575,7 @@ def create_voice_agents_router(
                 guardrails=guardrails,
             )
         except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise HTTPException(status_code=400, detail=sanitize_public_error(exc)) from exc
         return {"campaign": created}
 
     @router.post("/campaigns/{campaign_id}/start")

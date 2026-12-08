@@ -21,6 +21,7 @@ from backend.pipeline.audio_ingest import (
 from backend.pipeline.interfaces import synthesize_stream_resilient
 from backend.pipeline.register_agent import RegisterToneAdapter, normalize_indian_asr_text
 from backend.security.guard import SecurityPolicy, SlidingWindowRateLimiter
+from backend.security.ip_stealth import sanitize_public_error
 
 
 def create_audio_translate_router(
@@ -111,7 +112,7 @@ def create_audio_translate_router(
             resolved_domain = shared_tone.parse_domain(domain).value
             resolved_asr_mode = shared_tone.parse_asr_mode(asr_mode).value
         except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise HTTPException(status_code=400, detail=sanitize_public_error(exc)) from exc
 
         req_speaker = speaker.strip().lower()
         if req_speaker in {"", "auto", "female"}:
