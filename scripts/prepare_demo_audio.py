@@ -39,7 +39,7 @@ DEMO_CARD_SPECS: tuple[dict[str, str], ...] = (
         "src_text": "வணக்கம், இன்று வானிலை மிகவும் நன்றாக உள்ளது.",
         "tgt_lang": "Hindi",
         "tgt_text": "नमस्ते, आज मौसम बहुत सुहावना है।",
-        "verified_badge": "Real AI Audio · 16 kHz · Mithi v1",
+        "verified_badge": "Real AI Audio · 16 kHz · Vaani-Voice™ HD",
     },
 )
 

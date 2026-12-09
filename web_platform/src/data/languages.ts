@@ -145,6 +145,19 @@ export function formatLanguageDisplayName(lang: LanguageMeta): string {
   return `${name} (${nativeName})`;
 }
 
+export function formatDropdownLanguageLabel(lang: LanguageMeta): string {
+  const name = lang.name.trim();
+  const nativeName = lang.nativeName.trim();
+  if (
+    !nativeName ||
+    name.toLowerCase() === nativeName.toLowerCase() ||
+    name.toLowerCase().includes(nativeName.toLowerCase())
+  ) {
+    return name;
+  }
+  return `${nativeName} · ${name}`;
+}
+
 export function formatLanguageBadge(lang: LanguageMeta): string {
   const nameUpper = lang.name.trim().toUpperCase();
   const nativeName = lang.nativeName.trim();

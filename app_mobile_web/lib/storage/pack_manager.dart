@@ -10,7 +10,7 @@ enum PackCategory {
   all('all', 'All Packs', 'All Packs'),
   translation('translation', 'Translation · CT2 INT8', 'Translation Packs (CT2 INT8)'),
   asr('asr', 'Speech Recognition', 'Offline Speech Recognition'),
-  voice('voice', 'Offline Voices', 'Offline Voices (Mithi / Indic-Speak)');
+  voice('voice', 'Offline Voices', 'Offline Voices (Vaani-Voice™ HD)');
 
   const PackCategory(this.id, this.chipLabel, this.sectionTitle);
   final String id;

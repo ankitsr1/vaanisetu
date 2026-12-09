@@ -78,7 +78,7 @@ export const Footer: React.FC = () => {
                 className="no-underline hover:underline"
                 style={{ color: 'var(--ink-muted)' }}
               >
-                Android APK &amp; iOS IPA (v2.1.0)
+                Android APK &amp; iOS IPA (v2.2.0)
               </a>
               <Link to="/partners" className="no-underline hover:underline" style={{ color: 'var(--ink-muted)' }}>
                 White-Label Partner Program

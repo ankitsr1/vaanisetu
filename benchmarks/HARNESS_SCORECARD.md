@@ -1,37 +1,37 @@
 # VaaniSetu Evaluation Harness Scorecard
 
 - **Mode:** `local`
-- **Generated (UTC):** `2026-12-09T06:45:20.777187+00:00`
+- **Generated (UTC):** `2026-12-09T07:58:53.944369+00:00`
 - **Overall Result:** `PASS`
-- **Total Duration:** `28146.02 ms`
+- **Total Duration:** `19113.86 ms`
 
 | Gate | Check | Status | Duration | Summary |
 | :--- | :--- | :--- | :--- | :--- |
-| `gate_1` | Static Analysis, Pytest Zero-Warning & Source Footprint | **PASS** | 256.2 ms | ruff=OK, pytest=SKIPPED, tracked=12.730 MB (451 files) |
-| `gate_2` | Deterministic S2S E2E Streaming & Script Integrity | **PASS** | 419.5 ms | 4/4 S2S routes passed |
-| `gate_3` | IP License Cleanliness, 17-Pack Parity & Demo WAV Integrity | **PASS** | 2.3 ms | parity=True, packs=17, nc_blocked=True, wavs=True |
-| `gate_4` | Cybersecurity Hygiene, Manifest Hardening & Origin Guards | **PASS** | 2980.6 ms | secrets=0, android_cleartext_false=True, web_headers=True, evil_origin_403=True |
-| `gate_5` | Dead-Link Audit & Anti-404 UI CTA Policy | **PASS** | 7604.7 ms | hf_sandbox_hidden=True, apk_cta=True, probed_urls=14, links_ok=True |
-| `gate_6` | Scorecard & Audit Artifact Emission | **PASS** | 1.6 ms | Wrote harness_scorecard.json and HARNESS_SCORECARD.md |
-| `gate_7` | Document AI OCR, Tables, PII Masking, Export, Q&A & Read-Aloud | **PASS** | 715.5 ms | pdf=200, tables=True, pii=True, xss_esc=True, spoof=415, speak_hz=24000, docx=True, qa=True |
-| `gate_8` | Blur Enhancer, Indian Checksums, Office Stage-0 & Scene Mode | **PASS** | 7920.1 ms | blur=True, checksums=True, math=True, html=True, scene=True |
-| `gate_9` | Interactive BBoxes, Voice-Note S2S, Android OS Intents & vaanisetu-mcp | **PASS** | 350.4 ms | index=True, bboxes=True, previews=True, audio=True, spoof415=True, mcp=True, android=True |
-| `gate_10` | 5-Pillar Doc AI, XLSX Export, 7-Tool MCP & Paused Mobile CI | **PASS** | 591.2 ms | extract=True, null_absent=True, classify=True, split=True, batch_tx=True, xlsx=True, mcp7=True, mobile_paused=True |
-| `gate_11` | Acyclic Code Graph & TRAI-Guarded Voice Agent Studio | **PASS** | 1025.3 ms | graph=True, agents=True, autobuild=True, ab=True, trai_night=True, trai_dnd=True, ws_call=True |
-| `gate_12` | Own-Model Gateway, Content Studio, 3D WebGL Orb, 10-Tool MCP & SEO | **PASS** | 228.7 ms | registry=True, prefs=True, studio_tts=True, cors_put=True, orb_js=True, seo=True, mcp10=True, clean_room=True |
-| `gate_13` | Uncached S2S Streaming Cache, Chunking, VRAM Governor & Barge-In | **PASS** | 388.9 ms | chunk=True, mt_cache=True, tts_bypass=True, ws_bypass=True, agent_barge=True, vram=True |
-| `gate_14` | SQLite WAL, Dub-Line, Self-Hosted Three.js, Strict CSP & Stitch Design | **PASS** | 189.3 ms | sqlite_wal=True, dub_line=True, three_local=True, strict_csp=True, stitch=True, version_2_0_0=True |
-| `gate_15` | Bundled OFL Fonts, GLSL 3D Orb, Auto-LID, KV Self-Heal & Web UX Polish | **PASS** | 1.9 ms | fonts=True, glsl_orb=True, auto_lid=True, kv_self_heal=True, ui_polish=True |
-| `gate_16` | Agent CRUD & Dedup, Indian Lexicon, Clause-1, Docs Pill & Schema v2 | **PASS** | 214.2 ms | lexicon=True, clause_w3=True, dedup=True, delete_api=True, schema_v2=True, ui=True |
-| `gate_17` | Flagship Multi-Page React/Three.js Web Platform, Strict CSP & S2S Recovery | **PASS** | 16.2 ms | scaffold=True, csp=True, routes10=True, dist_nocdn=True, latency=True, mobile_frozen=True |
-| `gate_18` | O(1) Hot Paths, Memory-DoS/SSRF Security, UI Cleanliness & QMN Branding | **PASS** | 192.1 ms | o1=True, dos413=True, ip_cap=True, ssrf_mcp=True, no_bt=True, csp=True, qmn=True |
-| `gate_19` | Flagship Luxury Modularity, Edge Worker SSRF, Pydantic Depth & GEO | **PASS** | 233.5 ms | modular_ui=True (248 lines), qmn_geo=True, edge_ssrf=True, ws_modular=True, pydantic=True |
-| `gate_20` | Thermal Contrast Guard, Restart Backoff & Mobile v2.1.0 Parity | **PASS** | 166.8 ms | thermal=True, restart_530=True, mobile_v2=True, tag_ci=True, repo_mb=12.71 |
-| `gate_21` | Edge SEO Middleware, Worker Failover & Multi-Speaker QR Bridge Rooms | **PASS** | 529.2 ms | edge_seo=True, worker_failover=True, origin_ci=True, bridge_rooms=True |
-| `gate_22` | Smart AI Frame Multimodal Pipeline, 11-Route SEO & 11-Tool MCP | **PASS** | 1716.3 ms | agpl0=True, frame=True, spoof415=True, mesh=True, hud_ws=True, seo11=True, mcp11=True |
-| `gate_23` | Guided UX Flow, 3 Interactive Smart Frame Pillars & Zero Truncation | **PASS** | 34.6 ms | pillars=True, disclosure=True, no_clip=True, mod=True, guided=True |
-| `gate_24` | Mobile v2.1.0 Smart Frame (3 Pillars), QR Bridge Rooms & Parity | **PASS** | 1.9 ms | mob_sf=True, mob_bridge=True, launcher=True, v21_tag=True, web_wrap=True |
-| `gate_25` | 3D Animated Smart Eyeglasses HUD & Full Indic Output Localization | **PASS** | 33.6 ms | glasses_3d=True, mod=True, loc=True, be_cue=True, v26_freeze=True |
-| `gate_26` | Zero-Model-Disclosure IP Stealth, 5x Vision Speedup & Enterprise Voice | **PASS** | 1884.1 ms | api_stealth=True, voice=True, vision_fast=True (66.3ms), web_stealth=True (leaks=0) |
-| `gate_27` | Vaani-Verify™ Decision Gate, Roll Reconciler & Full-Surface Stealth | **PASS** | 303.4 ms | decision_gate=True, reconcile_api=True, surface_stealth=True (leaks=0), usecase_ui=True |
-| `gate_28` | CWE-400 OOM/SSE Guards, Clean SSE EOF, Tier-2 Tiling & WAL Monitoring | **PASS** | 138.5 ms | oom_guard=True, sse_clean=True, tiling=True, wal_mon=True, policy=True, scorecard=True |
+| `gate_1` | Static Analysis, Pytest Zero-Warning & Source Footprint | **PASS** | 137.1 ms | ruff=OK, pytest=SKIPPED, tracked=12.825 MB (455 files) |
+| `gate_2` | Deterministic S2S E2E Streaming & Script Integrity | **PASS** | 181.4 ms | 4/4 S2S routes passed |
+| `gate_3` | IP License Cleanliness, 17-Pack Parity & Demo WAV Integrity | **PASS** | 2.4 ms | parity=True, packs=17, nc_blocked=True, wavs=True |
+| `gate_4` | Cybersecurity Hygiene, Manifest Hardening & Origin Guards | **PASS** | 2797.7 ms | secrets=0, android_cleartext_false=True, web_headers=True, evil_origin_403=True |
+| `gate_5` | Dead-Link Audit & Anti-404 UI CTA Policy | **PASS** | 5403.3 ms | hf_sandbox_hidden=True, apk_cta=True, probed_urls=14, links_ok=True |
+| `gate_6` | Scorecard & Audit Artifact Emission | **PASS** | 0.7 ms | Wrote harness_scorecard.json and HARNESS_SCORECARD.md |
+| `gate_7` | Document AI OCR, Tables, PII Masking, Export, Q&A & Read-Aloud | **PASS** | 313.5 ms | pdf=200, tables=True, pii=True, xss_esc=True, spoof=415, speak_hz=24000, docx=True, qa=True |
+| `gate_8` | Blur Enhancer, Indian Checksums, Office Stage-0 & Scene Mode | **PASS** | 4530.6 ms | blur=True, checksums=True, math=True, html=True, scene=True |
+| `gate_9` | Interactive BBoxes, Voice-Note S2S, Android OS Intents & vaanisetu-mcp | **PASS** | 234.1 ms | index=True, bboxes=True, previews=True, audio=True, spoof415=True, mcp=True, android=True |
+| `gate_10` | 5-Pillar Doc AI, XLSX Export, 7-Tool MCP & Paused Mobile CI | **PASS** | 287.0 ms | extract=True, null_absent=True, classify=True, split=True, batch_tx=True, xlsx=True, mcp7=True, mobile_paused=True |
+| `gate_11` | Acyclic Code Graph & TRAI-Guarded Voice Agent Studio | **PASS** | 758.5 ms | graph=True, agents=True, autobuild=True, ab=True, trai_night=True, trai_dnd=True, ws_call=True |
+| `gate_12` | Own-Model Gateway, Content Studio, 3D WebGL Orb, 10-Tool MCP & SEO | **PASS** | 109.2 ms | registry=True, prefs=True, studio_tts=True, cors_put=True, orb_js=True, seo=True, mcp10=True, clean_room=True |
+| `gate_13` | Uncached S2S Streaming Cache, Chunking, VRAM Governor & Barge-In | **PASS** | 204.4 ms | chunk=True, mt_cache=True, tts_bypass=True, ws_bypass=True, agent_barge=True, vram=True |
+| `gate_14` | SQLite WAL, Dub-Line, Self-Hosted Three.js, Strict CSP & Stitch Design | **PASS** | 139.8 ms | sqlite_wal=True, dub_line=True, three_local=True, strict_csp=True, stitch=True, version_2_0_0=True |
+| `gate_15` | Bundled OFL Fonts, GLSL 3D Orb, Auto-LID, KV Self-Heal & Web UX Polish | **PASS** | 2.0 ms | fonts=True, glsl_orb=True, auto_lid=True, kv_self_heal=True, ui_polish=True |
+| `gate_16` | Agent CRUD & Dedup, Indian Lexicon, Clause-1, Docs Pill & Schema v2 | **PASS** | 151.7 ms | lexicon=True, clause_w3=True, dedup=True, delete_api=True, schema_v2=True, ui=True |
+| `gate_17` | Flagship Multi-Page React/Three.js Web Platform, Strict CSP & S2S Recovery | **PASS** | 8.6 ms | scaffold=True, csp=True, routes10=True, dist_nocdn=True, latency=True, mobile_frozen=True |
+| `gate_18` | O(1) Hot Paths, Memory-DoS/SSRF Security, UI Cleanliness & QMN Branding | **PASS** | 72.7 ms | o1=True, dos413=True, ip_cap=True, ssrf_mcp=True, no_bt=True, csp=True, qmn=True |
+| `gate_19` | Flagship Luxury Modularity, Edge Worker SSRF, Pydantic Depth & GEO | **PASS** | 116.8 ms | modular_ui=True (248 lines), qmn_geo=True, edge_ssrf=True, ws_modular=True, pydantic=True |
+| `gate_20` | Thermal Contrast Guard, Restart Backoff & Mobile v2.2.0 Parity | **PASS** | 149.4 ms | thermal=True, restart_530=True, mobile_v2=True, tag_ci=True, repo_mb=12.81 |
+| `gate_21` | Edge SEO Middleware, Worker Failover & Multi-Speaker QR Bridge Rooms | **PASS** | 320.7 ms | edge_seo=True, worker_failover=True, origin_ci=True, bridge_rooms=True |
+| `gate_22` | Smart AI Frame Multimodal Pipeline, 11-Route SEO & 11-Tool MCP | **PASS** | 1355.5 ms | agpl0=True, frame=True, spoof415=True, mesh=True, hud_ws=True, seo11=True, mcp11=True |
+| `gate_23` | Guided UX Flow, 3 Interactive Smart Frame Pillars & Zero Truncation | **PASS** | 30.4 ms | pillars=True, disclosure=True, no_clip=True, mod=True, guided=True |
+| `gate_24` | Mobile v2.2.0 Smart Frame (3 Pillars), QR Bridge Rooms & Parity | **PASS** | 2.2 ms | mob_sf=True, mob_bridge=True, launcher=True, v21_tag=True, web_wrap=True |
+| `gate_25` | 3D Animated Smart Eyeglasses HUD & Full Indic Output Localization | **PASS** | 35.5 ms | glasses_3d=True, mod=True, loc=True, be_cue=True, v26_freeze=True |
+| `gate_26` | Zero-Model-Disclosure IP Stealth, 5x Vision Speedup & Enterprise Voice | **PASS** | 1496.6 ms | api_stealth=True, voice=True, vision_fast=True (56.7ms), web_stealth=True (leaks=0) |
+| `gate_27` | Vaani-Verify™ Decision Gate, Roll Reconciler & Full-Surface Stealth | **PASS** | 169.0 ms | decision_gate=True, reconcile_api=True, surface_stealth=True (leaks=0), usecase_ui=True |
+| `gate_28` | CWE-400 OOM/SSE Guards, Clean SSE EOF, Tier-2 Tiling & WAL Monitoring | **PASS** | 99.7 ms | oom_guard=True, sse_clean=True, tiling=True, wal_mon=True, policy=True, scorecard=True |

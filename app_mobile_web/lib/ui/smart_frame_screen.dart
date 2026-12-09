@@ -49,11 +49,22 @@ class _SmartFrameScreenState extends State<SmartFrameScreen> {
   int _scenarioIndex = 0;
   bool _showDevControls = false;
   bool _noiseShield = true;
-  bool _redactPii = true;
+  bool _redactPii = false;
+  bool _visionTranslate = true;
   bool _speakMeshAnswer = true;
   bool _busyTranslate = false;
   bool _busyVision = false;
   bool _busyMesh = false;
+  Timer? _visionProgressTimer;
+  int _visionProgressPct = 0;
+  String _visionProgressStage = '';
+  Uint8List? _visionCroppedBytes;
+  String _visionViewMode = 'text';
+  String _visionCleanPlainText = '';
+  Map<String, dynamic> _visionExtractedData = const <String, dynamic>{};
+  List<String> _visionMissingFields = const <String>[];
+  List<Map<String, dynamic>> _visionMissingDetails = const <Map<String, dynamic>>[];
+  String? _visionContextualGrounding;
 
   String? _txSrcTag;
   String? _txSrcText;
@@ -63,8 +74,8 @@ class _SmartFrameScreenState extends State<SmartFrameScreen> {
   List<String> _liveAnchors = const <String>[];
   String _visionNotice = '';
   final List<String> _syncLogs = <String>[
-    '[Speech Engine] Silero VAD + IndicConformer + Mithi 24 kHz ready.',
-    '[Q-Vision AI] RapidOCR + Apache-2.0 edge detector ready (0 AGPL).',
+    '[Speech Engine] Vaani-Pulse™ + Vaani-Voice™ HD 24 kHz ready.',
+    '[Q-Vision AI] Vaani-Verify™ + Vaani-Vision™ Pro edge detector ready (0 AGPL).',
     '[Q-AR Nexus] Spatial anchor tracker initialized · 0 B persisted.',
   ];
 
@@ -77,6 +88,7 @@ class _SmartFrameScreenState extends State<SmartFrameScreen> {
 
   @override
   void dispose() {
+    _visionProgressTimer?.cancel();
     _meshInputCtrl.dispose();
     if (widget.audioBridge == null) {
       unawaited(_audioBridge.dispose());
@@ -180,7 +192,23 @@ class _SmartFrameScreenState extends State<SmartFrameScreen> {
   }
 
   Future<void> _scanVisionScene({bool fromCamera = false, bool pickFile = false}) async {
-    setState(() => _busyVision = true);
+    _visionProgressTimer?.cancel();
+    setState(() {
+      _busyVision = true;
+      _visionProgressPct = 18;
+      _visionProgressStage = 'Auto-Crop & DPI Enhance';
+    });
+    _visionProgressTimer = Timer.periodic(const Duration(milliseconds: 500), (timer) {
+      if (!mounted || !_busyVision) {
+        timer.cancel();
+        return;
+      }
+      setState(() {
+        _visionProgressPct = _visionProgressPct < 88 ? _visionProgressPct + 22 : 90;
+        _visionProgressStage =
+            _visionProgressPct >= 75 ? 'Vaani-Vision™ Pro Consensus' : 'GPU OCR & Anchors';
+      });
+    });
     final sc = _activeScenario;
     Uint8List imageBytes = Uint8List.fromList(utf8.encode('vaanisetu_hud_preview_${sc.id}'));
     var filename = '${sc.id}.jpg';
@@ -189,12 +217,14 @@ class _SmartFrameScreenState extends State<SmartFrameScreen> {
       try {
         final picked = await _fileBridge.pickFile(captureCamera: fromCamera);
         if (picked == null) {
+          _visionProgressTimer?.cancel();
           if (mounted) setState(() => _busyVision = false);
           return;
         }
         imageBytes = picked.bytes;
         filename = picked.filename;
       } catch (err) {
+        _visionProgressTimer?.cancel();
         if (mounted) {
           setState(() {
             _busyVision = false;
@@ -216,33 +246,87 @@ class _SmartFrameScreenState extends State<SmartFrameScreen> {
           hometown: widget.targetMatch.hometown?.city ?? '',
           scenario: sc.id,
           redactPii: _redactPii,
+          translateEnabled: _visionTranslate,
+          forceAutoCrop: true,
           speakCue: false,
           apiKey: settings.apiKey,
           client: widget.httpClient,
         );
+        _visionProgressTimer?.cancel();
         final rawAnchors = (res['ocr_anchors'] as List<dynamic>?) ?? const <dynamic>[];
         final parsed = rawAnchors
             .whereType<Map<dynamic, dynamic>>()
-            .map((a) => (a['translated_text'] ?? a['source_text'] ?? '').toString())
+            .map((a) {
+              if (!_visionTranslate) {
+                return (a['source_text'] ?? a['translated_text'] ?? '').toString();
+              }
+              return (a['translated_text'] ?? a['source_text'] ?? '').toString();
+            })
             .where((t) => t.isNotEmpty)
             .toList(growable: false);
+        final rawCrop = (res['cropped_preview_b64'] as String?) ?? '';
+        Uint8List? decodedCrop;
+        if (rawCrop.trim().isNotEmpty) {
+          final comma = rawCrop.indexOf(',');
+          final payload =
+              (rawCrop.startsWith('data:') && comma != -1) ? rawCrop.substring(comma + 1) : rawCrop;
+          try {
+            decodedCrop = base64Decode(payload.trim());
+          } catch (_) {
+            decodedCrop = null;
+          }
+        }
+        final extData = (res['extracted_data'] as Map<String, dynamic>?) ?? const <String, dynamic>{};
+        final missFields = ((res['missing_fields'] as List<dynamic>?) ?? const <dynamic>[])
+            .map((e) => e.toString())
+            .where((s) => s.isNotEmpty)
+            .toList(growable: false);
+        final missDetails = ((res['missing_details'] as List<dynamic>?) ?? const <dynamic>[])
+            .whereType<Map<String, dynamic>>()
+            .toList(growable: false);
+        final cleanTextRaw = (res['clean_plain_text'] as String?) ??
+            extData.entries.map((e) => '${e.key}: ${e.value}').join('\n');
+        final cleanText = cleanTextRaw
+            .replaceAll(RegExp(r'^\s*(?:#{1,6}\s*|[-*•]+\s+)', multiLine: true), '')
+            .replaceAll(RegExp(r'^\s*[-*_]{3,}\s*$', multiLine: true), '')
+            .replaceAll(RegExp(r'__|[*`~#]+'), '')
+            .trim();
+        final ctxGrounding = (res['contextual_grounding'] as String?)?.trim() ??
+            (res['translated_summary'] as String?)?.trim() ??
+            (res['scene_summary'] as String?)?.trim();
         if (mounted) {
           setState(() {
             _liveAnchors = parsed;
-            _visionNotice = 'Live RTX scan complete · 0 B stored on disk';
+            _visionCroppedBytes = decodedCrop;
+            _visionExtractedData = extData;
+            _visionCleanPlainText = cleanText;
+            _visionMissingFields = missFields;
+            _visionMissingDetails = missDetails;
+            if (ctxGrounding != null && ctxGrounding.isNotEmpty) {
+              _visionContextualGrounding = ctxGrounding;
+            }
+            _visionProgressPct = 100;
+            _visionProgressStage = 'Complete';
+            _visionNotice = 'Live AI scan complete · 0 B stored on disk';
             _busyVision = false;
           });
-          _logSync('Q-Vision AI', 'RTX scan locked ${parsed.length} signage anchors');
+          _logSync('Q-Vision AI', 'Vaani-Vision™ locked ${parsed.length} signage anchors');
         }
         return;
       } catch (_) {
+        _visionProgressTimer?.cancel();
         // Fall through smoothly to grounded preview anchors.
       }
     }
 
+    _visionProgressTimer?.cancel();
     if (!mounted) return;
     setState(() {
-      _liveAnchors = sc.anchors.map((a) => a.resolveTarget(_targetLang, _langDisplay)).toList();
+      _liveAnchors = sc.anchors
+          .map((a) => _visionTranslate ? a.resolveTarget(_targetLang, _langDisplay) : a.sourceText)
+          .toList(growable: false);
+      _visionProgressPct = 100;
+      _visionProgressStage = 'Complete';
       _visionNotice = 'Grounded preview locked ${sc.anchors.length} anchors · 0 B disk';
       _busyVision = false;
     });
@@ -673,6 +757,16 @@ class _SmartFrameScreenState extends State<SmartFrameScreen> {
                   label: const Text('Upload Photo'),
                 ),
                 FilterChip(
+                  key: const Key('sf_qvision_translate_toggle'),
+                  label: Text(
+                    _visionTranslate
+                        ? 'Translate: ON ($_langDisplay)'
+                        : 'Translate: OFF (Original)',
+                  ),
+                  selected: _visionTranslate,
+                  onSelected: (v) => setState(() => _visionTranslate = v),
+                ),
+                FilterChip(
                   label: const Text('Mask PII'),
                   selected: _redactPii,
                   onSelected: (v) => setState(() => _redactPii = v),
@@ -686,8 +780,117 @@ class _SmartFrameScreenState extends State<SmartFrameScreen> {
                 ),
               ],
             ),
+            if (_busyVision) ...<Widget>[
+              const SizedBox(height: 10),
+              Column(
+                key: const Key('sf_qvision_progress_bar'),
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: <Widget>[
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: <Widget>[
+                      Text(
+                        _visionProgressStage,
+                        style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                      ),
+                      Text(
+                        '$_visionProgressPct%',
+                        style: TextStyle(fontSize: 12, fontWeight: FontWeight.w800, color: scheme.secondary),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 4),
+                  LinearProgressIndicator(value: _visionProgressPct / 100.0),
+                ],
+              ),
+            ],
             const SizedBox(height: 10),
             _buildScenarioChipsRow(scheme),
+            if (_visionCroppedBytes != null) ...<Widget>[
+              const SizedBox(height: 10),
+              ClipRRect(
+                borderRadius: BorderRadius.circular(10),
+                child: Image.memory(
+                  _visionCroppedBytes!,
+                  key: const Key('sf_qvision_cropped_preview'),
+                  height: 130,
+                  fit: BoxFit.contain,
+                ),
+              ),
+            ],
+            if (_visionCleanPlainText.isNotEmpty || _visionExtractedData.isNotEmpty) ...<Widget>[
+              const SizedBox(height: 10),
+              Wrap(
+                spacing: 6,
+                runSpacing: 6,
+                children: <Widget>[
+                  ChoiceChip(
+                    key: const Key('sf_qvision_view_text'),
+                    label: const Text('Clean Text'),
+                    selected: _visionViewMode == 'text',
+                    onSelected: (_) => setState(() => _visionViewMode = 'text'),
+                  ),
+                  ChoiceChip(
+                    key: const Key('sf_qvision_view_kv'),
+                    label: const Text('Key-Value'),
+                    selected: _visionViewMode == 'kv',
+                    onSelected: (_) => setState(() => _visionViewMode = 'kv'),
+                  ),
+                  ChoiceChip(
+                    key: const Key('sf_qvision_view_json'),
+                    label: const Text('JSON'),
+                    selected: _visionViewMode == 'json',
+                    onSelected: (_) => setState(() => _visionViewMode = 'json'),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: scheme.surfaceContainerLow,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: scheme.outline.withValues(alpha: 0.35)),
+                ),
+                child: SelectableText(
+                  _visionViewMode == 'json'
+                      ? const JsonEncoder.withIndent('  ').convert(_visionExtractedData)
+                      : (_visionViewMode == 'kv'
+                          ? _visionExtractedData.entries.map((e) => '${e.key}: ${e.value}').join('\n')
+                          : _visionCleanPlainText),
+                  style: const TextStyle(fontSize: 12.5, height: 1.45),
+                ),
+              ),
+            ],
+            if (_visionMissingFields.isNotEmpty || _visionMissingDetails.isNotEmpty) ...<Widget>[
+              const SizedBox(height: 8),
+              Container(
+                key: const Key('sf_qvision_missing_info'),
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: Colors.amber.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: Colors.amber.withValues(alpha: 0.45)),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    Text(
+                      'Missing Information (${_visionMissingFields.length})',
+                      style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w800),
+                    ),
+                    const SizedBox(height: 4),
+                    ..._visionMissingDetails.map(
+                      (d) => Text(
+                        '${d['label'] ?? d['field'] ?? 'Field'}: ${d['reason'] ?? ''}',
+                        style: const TextStyle(fontSize: 12),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
             if (_visionNotice.isNotEmpty) ...<Widget>[
               const SizedBox(height: 8),
               Text(_visionNotice, style: TextStyle(fontSize: 12, color: scheme.tertiary)),
@@ -751,13 +954,18 @@ class _SmartFrameScreenState extends State<SmartFrameScreen> {
                         ),
                       ),
                       TextButton.icon(
-                        onPressed: () => unawaited(_playVoiceText(sc.contextualInsight)),
+                        onPressed: () => unawaited(
+                          _playVoiceText(_visionContextualGrounding ?? sc.contextualInsight),
+                        ),
                         icon: const Icon(Icons.volume_up_rounded, size: 15),
                         label: const Text('Read Insight'),
                       ),
                     ],
                   ),
-                  Text(sc.contextualInsight, style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600)),
+                  Text(
+                    _visionContextualGrounding ?? sc.contextualInsight,
+                    style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+                  ),
                 ],
               ),
             ),

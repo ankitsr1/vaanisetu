@@ -29,7 +29,7 @@ const List<_ProductCardSpec> _kProductSuite = <_ProductCardSpec>[
   _ProductCardSpec(
     title: 'Real-Time Speech-to-Speech',
     tag: '22+ Indian Langs',
-    subtitle: 'Silero VAD barge-in, 5 ASR modes, CT2 MT & 24 kHz Mithi TTS streaming in RAM.',
+    subtitle: 'Vaani-VAD™ barge-in, 5 ASR modes, Vaani-Bridge™ MT & 24 kHz Vaani-Voice™ HD in RAM.',
     icon: Icons.mic_rounded,
     tabIndex: 1,
   ),
@@ -180,7 +180,7 @@ const Map<String, String> _kSdkSnippets = <String, String>{
   'cURL':
       'curl -X POST https://vaanisetu-api.hukum-ki-tikki.workers.dev/api/v1/agents/auto-build \\\n  -H "Content-Type: application/json" \\\n  -d \'{"description":"Lucknow Hospital OPD desk","language":"hi"}\'',
   'MCP':
-      'npx vaanisetu-mcp --list-tools\n# Exposes 10 tools: translate_audio, process_document, list_agents, auto_build_agent, speech_preferences...',
+      'npx vaanisetu-mcp --list-tools\n# Exposes 11 tools: translate_audio, process_document, reconcile_roll_batch, list_agents, auto_build_agent...',
   'Flutter':
       'final agents = await PlatformStudioClient.listAgents(backendUrl);\nawait PlatformStudioClient.previewTtsAudio(backendUrl, text: "Vanakkam", targetLang: "ta");',
 };
@@ -589,7 +589,7 @@ class _HomeShowcaseScreenState extends State<HomeShowcaseScreen> {
                               highlight: true,
                             ),
                             _CostRow(
-                              label: 'VaaniSetu Own-Model Cloud RTX/L4',
+                              label: 'VaaniSetu Sovereign Cloud GPU',
                               value: '₹$vaaniCloudCost / mo (₹0.55/min)',
                               highlight: true,
                             ),
@@ -722,7 +722,7 @@ class _HomeShowcaseScreenState extends State<HomeShowcaseScreen> {
       children: <Widget>[
         Chip(
           avatar: Icon(Icons.bolt_rounded, size: 16, color: scheme.secondary),
-          label: const Text('v2.1.0 · 100% Own Models · DPDP Safe'),
+          label: const Text('v2.2.0 · 100% Own Models · DPDP Safe'),
         ),
         const SizedBox(height: 14),
         Text(

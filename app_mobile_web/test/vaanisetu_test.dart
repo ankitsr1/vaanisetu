@@ -35,6 +35,7 @@ import 'package:vaanisetu/ui/document_ai_screen.dart';
 import 'package:vaanisetu/ui/home_showcase_screen.dart';
 import 'package:vaanisetu/ui/hometown_picker_screen.dart';
 import 'package:vaanisetu/ui/pack_manager_screen.dart';
+import 'package:vaanisetu/ui/settings_sheet.dart';
 import 'package:vaanisetu/ui/smart_frame_screen.dart';
 import 'package:vaanisetu/ui/translator_screen.dart';
 import 'package:vaanisetu/ui/voice_agent_studio_screen.dart';
@@ -488,11 +489,11 @@ void main() {
     expect(find.text('Offline Speech Recognition · 12 Packs'), findsOneWidget);
 
     await tester.scrollUntilVisible(
-      find.text('Offline Voices (Mithi / Indic-Speak) · 2 Packs'),
+      find.text('Offline Voices (Vaani-Voice™ HD) · 2 Packs'),
       350,
       scrollable: packsScroll.first,
     );
-    expect(find.text('Offline Voices (Mithi / Indic-Speak) · 2 Packs'), findsOneWidget);
+    expect(find.text('Offline Voices (Vaani-Voice™ HD) · 2 Packs'), findsOneWidget);
 
     await tester.scrollUntilVisible(
       find.textContaining('Ankit Srivastava'),
@@ -1138,7 +1139,7 @@ void main() {
     expect(find.textContaining('అమెరికా ఇంగ్లాండ్'), findsOneWidget);
     expect(find.textContaining('नमस्ते, आज मौसम बहुत सुहावना है।'), findsOneWidget);
     expect(find.textContaining('Real AI Audio · 16 kHz · CER 0.0'), findsNWidgets(2));
-    expect(find.textContaining('Real AI Audio · 16 kHz · Mithi v1'), findsOneWidget);
+    expect(find.textContaining('Real AI Audio · 16 kHz · Vaani-Voice™ HD'), findsOneWidget);
     expect(find.textContaining('->'), findsNothing);
     expect(find.byKey(const Key('voice_dock_hometown_button')), findsOneWidget);
   });
@@ -1835,6 +1836,14 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.byKey(const Key('doc_ai_result_card')), findsOneWidget);
+    // Defaults to unredacted Clean Text
+    expect(find.byKey(const Key('doc_clean_plain_text')), findsOneWidget);
+    expect(find.textContaining('9810012345'), findsWidgets);
+
+    // Enabling Mask PII toggle applies DPDP redaction cleanly
+    await tester.ensureVisible(find.byKey(const Key('doc_pii_toggle')));
+    await tester.tap(find.byKey(const Key('doc_pii_toggle')));
+    await tester.pumpAndSettle();
     expect(find.byKey(const Key('doc_redacted_badge')), findsOneWidget);
 
     await tester.ensureVisible(find.byKey(const Key('doc_tab_markdown')));
@@ -2579,10 +2588,14 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(store.value.domain, SpeechDomain.general);
+    await tester.ensureVisible(find.byKey(const Key('doc_translate_toggle')));
+    await tester.tap(find.byKey(const Key('doc_translate_toggle')));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.byKey(const Key('doc_upload_btn')));
     await tester.tap(find.byKey(const Key('doc_upload_btn')));
     await tester.pumpAndSettle();
 
-    // Rich formatted Markdown removes literal '# ' prefix & renders intact [REDACTED_EMAIL]
+    // Clean / formatted view removes literal '# ' prefix & preserves [REDACTED_EMAIL]
     expect(find.text('छात्र वीजा गाइड'), findsWidgets);
     expect(find.textContaining('# छात्र वीजा गाइड'), findsNothing);
     expect(find.textContaining('[REDACTED_EMAIL]'), findsWidgets);
@@ -3156,7 +3169,7 @@ void main() {
     await tester.ensureVisible(find.byKey(const Key('doc_extract_xlsx_btn')));
     await tester.tap(find.byKey(const Key('doc_extract_xlsx_btn')));
     await tester.pumpAndSettle();
-    expect(find.textContaining('Connect Live RTX'), findsOneWidget);
+    expect(find.textContaining('Connect Live AI Server'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -3716,16 +3729,18 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 20));
+    await tester.pumpAndSettle();
 
     await tester.tap(find.text('Insights & A/B Verify'));
     await tester.pumpAndSettle();
 
     expect(find.text('Tracked Calls'), findsOneWidget);
     expect(find.text('Task Completion'), findsOneWidget);
-    expect(find.text('Silero VAD'), findsOneWidget);
+    expect(find.text('Vaani-VAD™'), findsOneWidget);
     expect(find.text('Own ASR'), findsOneWidget);
-    expect(find.text('CT2 MT'), findsOneWidget);
-    expect(find.text('Mithi TTFA'), findsOneWidget);
+    expect(find.text('Vaani-Bridge™ MT'), findsOneWidget);
+    expect(find.text('Vaani-Voice™ TTFA'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -4258,12 +4273,15 @@ void main() {
     await tester.ensureVisible(find.byKey(const Key('doc_sample_card_gst_invoice')));
     await tester.tap(find.byKey(const Key('doc_sample_card_gst_invoice')));
     await tester.pumpAndSettle();
-    expect(find.textContaining('ABCDE1234F'), findsNothing);
+    // Mask PII defaults OFF -> full PAN ABCDE1234F is visible
+    expect(find.textContaining('ABCDE1234F'), findsWidgets);
 
+    // Flipping Mask PII ON redacts ABCDE1234F cleanly
     await tester.ensureVisible(find.byKey(const Key('doc_pii_toggle')));
     await tester.tap(find.byKey(const Key('doc_pii_toggle')));
     await tester.pumpAndSettle();
-    expect(find.textContaining('ABCDE1234F'), findsWidgets);
+    expect(find.textContaining('ABCDE1234F'), findsNothing);
+    expect(find.textContaining('[REDACTED_PAN]'), findsWidgets);
   });
 
   testWidgets(
@@ -4559,6 +4577,650 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(SmartFrameScreen), findsOneWidget);
     expect(tester.takeException(), isNull);
+  });
+
+  test(
+      '120. DocumentAiClient fetches dynamic categories & parses clean_plain_text, missing_details & cropped_preview_b64',
+      () async {
+    const kTinyPngB64 =
+        'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
+    final mockClient = MockClient((req) async {
+      if (req.url.path == '/v1/documents/categories') {
+        return http.Response(
+          jsonEncode(<String, dynamic>{
+            'categories': <Map<String, dynamic>>[
+              <String, dynamic>{
+                'slug': 'opd_prescription',
+                'label': 'OPD Prescription',
+                'is_builtin': true,
+                'usage_count': 2,
+              },
+              <String, dynamic>{
+                'slug': 'driving_license',
+                'label': 'Driving License',
+                'is_builtin': false,
+                'usage_count': 1,
+                'is_newly_created': true,
+              },
+            ],
+          }),
+          200,
+        );
+      }
+      return http.Response('{}', 404);
+    });
+
+    final client = DocumentAiClient(httpClient: mockClient);
+    final cats = await client.fetchDocumentCategories(backendUrl: 'https://api.vaanisetu.example');
+    expect(cats.length, 2);
+    expect(cats[1].label, 'Driving License');
+    expect(cats[1].isBuiltin, isFalse);
+
+    final offlineCats = await client.fetchDocumentCategories(
+      backendUrl: '',
+      forceOfflineLocal: true,
+    );
+    expect(offlineCats.length, 12);
+
+    final res = DocumentAiResult.fromJson(<String, dynamic>{
+      'filename': 'dl.png',
+      'document_type': 'driving_license',
+      'clean_plain_text': 'Holder Name: Ankit Verma\nDL Number: UP78-2026-00192',
+      'extracted_data': <String, dynamic>{
+        'holder_name': 'Ankit Verma',
+        'dl_number': 'UP78-2026-00192',
+      },
+      'missing_fields': <String>['validity_date'],
+      'missing_details': <Map<String, dynamic>>[
+        <String, dynamic>{
+          'field': 'validity_date',
+          'label': 'Validity Date',
+          'reason': 'Low 15-DPI text crop near card footer.',
+        },
+      ],
+      'resolved_category': <String, dynamic>{
+        'slug': 'driving_license',
+        'label': 'Driving License',
+        'is_builtin': false,
+        'is_newly_created': true,
+      },
+      'cropped_preview_b64': kTinyPngB64,
+    });
+    expect(res.cleanPlainText, contains('Holder Name: Ankit Verma'));
+    expect(res.missingFields, <String>['validity_date']);
+    expect(res.missingDetails.first.reason, contains('Low 15-DPI'));
+    expect(res.resolvedCategory['label'], 'Driving License');
+    expect(res.croppedPreviewBytes, isNotEmpty);
+  });
+
+  testWidgets(
+      '121. DocumentAiScreen defaults Clean Text + unredacted + untranslated, renders offline banner, dynamic categories & Auto-Crop retry',
+      (tester) async {
+    tester.view.physicalSize = const Size(1280, 960);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    const kTinyPngB64 =
+        'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
+    var processCalls = 0;
+    final seenAutoCrop = <String>[];
+    final spyBridge = _SpyDocExportBridge();
+    final mockClient = MockClient((req) async {
+      if (req.url.path == '/health') {
+        return http.Response('{"status":"offline"}', 503);
+      }
+      if (req.url.path == '/v1/documents/categories') {
+        return http.Response(
+          jsonEncode(<String, dynamic>{
+            'categories': <Map<String, dynamic>>[
+              <String, dynamic>{
+                'slug': 'opd_prescription',
+                'label': 'OPD Prescription',
+                'is_builtin': true,
+                'usage_count': 1,
+              },
+              <String, dynamic>{
+                'slug': 'indian_passport',
+                'label': 'Indian Passport',
+                'is_builtin': false,
+                'usage_count': 1,
+              },
+            ],
+          }),
+          200,
+        );
+      }
+      if (req.url.path == '/v1/documents/process') {
+        processCalls += 1;
+        seenAutoCrop.add(req.body.contains('name="force_auto_crop"') ? 'yes' : 'no');
+        return http.Response(
+          jsonEncode(<String, dynamic>{
+            'filename': 'passport.jpg',
+            'detected_format': 'image',
+            'page_count': 1,
+            'document_type': 'indian_passport',
+            'doc_category': 'ID_CARD',
+            'ocr_engine': 'vaani-vision-pro',
+            'redacted_pii': false,
+            'redacted_count': 0,
+            'bytes_stored_on_disk': 0,
+            'processing_ms': 410.0,
+            'raw_text': '# Passport\nName: Riya Sen\n---',
+            'markdown': '# Passport\nName: Riya Sen\n---',
+            'clean_plain_text': 'Name: Riya Sen\nPassport No: Z4412098',
+            'extracted_data': <String, dynamic>{
+              'name': 'Riya Sen',
+              'passport_no': 'Z4412098',
+            },
+            'fields': <String, String>{'name': 'Riya Sen', 'passport_no': 'Z4412098'},
+            'missing_fields': <String>['date_of_expiry'],
+            'missing_details': <Map<String, dynamic>>[
+              <String, dynamic>{
+                'field': 'date_of_expiry',
+                'label': 'Date of Expiry',
+                'reason': 'Specular glare obscured expiry field; try Auto-Crop & Retry.',
+              },
+            ],
+            'resolved_category': <String, dynamic>{
+              'slug': 'indian_passport',
+              'label': 'Indian Passport',
+              'is_builtin': false,
+              'is_newly_created': true,
+            },
+            'cropped_preview_b64': kTinyPngB64,
+          }),
+          200,
+          headers: const <String, String>{'content-type': 'application/json; charset=utf-8'},
+        );
+      }
+      return http.Response('{}', 404);
+    });
+
+    final store = AppSettingsStore(useSharedPreferences: false);
+    await store.update(store.value.copyWith(backendWsUrl: 'https://api.vaanisetu.example'));
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.lightTheme(),
+        home: DocumentAiScreen(
+          targetMatch: resolver.resolve('Kanpur'),
+          settingsStore: store,
+          offlinePrivacyOnly: false,
+          onOpenHometownPicker: () {},
+          docClient: DocumentAiClient(httpClient: mockClient),
+          fileBridge: spyBridge,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 20));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('doc_gpu_offline_banner')), findsOneWidget);
+    expect(find.byKey(const Key('doc_gpu_retry_btn')), findsOneWidget);
+    await tester.ensureVisible(find.byKey(const Key('doc_category_selector')));
+    expect(find.byKey(const Key('doc_category_selector')), findsOneWidget);
+    final catFinder = find.textContaining('Indian Passport');
+    await tester.ensureVisible(catFinder);
+    expect(catFinder, findsOneWidget);
+
+    await tester.ensureVisible(find.byKey(const Key('doc_upload_btn')));
+    await tester.tap(find.byKey(const Key('doc_upload_btn')));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('doc_tab_clean_text')), findsOneWidget);
+    expect(find.byKey(const Key('doc_clean_plain_text')), findsOneWidget);
+    final plainWidget = tester.widget<SelectableText>(find.byKey(const Key('doc_clean_plain_text')));
+    expect(plainWidget.data, contains('Passport No: Z4412098'));
+    expect(plainWidget.data, isNot(contains('#')));
+    expect(plainWidget.data, isNot(contains('---')));
+    expect(find.byKey(const Key('doc_cropped_preview_image')), findsOneWidget);
+    expect(find.byKey(const Key('doc_missing_fields_panel')), findsOneWidget);
+    expect(find.textContaining('Date of Expiry'), findsWidgets);
+
+    await tester.ensureVisible(find.byKey(const Key('doc_auto_crop_retry_btn')));
+    await tester.tap(find.byKey(const Key('doc_auto_crop_retry_btn')));
+    await tester.pumpAndSettle();
+    expect(processCalls, 2);
+    expect(seenAutoCrop.every((e) => e == 'yes'), isTrue);
+  });
+
+  testWidgets(
+      '122. DocumentAiScreen 1-tap Key-Value, JSON, Copy Text & Copy JSON controls work cleanly',
+      (tester) async {
+    tester.view.physicalSize = const Size(1280, 960);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final store = AppSettingsStore(useSharedPreferences: false);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.lightTheme(),
+        home: DocumentAiScreen(
+          targetMatch: resolver.resolve('Kanpur'),
+          settingsStore: store,
+          offlinePrivacyOnly: true,
+          onOpenHometownPicker: () {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.ensureVisible(find.byKey(const Key('doc_sample_card_gst_invoice')));
+    await tester.tap(find.byKey(const Key('doc_sample_card_gst_invoice')));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('doc_copy_text_btn')), findsOneWidget);
+    expect(find.byKey(const Key('doc_copy_json_btn')), findsOneWidget);
+
+    await tester.ensureVisible(find.byKey(const Key('doc_tab_tables')));
+    await tester.tap(find.byKey(const Key('doc_tab_tables')));
+    await tester.pumpAndSettle();
+    expect(find.text('Extracted Key-Value Fields'), findsOneWidget);
+
+    await tester.ensureVisible(find.byKey(const Key('doc_tab_json')));
+    await tester.tap(find.byKey(const Key('doc_tab_json')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('doc_download_json_btn')), findsOneWidget);
+  });
+
+  testWidgets(
+      '123. SmartFrameScreen Q-Vision defaults Translate ON + Mask PII OFF, toggles Translate OFF & renders preview/grounding',
+      (tester) async {
+    tester.view.physicalSize = const Size(1280, 960);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    const kTinyPngB64 =
+        'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
+    final seenTranslateFlags = <bool>[];
+    final mockClient = MockClient((req) async {
+      if (req.url.path == '/api/v1/smart-frame/capabilities') {
+        return http.Response(jsonEncode(<String, dynamic>{'status': 'ok'}), 200);
+      }
+      if (req.url.path == '/api/v1/smart-frame/analyze-frame') {
+        seenTranslateFlags.add(!req.body.contains('translate_enabled\r\n\r\nfalse') &&
+            !req.body.contains('"translate_enabled"\r\n\r\nfalse'));
+        return http.Response(
+          jsonEncode(<String, dynamic>{
+            'status': 'ok',
+            'scene_type': 'Railway Sign',
+            'ocr_anchors': <Map<String, dynamic>>[
+              <String, dynamic>{
+                'source_text': 'सावधानी: 415V',
+                'translated_text': 'Caution: 415V High Voltage',
+              },
+            ],
+            'extracted_data': <String, dynamic>{
+              'warning': '415V High Voltage',
+              'zone': 'Substation Bay 2',
+            },
+            'clean_plain_text': 'Warning: 415V High Voltage\nZone: Substation Bay 2',
+            'missing_fields': <String>['bay_lead_phone'],
+            'missing_details': <Map<String, dynamic>>[
+              <String, dynamic>{
+                'field': 'bay_lead_phone',
+                'label': 'Bay Lead Phone',
+                'reason': 'Label corner outside frame crop.',
+              },
+            ],
+            'contextual_grounding': 'Isolate feeder before touching Bay 2 panel.',
+            'cropped_preview_b64': kTinyPngB64,
+          }),
+          200,
+          headers: const <String, String>{'content-type': 'application/json; charset=utf-8'},
+        );
+      }
+      return http.Response('{}', 404);
+    });
+
+    final store = AppSettingsStore(useSharedPreferences: false);
+    await store.update(store.value.copyWith(backendWsUrl: 'https://api.vaanisetu.example'));
+
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.lightTheme(),
+        home: SmartFrameScreen(
+          targetMatch: resolver.resolve('English'),
+          settingsStore: store,
+          onOpenHometownPicker: () {},
+          initialPillar: 1,
+          httpClient: mockClient,
+          audioBridge: _SpyWebAudioBridge(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('sf_qvision_translate_toggle')), findsOneWidget);
+    expect(find.textContaining('Translate: ON'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('sf_qvision_scan_btn')));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const Key('sf_qvision_cropped_preview')), findsOneWidget);
+    expect(find.byKey(const Key('sf_qvision_missing_info')), findsOneWidget);
+    expect(find.textContaining('Isolate feeder before touching Bay 2 panel.'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('sf_qvision_translate_toggle')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Translate: OFF'), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('sf_qvision_scan_btn')));
+    await tester.pumpAndSettle();
+    expect(seenTranslateFlags.last, isFalse);
+  });
+
+  test(
+      '124. PlatformStudioClient wires short-reply ASR, monitoring issues & approve-fix cleanly',
+      () async {
+    final mockClient = MockClient((req) async {
+      if (req.url.path == '/api/v1/voice/short-reply' && req.method == 'POST') {
+        final body = jsonDecode(req.body) as Map<String, dynamic>;
+        expect(body['text'], 'Haan ji');
+        return http.Response(
+          jsonEncode(<String, dynamic>{
+            'intent': 'affirmative_confirm',
+            'confidence': 0.99,
+            'latency_ms': 0.01,
+          }),
+          200,
+        );
+      }
+      if (req.url.path == '/api/v1/monitoring/issues' && req.method == 'GET') {
+        return http.Response(
+          jsonEncode(<String, dynamic>{
+            'count': 1,
+            'open_count': 1,
+            'issues': <Map<String, dynamic>>[
+              <String, dynamic>{
+                'issue_id': 'mon_001',
+                'title': 'Code-mixed Tamil confirmation latency spike',
+                'status': 'open',
+                'severity': 'medium',
+              },
+            ],
+          }),
+          200,
+        );
+      }
+      if (req.url.path == '/api/v1/monitoring/issues/mon_001/approve-fix' &&
+          req.method == 'POST') {
+        return http.Response(
+          jsonEncode(<String, dynamic>{
+            'status': 'applied',
+            'issue': <String, dynamic>{
+              'issue_id': 'mon_001',
+              'status': 'resolved',
+            },
+          }),
+          200,
+        );
+      }
+      return http.Response('{}', 404);
+    });
+
+    const base = 'https://api.vaanisetu.example';
+    final reply = await PlatformStudioClient.classifyShortReply(
+      base,
+      text: 'Haan ji',
+      language: 'hi',
+      client: mockClient,
+    );
+    expect(reply['intent'], 'affirmative_confirm');
+
+    final mon = await PlatformStudioClient.fetchMonitoringIssues(base, client: mockClient);
+    expect(mon['open_count'], 1);
+
+    final approved =
+        await PlatformStudioClient.approveMonitoringFix(base, 'mon_001', client: mockClient);
+    expect(approved['status'], 'applied');
+  });
+
+  testWidgets(
+      '125. VoiceAgentStudioScreen Insights exposes Live AI Monitoring Approve Fix & Vaani-Pulse Short-Reply tester',
+      (tester) async {
+    tester.view.physicalSize = const Size(1280, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final mockClient = MockClient((req) async {
+      if (req.url.path == '/api/v1/monitoring/issues' && req.method == 'GET') {
+        return http.Response(
+          jsonEncode(<String, dynamic>{
+            'count': 1,
+            'open_count': 1,
+            'issues': <Map<String, dynamic>>[
+              <String, dynamic>{
+                'issue_id': 'iss_trai_01',
+                'title': 'Missing Hindi TRAI DND opening disclosure',
+                'status': 'open',
+                'severity': 'high',
+                'suggested_prompt_patch': 'Add 09:00-21:00 IST DPDP consent opener.',
+              },
+            ],
+          }),
+          200,
+        );
+      }
+      if (req.url.path == '/api/v1/monitoring/issues/iss_trai_01/approve-fix' &&
+          req.method == 'POST') {
+        return http.Response(
+          jsonEncode(<String, dynamic>{
+            'status': 'applied',
+            'issue': <String, dynamic>{
+              'issue_id': 'iss_trai_01',
+              'title': 'Missing Hindi TRAI DND opening disclosure',
+              'status': 'resolved',
+            },
+          }),
+          200,
+        );
+      }
+      if (req.url.path == '/api/v1/voice/short-reply' && req.method == 'POST') {
+        return http.Response(
+          jsonEncode(<String, dynamic>{
+            'intent': 'affirmative_confirm',
+            'confidence': 0.99,
+            'fast_path_ms': 0.01,
+          }),
+          200,
+        );
+      }
+      return http.Response('{"agents":[],"executions":[]}', 200);
+    });
+
+    final store = AppSettingsStore(useSharedPreferences: false);
+    await store.update(store.value.copyWith(backendWsUrl: 'https://api.vaanisetu.example'));
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: VoiceAgentStudioScreen(
+          targetMatch: resolver.resolve('Lucknow'),
+          settingsStore: store,
+          httpClient: mockClient,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 20));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Insights & A/B Verify'));
+    await tester.pumpAndSettle();
+
+    final insightsScroll = find.descendant(
+      of: find.byKey(const Key('agents_insights_tab')),
+      matching: find.byType(Scrollable),
+    );
+    await tester.scrollUntilVisible(
+      find.byKey(const Key('voice_approve_fix_iss_trai_01')),
+      250,
+      scrollable: insightsScroll.first,
+    );
+    await tester.drag(find.byKey(const Key('agents_insights_tab')), const Offset(0, -180));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('voice_monitoring_card')), findsOneWidget);
+
+    await tester.tap(find.byKey(const Key('voice_approve_fix_iss_trai_01')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('resolved'), findsWidgets);
+
+    await tester.scrollUntilVisible(
+      find.byKey(const Key('voice_short_reply_btn')),
+      250,
+      scrollable: insightsScroll.first,
+    );
+    await tester.drag(find.byKey(const Key('agents_insights_tab')), const Offset(0, -160));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('voice_short_reply_card')), findsOneWidget);
+    await tester.tap(find.byKey(const Key('voice_short_reply_btn')));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('affirmative_confirm'), findsWidgets);
+  });
+
+  testWidgets(
+      '126. Strict Public IP Stealth & No English Duplicate across Flutter UI screens',
+      (tester) async {
+    tester.view.physicalSize = const Size(1280, 960);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    final forbidden = RegExp(
+      r'glm[-_ ]?ocr|rapidocr|indicconformer|indictrans2|rtx\s*4060|ollama|pymupdf|silero|mithi|english\s*·\s*english',
+      caseSensitive: false,
+    );
+
+    final widgets = <Widget>[
+      HomeShowcaseScreen(
+        targetMatch: resolver.resolve('Kanpur'),
+        onNavigateTab: (_) {},
+        settingsStore: AppSettingsStore(useSharedPreferences: false),
+      ),
+      ContentStudioScreen(
+        targetMatch: resolver.resolve('Lucknow'),
+        settingsStore: AppSettingsStore(useSharedPreferences: false),
+        audioBridge: _SpyWebAudioBridge(),
+      ),
+      VoiceAgentStudioScreen(
+        targetMatch: resolver.resolve('Lucknow'),
+        settingsStore: AppSettingsStore(useSharedPreferences: false),
+      ),
+      SmartFrameScreen(
+        targetMatch: resolver.resolve('English'),
+        settingsStore: AppSettingsStore(useSharedPreferences: false),
+        onOpenHometownPicker: () {},
+        audioBridge: _SpyWebAudioBridge(),
+      ),
+    ];
+
+    for (final w in widgets) {
+      await tester.pumpWidget(MaterialApp(home: w));
+      await tester.pumpAndSettle();
+      for (final elem in find.byType(Text).evaluate()) {
+        final txt = (elem.widget as Text).data ?? '';
+        expect(forbidden.hasMatch(txt), isFalse, reason: 'Leaked UI string: "$txt"');
+      }
+    }
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (ctx) => TextButton(
+            onPressed: () => showVaaniLegalDialog(ctx),
+            child: const Text('OpenLegal'),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('OpenLegal'));
+    await tester.pumpAndSettle();
+    for (final elem in find.byType(Text).evaluate()) {
+      final txt = (elem.widget as Text).data ?? '';
+      expect(forbidden.hasMatch(txt), isFalse, reason: 'Leaked legal dialog text: "$txt"');
+    }
+  });
+
+  testWidgets(
+      '127. Narrow 360x780 mobile responsive audit passes with zero overflow across upgraded v2.2.0 screens',
+      (tester) async {
+    tester.view.physicalSize = const Size(360, 780);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    FlutterErrorDetails? overflowErr;
+    final prevHandler = FlutterError.onError;
+    FlutterError.onError = (details) {
+      if (details.exceptionAsString().contains('RenderFlex overflowed')) {
+        overflowErr = details;
+      }
+      prevHandler?.call(details);
+    };
+    addTearDown(() => FlutterError.onError = prevHandler);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: DocumentAiScreen(
+          targetMatch: resolver.resolve('Kanpur'),
+          settingsStore: AppSettingsStore(useSharedPreferences: false),
+          offlinePrivacyOnly: true,
+          onOpenHometownPicker: () {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.byKey(const Key('doc_sample_card_gst_invoice')));
+    await tester.tap(find.byKey(const Key('doc_sample_card_gst_invoice')));
+    await tester.pumpAndSettle();
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SmartFrameScreen(
+          targetMatch: resolver.resolve('English'),
+          settingsStore: AppSettingsStore(useSharedPreferences: false),
+          onOpenHometownPicker: () {},
+          initialPillar: 1,
+          audioBridge: _SpyWebAudioBridge(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: VoiceAgentStudioScreen(
+          targetMatch: resolver.resolve('Lucknow'),
+          settingsStore: AppSettingsStore(useSharedPreferences: false),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Insights & A/B Verify'));
+    await tester.tap(find.text('Insights & A/B Verify'));
+    await tester.pumpAndSettle();
+
+    expect(overflowErr, isNull, reason: 'Overflowed at 360x780: $overflowErr');
+  });
+
+  testWidgets('128. HomeShowcaseScreen displays v2.2.0 unified release badge cleanly',
+      (tester) async {
+    tester.view.physicalSize = const Size(1280, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: HomeShowcaseScreen(
+          targetMatch: resolver.resolve('Kanpur'),
+          onNavigateTab: (_) {},
+          settingsStore: AppSettingsStore(useSharedPreferences: false),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.textContaining('v2.2.0'), findsWidgets);
+    expect(find.textContaining('v2.1.0'), findsNothing);
   });
 }
 

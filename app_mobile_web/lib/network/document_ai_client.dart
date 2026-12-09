@@ -610,6 +610,103 @@ const List<DocWorkflowTemplate> kBuiltInWorkflowTemplates = <DocWorkflowTemplate
   ),
 ];
 
+class DocumentCategorySpec {
+  const DocumentCategorySpec({
+    required this.slug,
+    required this.label,
+    this.isBuiltin = true,
+    this.usageCount = 0,
+    this.isNewlyCreated = false,
+    this.schemaFields = const <String>[],
+  });
+
+  final String slug;
+  final String label;
+  final bool isBuiltin;
+  final int usageCount;
+  final bool isNewlyCreated;
+  final List<String> schemaFields;
+
+  factory DocumentCategorySpec.fromJson(Map<String, dynamic> json) {
+    final sfRaw = (json['schema_fields'] as List<dynamic>?) ?? const <dynamic>[];
+    return DocumentCategorySpec(
+      slug: (json['slug'] as String?) ?? '',
+      label: (json['label'] as String?) ?? '',
+      isBuiltin: json['is_builtin'] != false,
+      usageCount: (json['usage_count'] as num?)?.toInt() ?? 0,
+      isNewlyCreated: json['is_newly_created'] == true,
+      schemaFields: sfRaw.map((e) => e.toString()).where((s) => s.isNotEmpty).toList(growable: false),
+    );
+  }
+}
+
+const List<DocumentCategorySpec> kDefaultDocumentCategories12 = <DocumentCategorySpec>[
+  DocumentCategorySpec(slug: 'opd_prescription', label: 'OPD Prescription'),
+  DocumentCategorySpec(slug: 'discharge_summary', label: 'Discharge Summary'),
+  DocumentCategorySpec(slug: 'gst_tax_invoice', label: 'GST Tax Invoice'),
+  DocumentCategorySpec(slug: 'lorry_receipt', label: 'Lorry Receipt (LR)'),
+  DocumentCategorySpec(slug: 'aadhaar_pan_kyc', label: 'Aadhaar / PAN KYC'),
+  DocumentCategorySpec(slug: 'bank_passbook', label: 'Bank Passbook'),
+  DocumentCategorySpec(slug: 'railway_ticket_pnr', label: 'Railway Ticket / PNR'),
+  DocumentCategorySpec(slug: 'court_circular', label: 'Court Circular'),
+  DocumentCategorySpec(slug: 'lab_diagnostic_report', label: 'Lab Diagnostic Report'),
+  DocumentCategorySpec(slug: 'insurance_claim_form', label: 'Insurance Claim Form'),
+  DocumentCategorySpec(slug: 'utility_electricity_bill', label: 'Utility Electricity Bill'),
+  DocumentCategorySpec(slug: 'rental_lease_deed', label: 'Rental / Lease Deed'),
+];
+
+class MissingFieldDetail {
+  const MissingFieldDetail({
+    required this.field,
+    required this.label,
+    required this.reason,
+  });
+
+  final String field;
+  final String label;
+  final String reason;
+
+  factory MissingFieldDetail.fromJson(Map<String, dynamic> json) {
+    final rawField = (json['field'] as String?) ?? 'field';
+    return MissingFieldDetail(
+      field: rawField,
+      label: (json['label'] as String?) ?? rawField.replaceAll('_', ' '),
+      reason: (json['reason'] as String?) ??
+          'Unable to read reliably in this capture. Try Auto-Crop & Retry.',
+    );
+  }
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+        'field': field,
+        'label': label,
+        'reason': reason,
+      };
+}
+
+Uint8List? decodeBase64DataUrlBytes(String? raw) {
+  final text = (raw ?? '').trim();
+  if (text.isEmpty) return null;
+  final comma = text.indexOf(',');
+  final payload = (text.startsWith('data:') && comma != -1) ? text.substring(comma + 1) : text;
+  if (payload.isEmpty) return null;
+  try {
+    final decoded = base64Decode(payload);
+    return decoded.isEmpty ? null : decoded;
+  } catch (_) {
+    return null;
+  }
+}
+
+String stripMarkdownSymbolsForCleanText(String text) {
+  if (text.trim().isEmpty) return '';
+  return text
+      .replaceAll(RegExp(r'^\s*(?:#{1,6}\s*|[-*•]+\s+)', multiLine: true), '')
+      .replaceAll(RegExp(r'^\s*[-*_]{3,}\s*$', multiLine: true), '')
+      .replaceAll(RegExp(r'__|[*`~#]+'), '')
+      .replaceAll(RegExp(r'\n{3,}'), '\n\n')
+      .trim();
+}
+
 const List<DocCategoryRule> kDefaultClassifyCategories = <DocCategoryRule>[
   DocCategoryRule(
     type: 'GST_INVOICE',
@@ -992,7 +1089,13 @@ class DocumentAiResult {
     required this.translatedCsv,
     required this.translatedTables,
     required this.translatedFields,
-    required this.summaryForSpeech,
+    this.summaryForSpeech = '',
+    this.cleanPlainText = '',
+    this.extractedData = const <String, dynamic>{},
+    this.missingFields = const <String>[],
+    this.missingDetails = const <MissingFieldDetail>[],
+    this.resolvedCategory = const <String, dynamic>{},
+    this.croppedPreviewBytes,
     this.imageQuality,
     this.validationReport,
     this.sceneDetails = const <String, dynamic>{},
@@ -1033,6 +1136,12 @@ class DocumentAiResult {
   final List<ExtractedDocTable> translatedTables;
   final Map<String, String> translatedFields;
   final String summaryForSpeech;
+  final String cleanPlainText;
+  final Map<String, dynamic> extractedData;
+  final List<String> missingFields;
+  final List<MissingFieldDetail> missingDetails;
+  final Map<String, dynamic> resolvedCategory;
+  final Uint8List? croppedPreviewBytes;
   final ImageQualitySummary? imageQuality;
   final DocumentValidationSummary? validationReport;
   final Map<String, dynamic> sceneDetails;
@@ -1043,10 +1152,31 @@ class DocumentAiResult {
   final int sampleRateHz;
   final bool isOfflineFallback;
 
+  String effectiveCleanPlainText({required bool preferTranslated}) {
+    if (preferTranslated) {
+      final tx = translatedMarkdown.trim().isNotEmpty
+          ? translatedMarkdown
+          : translatedText;
+      final strippedTx = stripMarkdownSymbolsForCleanText(tx);
+      if (strippedTx.isNotEmpty) return strippedTx;
+    }
+    if (cleanPlainText.trim().isNotEmpty) {
+      return stripMarkdownSymbolsForCleanText(cleanPlainText);
+    }
+    final fallback = markdown.trim().isNotEmpty ? markdown : rawText;
+    return stripMarkdownSymbolsForCleanText(fallback);
+  }
+
   factory DocumentAiResult.fromJson(Map<String, dynamic> json) {
     final audioB64 = json['audio_wav_b64'] as String?;
     final rawQuality = json['image_quality'] as Map<String, dynamic>?;
     final rawValidation = json['validation_report'] as Map<String, dynamic>?;
+    final rawExt =
+        (json['extracted_data'] as Map<String, dynamic>?) ?? const <String, dynamic>{};
+    final rawMissingFields = (json['missing_fields'] as List<dynamic>?) ?? const <dynamic>[];
+    final rawMissingDetails = (json['missing_details'] as List<dynamic>?) ?? const <dynamic>[];
+    final rawResolvedCat =
+        (json['resolved_category'] as Map<String, dynamic>?) ?? const <String, dynamic>{};
     return DocumentAiResult(
       filename: (json['filename'] as String?) ?? 'document',
       detectedFormat: (json['detected_format'] as String?) ?? 'text',
@@ -1060,7 +1190,7 @@ class DocumentAiResult {
       schemaMode: (json['schema_mode'] as String?) ?? 'auto',
       structuredSchema: ((json['structured_schema'] as Map<String, dynamic>?) ??
           const <String, dynamic>{}),
-      ocrEngine: (json['ocr_engine'] as String?) ?? 'pymupdf+rapidocr',
+      ocrEngine: (json['ocr_engine'] as String?) ?? 'vaani-vision-pro',
       redactedPii: json['redacted_pii'] == true,
       redactedCount: (json['redacted_count'] as num?)?.toInt() ?? 0,
       bytesStoredOnDisk: (json['bytes_stored_on_disk'] as num?)?.toInt() ?? 0,
@@ -1085,6 +1215,18 @@ class DocumentAiResult {
           ((json['translated_fields'] as Map<String, dynamic>?) ?? const <String, dynamic>{})
               .map((k, v) => MapEntry(k, v.toString())),
       summaryForSpeech: (json['summary_for_speech'] as String?) ?? '',
+      cleanPlainText: (json['clean_plain_text'] as String?) ?? '',
+      extractedData: rawExt,
+      missingFields: rawMissingFields
+          .map((e) => e.toString())
+          .where((s) => s.isNotEmpty)
+          .toList(growable: false),
+      missingDetails: rawMissingDetails
+          .whereType<Map<String, dynamic>>()
+          .map(MissingFieldDetail.fromJson)
+          .toList(growable: false),
+      resolvedCategory: rawResolvedCat,
+      croppedPreviewBytes: decodeBase64DataUrlBytes(json['cropped_preview_b64'] as String?),
       imageQuality: (rawQuality != null && rawQuality.isNotEmpty)
           ? ImageQualitySummary.fromJson(rawQuality)
           : null,
@@ -1127,6 +1269,12 @@ class DocumentAiResult {
         'bytes_stored_on_disk': bytesStoredOnDisk,
         'dpdp_compliant': true,
         'processing_ms': processingMs,
+        if (cleanPlainText.isNotEmpty) 'clean_plain_text': cleanPlainText,
+        if (extractedData.isNotEmpty) 'extracted_data': extractedData,
+        if (missingFields.isNotEmpty) 'missing_fields': missingFields,
+        if (missingDetails.isNotEmpty)
+          'missing_details': missingDetails.map((d) => d.toJson()).toList(growable: false),
+        if (resolvedCategory.isNotEmpty) 'resolved_category': resolvedCategory,
         if (imageQuality != null) 'image_quality': imageQuality!.toJson(),
         if (validationReport != null) 'validation_report': validationReport!.toJson(),
         if (sceneDetails.isNotEmpty) 'scene_details': sceneDetails,
@@ -1472,9 +1620,10 @@ class DocumentAiClient {
     SpeechDomain domain = SpeechDomain.general,
     DocSchemaMode schemaMode = DocSchemaMode.auto,
     String pageRange = '',
-    bool redactPii = true,
-    bool translate = true,
+    bool redactPii = false,
+    bool translate = false,
     bool generateAudio = false,
+    bool forceAutoCrop = true,
     bool forceOfflineLocal = false,
     String? apiKey,
     String? sampleId,
@@ -1485,7 +1634,7 @@ class DocumentAiClient {
     if (forceOfflineLocal || trimmedBackend.isEmpty) {
       if (!isTextUpload) {
         throw StateError(
-          'Live RTX / Cloud Server is required for scanned PDF & image OCR ($filename). Paste text or tap a Sample Doc for offline mode.',
+          'Live AI Server is required for scanned PDF & image OCR ($filename). Paste text or tap a Sample Doc for offline mode.',
         );
       }
       final rawText = utf8.decode(bytes, allowMalformed: true);
@@ -1537,6 +1686,7 @@ class DocumentAiClient {
         request.fields['redact_pii'] = redactPii ? 'true' : 'false';
         request.fields['translate'] = translate ? 'true' : 'false';
         request.fields['generate_audio'] = generateAudio ? 'true' : 'false';
+        request.fields['force_auto_crop'] = forceAutoCrop ? 'true' : 'false';
         request.files.add(
           http.MultipartFile.fromBytes(
             'file',
@@ -1676,7 +1826,74 @@ class DocumentAiClient {
           '$activeHtml</body></html>';
       return Uint8List.fromList(utf8.encode(doc));
     }
-    throw StateError('Connect Live RTX / Cloud Server to generate binary .$fmt packages.');
+    throw StateError('Connect Live AI Server to generate binary .$fmt packages.');
+  }
+
+  Future<bool> probeHealth({
+    required String backendUrl,
+    bool forceOfflineLocal = false,
+    String? apiKey,
+  }) async {
+    final baseUri =
+        forceOfflineLocal ? null : S2SWebSocketClient.normalizeHttpBaseUri(backendUrl);
+    if (baseUri == null) return false;
+    try {
+      final headers = <String, String>{};
+      if (apiKey != null && apiKey.trim().isNotEmpty) {
+        headers['X-API-Key'] = apiKey.trim();
+      }
+      final resp = await _getWithKvSelfHeal(
+        initialBase: baseUri,
+        path: '/health',
+        headers: headers,
+        timeout: const Duration(seconds: 5),
+      );
+      if (resp.statusCode != 200) return false;
+      final decoded = jsonDecode(resp.body);
+      if (decoded is Map<String, dynamic>) {
+        final status = (decoded['status'] as String?)?.toLowerCase() ?? 'ok';
+        return status == 'ok' || status == 'warm';
+      }
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<List<DocumentCategorySpec>> fetchDocumentCategories({
+    required String backendUrl,
+    bool forceOfflineLocal = false,
+    String? apiKey,
+  }) async {
+    final baseUri =
+        forceOfflineLocal ? null : S2SWebSocketClient.normalizeHttpBaseUri(backendUrl);
+    if (baseUri == null) {
+      return kDefaultDocumentCategories12;
+    }
+    try {
+      final headers = <String, String>{};
+      if (apiKey != null && apiKey.trim().isNotEmpty) {
+        headers['X-API-Key'] = apiKey.trim();
+      }
+      final resp = await _getWithKvSelfHeal(
+        initialBase: baseUri,
+        path: '/v1/documents/categories',
+        headers: headers,
+        timeout: const Duration(seconds: 8),
+      );
+      if (resp.statusCode != 200) {
+        return kDefaultDocumentCategories12;
+      }
+      final decoded = jsonDecode(resp.body) as Map<String, dynamic>;
+      final list = ((decoded['categories'] as List<dynamic>?) ?? const <dynamic>[])
+          .whereType<Map<String, dynamic>>()
+          .map(DocumentCategorySpec.fromJson)
+          .where((c) => c.label.isNotEmpty)
+          .toList(growable: false);
+      return list.isNotEmpty ? list : kDefaultDocumentCategories12;
+    } catch (_) {
+      return kDefaultDocumentCategories12;
+    }
   }
 
   Future<List<DocWorkflowTemplate>> fetchWorkflowTemplates({
@@ -2366,7 +2583,7 @@ class DocumentAiClient {
         translatedSummary = preset;
       } else {
         translatedSummary =
-            '[${targetLanguage.nativeName} · Offline Summary Preview — connect Live RTX server for full IndicTrans2 22×22 translation]\n\n$markdown';
+            '[${targetLanguage.nativeName} · Offline Summary Preview — connect Live AI Server for full Vaani-Bridge™ 22×22 translation]\n\n$markdown';
       }
     }
 
@@ -2460,6 +2677,15 @@ class DocumentAiClient {
       translatedTables: tables,
       translatedFields: fields,
       summaryForSpeech: speechText,
+      cleanPlainText: stripMarkdownSymbolsForCleanText(markdown),
+      extractedData: fields,
+      resolvedCategory: <String, dynamic>{
+        'slug': category.toLowerCase(),
+        'label': category == 'MEDICAL_PRESCRIPTION'
+            ? 'OPD Prescription'
+            : (category == 'GST_INVOICE' ? 'GST Tax Invoice' : 'Court Circular'),
+        'is_builtin': true,
+      },
       imageQuality: sampleQuality,
       validationReport: localValidation,
       sceneDetails: sampleScene,

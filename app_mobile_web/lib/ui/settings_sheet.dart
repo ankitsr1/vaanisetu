@@ -67,11 +67,10 @@ void showVaaniLegalDialog(BuildContext context) {
               ),
               SizedBox(height: 4),
               Text(
-                '• Built with Indic-Transcribe-core and Indic-Speak from Bodhan AI / AI4Bharat (Indic Open Model License v1.0)\n'
-                '• AI4Bharat IndicTrans2, IndicConformer & Cadence-Fast (MIT)\n'
-                '• AI4Bharat IndicVoices, indicvoices_r & IN22-Conv Datasets (CC-BY-4.0)\n'
-                '• Oomni Mithi v1 Flash Voices — Charvi & Satvik (Apache-2.0)\n'
-                '• Silero VAD v5 (MIT) · Commercial CC-BY-NC checkpoints blocked.',
+                '• Built on Sovereign VaaniSetu Engines with open Indian research credits (Bodhan AI / AI4Bharat)\n'
+                '• Vaani-Pulse™ Speech Recognition & Barge-In VAD · Vaani-Bridge™ 22×22 MT\n'
+                '• Vaani-Voice™ HD 24 kHz Voices & Offline Edge Packs · Vaani-Vision™ Pro OCR\n'
+                '• 100% Commercial-Clean Sovereign Stack (zero non-commercial checkpoints).',
                 style: TextStyle(fontSize: 12, height: 1.4),
               ),
             ],

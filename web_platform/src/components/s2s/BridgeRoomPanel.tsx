@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Copy, Mic, QrCode, Radio, Send, Square, Users, Volume2 } from 'lucide-react';
-import { LANGUAGES_23, getLanguageMeta } from '../../data/languages';
+import { LANGUAGES_23, formatDropdownLanguageLabel, getLanguageMeta } from '../../data/languages';
 import { usePlatform } from '../../context/usePlatform';
 import { buildQrSvgPath } from '../../lib/qrSvg';
 
@@ -236,7 +236,7 @@ export const BridgeRoomPanel: React.FC<{ initialRoomCode?: string }> = ({ initia
           <div className="mt-4">
             <label htmlFor="bridge-lang-select" className="mb-1 block text-xs font-bold" style={{ color: 'var(--ink-secondary)' }}>Your Spoken &amp; Listening Language in Room</label>
             <select id="bridge-lang-select" value={myLang} onChange={(e) => { setCustomLang(e.target.value); if (wsRef.current?.readyState === WebSocket.OPEN) wsRef.current.send(JSON.stringify({ type: 'set_lang', lang: e.target.value })); }} className="vs-select text-xs">
-              {LANGUAGES_23.map((l) => <option key={l.code} value={l.code}>{l.nativeName} · {l.name}</option>)}
+              {LANGUAGES_23.map((l) => <option key={l.code} value={l.code}>{formatDropdownLanguageLabel(l)}</option>)}
             </select>
             <div className="mt-2.5 flex flex-wrap gap-1.5">
               <span className="inline-flex items-center gap-1 text-[11px] font-bold" style={{ color: 'var(--ink-muted)' }}><Users className="h-3 w-3" /> Seats:</span>

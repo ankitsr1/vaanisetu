@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { PhoneCall, PhoneOff, Plus, ShieldCheck, Sparkles, Trash2 } from 'lucide-react';
-import { LANGUAGES_23 } from '../data/languages';
+import { LANGUAGES_23, formatDropdownLanguageLabel } from '../data/languages';
 import { usePlatform } from '../context/usePlatform';
 import { VoiceAnalyticsAndMonitoring } from '../components/voice/VoiceAnalyticsAndMonitoring';
 
@@ -484,7 +484,7 @@ export const VoiceAgentsPage: React.FC = () => {
                 <select id="agent-lang" value={agentLang} onChange={(e) => setAgentLang(e.target.value)} className="vs-select">
                   {LANGUAGES_23.filter((l) => l.tier === 'production').map((l) => (
                     <option key={l.code} value={l.code}>
-                      {l.nativeName} · {l.name}
+                      {formatDropdownLanguageLabel(l)}
                     </option>
                   ))}
                 </select>

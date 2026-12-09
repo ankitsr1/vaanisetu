@@ -65,7 +65,7 @@ jobs:
             benchmarks/decision_gate_policy.json
 
   flutter-ci:
-    name: Mobile Baseline (v2.1.0) — Flutter Analyze & All 119+ Widget/Unit Tests
+    name: Mobile Baseline (v2.2.0) — Flutter Analyze & All 127+ Widget/Unit Tests
     runs-on: ubuntu-latest
     defaults:
       run:

@@ -1,7 +1,7 @@
 import React, { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { ArrowLeftRight, FileAudio, MapPin, Mic, Square, Zap } from 'lucide-react';
-import { HOMETOWN_PRESETS, LANGUAGES_23, getLanguageMeta, resolveHometownOrPin } from '../data/languages';
+import { HOMETOWN_PRESETS, LANGUAGES_23, formatDropdownLanguageLabel, getLanguageMeta, resolveHometownOrPin } from '../data/languages';
 import { usePlatform } from '../context/usePlatform';
 import { BridgeRoomPanel } from '../components/s2s/BridgeRoomPanel';
 import { S2SLiveStreamCard, S2STurnEntry } from '../components/s2s/S2SLiveStreamCard';
@@ -531,7 +531,7 @@ export const SpeechToSpeechPage: React.FC = () => {
           >
             {LANGUAGES_23.map((l) => (
               <option key={l.code} value={l.code}>
-                {l.nativeName} · {l.name} ({l.tier === 'production' ? 'HD' : 'Beta'}{l.rtl ? ', RTL' : ''})
+                {formatDropdownLanguageLabel(l)} ({l.tier === 'production' ? 'HD' : 'Beta'}{l.rtl ? ', RTL' : ''})
               </option>
             ))}
           </select>

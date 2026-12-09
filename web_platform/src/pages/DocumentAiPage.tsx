@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Code2, UploadCloud } from 'lucide-react';
-import { LANGUAGES_23, getLanguageMeta } from '../data/languages';
+import { LANGUAGES_23, formatDropdownLanguageLabel, getLanguageMeta } from '../data/languages';
 import { usePlatform } from '../context/usePlatform';
 import { isAbortError } from '../lib/apiClient';
 import { formatCsvRow } from '../lib/csvSanitize';
@@ -1206,7 +1206,7 @@ export const DocumentAiPage: React.FC = () => {
           >
             {LANGUAGES_23.map((l) => (
               <option key={l.code} value={l.code}>
-                {l.nativeName} · {l.name}
+                {formatDropdownLanguageLabel(l)}
               </option>
             ))}
           </select>

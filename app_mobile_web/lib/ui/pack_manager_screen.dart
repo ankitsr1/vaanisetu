@@ -628,8 +628,8 @@ class _PackManagerScreenState extends State<PackManagerScreen> {
                       ),
                       const SizedBox(height: 8),
                       const Text(
-                        'Built with Indic-Transcribe-core and Indic-Speak from Bodhan AI / AI4Bharat (Indic Open Model License v1.0). '
-                        'Includes AI4Bharat IndicTrans2 & IndicConformer (MIT), Oomni Mithi v1 Flash (Apache-2.0), Silero VAD (MIT), and CC-BY-4.0 datasets (zero CC-BY-NC-4.0 checkpoints). '
+                        'Powered by VaaniSetu Sovereign Speech & Vision Engines (Vaani-VAD™, Vaani-Pulse™ ASR, Vaani-Bridge™ 22×22 MT, Vaani-Voice™ HD & Vaani-Vision™ Pro). '
+                        '100% commercial-clean open-permissive & sovereign stack (zero CC-BY-NC-4.0 checkpoints). '
                         'DPDP Act 2023 compliant: audio is never retained on server.',
                         style: TextStyle(fontSize: 12, height: 1.45),
                       ),

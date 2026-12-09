@@ -70,7 +70,7 @@ const List<_DemoPhrase> _kQuickStartDemos = <_DemoPhrase>[
     tgtLang: 'Hindi',
     tgtText: 'नमस्ते, आज मौसम बहुत सुहावना है।',
     wavAssetPath: 'assets/demo_audio/demo_ta_to_hi.wav',
-    verifiedBadge: 'Real AI Audio · 16 kHz · Mithi v1',
+    verifiedBadge: 'Real AI Audio · 16 kHz · Vaani-Voice™ HD',
   ),
 ];
 

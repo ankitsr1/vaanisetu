@@ -186,12 +186,12 @@ export const VoiceAnalyticsAndMonitoring: React.FC = () => {
       {/* Row 1: Short-Reply <250ms Intent Engine & Retry Workflows */}
       <div className="grid gap-6 lg:grid-cols-2">
         <div data-testid="short-reply-tester" className="vs-card p-6">
-          <div className="mb-2 flex items-center justify-between gap-2">
-            <h2 className="flex items-center gap-2 text-lg font-extrabold" style={{ color: 'var(--ink-primary)' }}>
-              <Zap className="h-4 w-4" style={{ color: 'var(--brand-saffron)' }} />
-              Vaani-Pulse™ Short-Reply Intent Engine (&lt; 250 ms)
+          <div className="mb-2 flex items-start justify-between gap-2.5">
+            <h2 className="flex items-center gap-2 text-base font-extrabold leading-snug sm:text-lg" style={{ color: 'var(--ink-primary)' }}>
+              <Zap className="h-4 w-4 shrink-0" style={{ color: 'var(--brand-saffron)' }} />
+              <span>Vaani-Pulse™ Short-Reply (&lt; 250 ms)</span>
             </h2>
-            <span className="font-mono-tabular rounded px-2 py-0.5 text-[11px] font-bold" style={{ background: 'var(--brand-emerald-soft)', color: 'var(--brand-emerald)' }}>
+            <span className="font-mono-tabular shrink-0 whitespace-nowrap rounded px-2 py-0.5 text-[11px] font-bold" style={{ background: 'var(--brand-emerald-soft)', color: 'var(--brand-emerald)' }}>
               {analytics.short_reply_hit_rate_pct}% Fast-Path Hit
             </span>
           </div>

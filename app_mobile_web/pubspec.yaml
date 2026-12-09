@@ -4,7 +4,7 @@ description: >
   Real-time & offline speech-to-speech translator across 22 scheduled Indian languages + English.
   © 2026 Quantum Mind Network (https://www.quantummindnetwork.com). Architected by Ankit Srivastava.
 publish_to: none
-version: 2.1.0+3
+version: 2.2.0+4
 
 environment:
   sdk: ">=3.3.0 <4.0.0"

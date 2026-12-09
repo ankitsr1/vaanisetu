@@ -15,6 +15,7 @@ import '../network/s2s_ws_client.dart';
 import '../storage/app_settings.dart';
 
 enum _DocResultView {
+  cleanText,
   translated,
   sideBySide,
   markdown,
@@ -22,7 +23,7 @@ enum _DocResultView {
   jsonHtml,
 }
 
-/// Sarvam-parity + Voice Read-Aloud Document Intelligence workspace (`Docs` tab).
+/// VaaniSetu 5-Pillar + Voice Read-Aloud Document Intelligence workspace (`Docs` tab).
 class DocumentAiScreen extends StatefulWidget {
   const DocumentAiScreen({
     super.key,
@@ -80,8 +81,15 @@ class _DocumentAiScreenState extends State<DocumentAiScreen> {
   List<Map<String, dynamic>> _savedConfigs = <Map<String, dynamic>>[];
   List<Map<String, dynamic>> _recentRuns = <Map<String, dynamic>>[];
 
-  bool _redactPii = true;
-  bool _translate = true;
+  bool _redactPii = false;
+  bool _translate = false;
+  List<DocumentCategorySpec> _categories = kDefaultDocumentCategories12;
+  String _selectedCategoryLabel = kDefaultDocumentCategories12.first.label;
+  String? _autoCreatedCategoryLabel;
+  bool _gpuOnline = false;
+  Timer? _stageTimer;
+  int _stagePercent = 0;
+  String _stageLabel = '';
   Uint8List? _lastBytes;
   String _lastFilename = '';
   String? _lastSampleId;
@@ -99,13 +107,14 @@ class _DocumentAiScreenState extends State<DocumentAiScreen> {
   DocumentSplitResult? _splitResult;
   DocumentBatchTranslateResult? _batchTranslateResult;
   DocumentQaResult? _qaResult;
-  _DocResultView _viewMode = _DocResultView.translated;
+  _DocResultView _viewMode = _DocResultView.cleanText;
   final Map<String, int?> _selectedBoxByDoc = <String, int?>{};
   final Map<String, int> _selectedPageByDoc = <String, int>{};
   bool _showSourcePreview = true;
 
   @override
   void dispose() {
+    _stageTimer?.cancel();
     widget.incomingDocumentTrigger?.removeListener(_onIncomingSharedDocument);
     _pasteCtrl.dispose();
     _qaCtrl.dispose();
@@ -136,6 +145,43 @@ class _DocumentAiScreenState extends State<DocumentAiScreen> {
   }
 
   Future<void> _loadTemplatesAndPrefs() async {
+    final settings = widget.settingsStore.value;
+    if (!widget.offlinePrivacyOnly && settings.backendWsUrl.trim().isNotEmpty) {
+      final results = await Future.wait<dynamic>(<Future<dynamic>>[
+        _docClient.fetchWorkflowTemplates(
+          backendUrl: settings.backendWsUrl,
+          forceOfflineLocal: widget.offlinePrivacyOnly,
+          apiKey: settings.apiKey,
+        ),
+        _docClient.fetchDocumentCategories(
+          backendUrl: settings.backendWsUrl,
+          forceOfflineLocal: widget.offlinePrivacyOnly,
+          apiKey: settings.apiKey,
+        ),
+        _docClient.probeHealth(
+          backendUrl: settings.backendWsUrl,
+          forceOfflineLocal: widget.offlinePrivacyOnly,
+          apiKey: settings.apiKey,
+        ),
+      ]);
+      final remote = results[0] as List<DocWorkflowTemplate>;
+      final cats = results[1] as List<DocumentCategorySpec>;
+      final healthy = results[2] as bool;
+      if (mounted) {
+        setState(() {
+          if (remote.isNotEmpty) _templates = remote;
+          if (cats.isNotEmpty) {
+            _categories = cats;
+            if (!_categories.any((c) => c.label.toLowerCase() == _selectedCategoryLabel.toLowerCase())) {
+              _selectedCategoryLabel = _categories.first.label;
+            }
+          }
+          _gpuOnline = healthy;
+        });
+      }
+    } else if (mounted) {
+      setState(() => _gpuOnline = false);
+    }
     try {
       final prefs = await SharedPreferences.getInstance();
       final rawConfigs = prefs.getString('vaanisetu_doc_saved_configs');
@@ -155,16 +201,40 @@ class _DocumentAiScreenState extends State<DocumentAiScreen> {
     } catch (_) {
       // Ignore in widget-test environments without SharedPreferences plugin.
     }
-    final settings = widget.settingsStore.value;
-    if (!widget.offlinePrivacyOnly && settings.backendWsUrl.trim().isNotEmpty) {
-      final remote = await _docClient.fetchWorkflowTemplates(
-        backendUrl: settings.backendWsUrl,
-        forceOfflineLocal: widget.offlinePrivacyOnly,
-        apiKey: settings.apiKey,
-      );
-      if (mounted && remote.isNotEmpty) {
-        setState(() => _templates = remote);
+  }
+
+  void _startStageProgress(String filename) {
+    _stageTimer?.cancel();
+    setState(() {
+      _stagePercent = 16;
+      _stageLabel = 'Upload & Validate ($filename)';
+    });
+    const steps = <(int, String)>[
+      (38, 'Auto-Crop & DPI Enhance'),
+      (64, 'AI OCR & Spatial Anchors'),
+      (88, 'Vaani-Vision™ Pro Verify'),
+    ];
+    var stepIdx = 0;
+    _stageTimer = Timer.periodic(const Duration(milliseconds: 550), (timer) {
+      if (!mounted || !_isProcessing || stepIdx >= steps.length) {
+        timer.cancel();
+        return;
       }
+      final next = steps[stepIdx++];
+      setState(() {
+        _stagePercent = next.$1;
+        _stageLabel = next.$2;
+      });
+    });
+  }
+
+  void _finishStageProgress() {
+    _stageTimer?.cancel();
+    if (mounted) {
+      setState(() {
+        _stagePercent = 100;
+        _stageLabel = 'Clean Output Ready';
+      });
     }
   }
 
@@ -325,6 +395,7 @@ class _DocumentAiScreenState extends State<DocumentAiScreen> {
     required Uint8List bytes,
     required String filename,
     String? sampleId,
+    bool forceAutoCrop = true,
   }) async {
     _lastBytes = bytes;
     _lastFilename = filename;
@@ -339,6 +410,7 @@ class _DocumentAiScreenState extends State<DocumentAiScreen> {
       _errorNotice = null;
       _statusNotice = 'Running ${_activeTask.label} on $filename cleanly in RAM...';
     });
+    _startStageProgress(filename);
 
     final settings = widget.settingsStore.value;
     final pageRange = _pageRangeCtrl.text.trim();
@@ -486,13 +558,34 @@ class _DocumentAiScreenState extends State<DocumentAiScreen> {
         redactPii: _redactPii,
         translate: _translate,
         generateAudio: false,
+        forceAutoCrop: forceAutoCrop,
         forceOfflineLocal: widget.offlinePrivacyOnly,
         apiKey: settings.apiKey,
         sampleId: sampleId,
       );
+      _finishStageProgress();
       if (!mounted) return;
+      final resolvedLabel = (res.resolvedCategory['label'] as String?)?.trim() ?? '';
+      final isFreshCat = res.resolvedCategory['is_newly_created'] == true;
       setState(() {
         _result = res;
+        if (!res.isOfflineFallback) _gpuOnline = true;
+        if (resolvedLabel.isNotEmpty) {
+          if (!_categories.any((c) => c.label.toLowerCase() == resolvedLabel.toLowerCase())) {
+            _categories = <DocumentCategorySpec>[
+              ..._categories,
+              DocumentCategorySpec(
+                slug: (res.resolvedCategory['slug'] as String?) ??
+                    resolvedLabel.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]+'), '_'),
+                label: resolvedLabel,
+                isBuiltin: res.resolvedCategory['is_builtin'] == true,
+                isNewlyCreated: isFreshCat,
+              ),
+            ];
+          }
+          _selectedCategoryLabel = resolvedLabel;
+          _autoCreatedCategoryLabel = isFreshCat ? resolvedLabel : null;
+        }
         _extractResult = null;
         _classifyResult = null;
         _splitResult = null;
@@ -501,10 +594,10 @@ class _DocumentAiScreenState extends State<DocumentAiScreen> {
             ? res.translatedMarkdown
             : (res.markdown.isNotEmpty ? res.markdown : res.rawText);
         _isProcessing = false;
-        _viewMode = _translate ? _DocResultView.translated : _DocResultView.markdown;
+        _viewMode = _translate ? _DocResultView.translated : _DocResultView.cleanText;
         _statusNotice = res.isOfflineFallback
             ? 'Processed locally in RAM (offline preview · 0 bytes saved on disk).'
-            : 'Extracted & translated via Live RTX Document AI (${res.processingMs.toStringAsFixed(0)} ms · 0 bytes on disk).';
+            : 'Extracted via Live Document AI (${res.processingMs.toStringAsFixed(0)} ms · 0 bytes on disk).';
       });
       unawaited(_recordRunHistory(
         task: _activeTask,
@@ -532,14 +625,17 @@ class _DocumentAiScreenState extends State<DocumentAiScreen> {
               ? fallback.translatedMarkdown
               : fallback.markdown;
           _isProcessing = false;
-          _viewMode = _translate ? _DocResultView.translated : _DocResultView.markdown;
+          _stageTimer?.cancel();
+          _viewMode = _translate ? _DocResultView.translated : _DocResultView.cleanText;
           _statusNotice =
               'Live server unreachable. Showing instant offline layout & DPDP PII extraction.';
         });
         return;
       }
+      _stageTimer?.cancel();
       setState(() {
         _isProcessing = false;
+        _gpuOnline = false;
         _statusNotice = null;
         _errorNotice = _friendlyDocError(err, settings.backendWsUrl);
       });
@@ -582,7 +678,7 @@ class _DocumentAiScreenState extends State<DocumentAiScreen> {
         _isSynthesizingSpeech = false;
         _isSpeaking = true;
         _statusNotice =
-            'Offline Read-Aloud preview active in ${widget.targetMatch.language.nativeName}. Connect Live RTX Server for full 24 kHz voice narration.';
+            'Offline Read-Aloud preview active in ${widget.targetMatch.language.nativeName}. Connect Live AI Server for full 24 kHz voice narration.';
       });
       return;
     }
@@ -882,6 +978,46 @@ class _DocumentAiScreenState extends State<DocumentAiScreen> {
                     ),
                   ),
                   const SizedBox(height: 14),
+                  if (!_gpuOnline) ...<Widget>[
+                    Material(
+                      key: const Key('doc_gpu_offline_banner'),
+                      color: Colors.amber.withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(10),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                        child: Row(
+                          children: <Widget>[
+                            const Icon(Icons.cloud_off_rounded, size: 16, color: Colors.amber),
+                            const SizedBox(width: 8),
+                            const Expanded(
+                              child: Text(
+                                'GPU Server Offline — Instant sample/text mode active. Retry for PDF/photo OCR.',
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
+                              ),
+                            ),
+                            const SizedBox(width: 6),
+                            TextButton.icon(
+                              key: const Key('doc_gpu_retry_btn'),
+                              style: TextButton.styleFrom(
+                                visualDensity: VisualDensity.compact,
+                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                              ),
+                              onPressed: () async {
+                                setState(() => _statusNotice = 'Checking Live AI Server connection...');
+                                await widget.settingsStore.resolveRemoteRuntimeConfig(forceRefresh: true);
+                                await _loadTemplatesAndPrefs();
+                              },
+                              icon: const Icon(Icons.refresh_rounded, size: 14),
+                              label: const Text('Retry'),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                  ],
                   Card(
                     key: const Key('doc_ai_input_card'),
                     child: Padding(
@@ -1138,7 +1274,7 @@ class _DocumentAiScreenState extends State<DocumentAiScreen> {
                               ),
                             ),
                           ],
-                          const SizedBox(height: 16),
+                          const SizedBox(height: 12),
                           Text(
                             'Instant Demo · One-Tap Indian Documents',
                             style: TextStyle(
@@ -1161,13 +1297,82 @@ class _DocumentAiScreenState extends State<DocumentAiScreen> {
                               );
                             }).toList(growable: false),
                           ),
+                          const SizedBox(height: 10),
+                          SizedBox(
+                            height: 38,
+                            child: SingleChildScrollView(
+                              key: const Key('doc_category_selector'),
+                              scrollDirection: Axis.horizontal,
+                              child: Row(
+                                children: _categories.map((cat) {
+                                  final selected = cat.label.toLowerCase() ==
+                                      _selectedCategoryLabel.toLowerCase();
+                                  final isNew = cat.isNewlyCreated ||
+                                      (_autoCreatedCategoryLabel != null &&
+                                          cat.label.toLowerCase() ==
+                                              _autoCreatedCategoryLabel!.toLowerCase());
+                                  return Padding(
+                                    padding: const EdgeInsets.only(right: 6),
+                                    child: ChoiceChip(
+                                      visualDensity: VisualDensity.compact,
+                                      label: Text(
+                                        cat.isBuiltin
+                                            ? cat.label
+                                            : '${cat.label} · ${isNew ? 'New · Saved' : 'Saved'}',
+                                      ),
+                                      selected: selected,
+                                      onSelected: (_) => setState(() {
+                                        _selectedCategoryLabel = cat.label;
+                                      }),
+                                    ),
+                                  );
+                                }).toList(growable: false),
+                              ),
+                            ),
+                          ),
                         ],
                       ),
                     ),
                   ),
                   if (_isProcessing) ...<Widget>[
                     const SizedBox(height: 12),
-                    const LinearProgressIndicator(),
+                    Container(
+                      key: const Key('doc_stage_progress_bar'),
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: scheme.surfaceContainerLow,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: scheme.outline.withValues(alpha: 0.35)),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: <Widget>[
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: <Widget>[
+                              Expanded(
+                                child: Text(
+                                  _stageLabel.isNotEmpty
+                                      ? _stageLabel
+                                      : 'Processing Document in RAM...',
+                                  style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700),
+                                ),
+                              ),
+                              Text(
+                                '$_stagePercent%',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w800,
+                                  color: scheme.secondary,
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 6),
+                          LinearProgressIndicator(value: _stagePercent / 100.0),
+                        ],
+                      ),
+                    ),
                   ],
                   if (_errorNotice != null) ...<Widget>[
                     const SizedBox(height: 12),
@@ -1440,7 +1645,26 @@ class _DocumentAiScreenState extends State<DocumentAiScreen> {
               key: const Key('doc_view_tabs'),
               spacing: 8,
               runSpacing: 8,
+              crossAxisAlignment: WrapCrossAlignment.center,
               children: <Widget>[
+                ChoiceChip(
+                  key: const Key('doc_tab_clean_text'),
+                  label: const Text('Clean Text'),
+                  selected: _viewMode == _DocResultView.cleanText,
+                  onSelected: (_) => setState(() => _viewMode = _DocResultView.cleanText),
+                ),
+                ChoiceChip(
+                  key: const Key('doc_tab_tables'),
+                  label: Text('Key-Value (${activeFields.length} / ${activeTables.length})'),
+                  selected: _viewMode == _DocResultView.tables,
+                  onSelected: (_) => setState(() => _viewMode = _DocResultView.tables),
+                ),
+                ChoiceChip(
+                  key: const Key('doc_tab_json'),
+                  label: const Text('JSON'),
+                  selected: _viewMode == _DocResultView.jsonHtml,
+                  onSelected: (_) => setState(() => _viewMode = _DocResultView.jsonHtml),
+                ),
                 ChoiceChip(
                   key: const Key('doc_tab_translated'),
                   label: Text('Translated (${lang.nativeName})'),
@@ -1455,32 +1679,103 @@ class _DocumentAiScreenState extends State<DocumentAiScreen> {
                 ),
                 ChoiceChip(
                   key: const Key('doc_tab_markdown'),
-                  label: const Text('Extracted (Markdown)'),
+                  label: const Text('Markdown'),
                   selected: _viewMode == _DocResultView.markdown,
                   onSelected: (_) => setState(() => _viewMode = _DocResultView.markdown),
                 ),
-                ChoiceChip(
-                  key: const Key('doc_tab_tables'),
-                  label: Text('Tables & Fields (${activeTables.length} / ${activeFields.length})'),
-                  selected: _viewMode == _DocResultView.tables,
-                  onSelected: (_) => setState(() => _viewMode = _DocResultView.tables),
+                OutlinedButton.icon(
+                  key: const Key('doc_copy_text_btn'),
+                  onPressed: () => _copyToClipboard(
+                    res.effectiveCleanPlainText(preferTranslated: _translate),
+                    'Clean Text',
+                  ),
+                  icon: const Icon(Icons.copy_rounded, size: 15),
+                  label: const Text('Copy Text'),
                 ),
-                ChoiceChip(
-                  key: const Key('doc_tab_json'),
-                  label: const Text('JSON / HTML'),
-                  selected: _viewMode == _DocResultView.jsonHtml,
-                  onSelected: (_) => setState(() => _viewMode = _DocResultView.jsonHtml),
+                OutlinedButton.icon(
+                  key: const Key('doc_copy_json_btn'),
+                  onPressed: () => _copyToClipboard(
+                    const JsonEncoder.withIndent('  ').convert(res.toJson()),
+                    'JSON',
+                  ),
+                  icon: const Icon(Icons.data_object_rounded, size: 15),
+                  label: const Text('Copy JSON'),
                 ),
               ],
             ),
             const SizedBox(height: 14),
+            if (res.croppedPreviewBytes != null) ...<Widget>[
+              Container(
+                key: const Key('doc_cropped_preview_card'),
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: scheme.surfaceContainerLow,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: scheme.outline.withValues(alpha: 0.35)),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    const Text(
+                      'Auto-Cropped & Enhanced Card View',
+                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                    ),
+                    const SizedBox(height: 6),
+                    ClipRRect(
+                      borderRadius: BorderRadius.circular(8),
+                      child: Image.memory(
+                        res.croppedPreviewBytes!,
+                        key: const Key('doc_cropped_preview_image'),
+                        height: 150,
+                        fit: BoxFit.contain,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 12),
+            ],
             if (res.pagePreviews.isNotEmpty ||
                 res.boundingBoxes.isNotEmpty ||
                 res.pageIndexSummary.isNotEmpty) ...<Widget>[
               _buildSourceGroundingPanel(context, res),
               const SizedBox(height: 14),
             ],
-            if (_viewMode == _DocResultView.translated) ...<Widget>[
+            if (_viewMode == _DocResultView.cleanText) ...<Widget>[
+              if (_isEditingResult)
+                TextField(
+                  key: const Key('doc_inline_editor'),
+                  controller: _editDocCtrl,
+                  minLines: 6,
+                  maxLines: 14,
+                  onChanged: (v) => _editedOverrideMarkdown = v,
+                  decoration: const InputDecoration(
+                    border: OutlineInputBorder(),
+                    labelText: 'Edit Document Output Before Export (RAM Only)',
+                  ),
+                )
+              else
+                Container(
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: scheme.surfaceContainerLow,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: scheme.outline.withValues(alpha: 0.45)),
+                  ),
+                  child: SelectableText(
+                    _editedOverrideMarkdown.trim().isNotEmpty
+                        ? stripMarkdownSymbolsForCleanText(_editedOverrideMarkdown)
+                        : (res.effectiveCleanPlainText(preferTranslated: _translate).isNotEmpty
+                            ? res.effectiveCleanPlainText(preferTranslated: _translate)
+                            : 'No readable text extracted yet.'),
+                    key: const Key('doc_clean_plain_text'),
+                    style: const TextStyle(fontSize: 13.5, height: 1.55),
+                    textDirection: _translate ? lang.textDirection : TextDirection.ltr,
+                  ),
+                ),
+              const SizedBox(height: 12),
+              _buildExportActionStrip(res, preferTranslated: _translate),
+            ] else if (_viewMode == _DocResultView.translated) ...<Widget>[
               if (_isEditingResult)
                 TextField(
                   key: const Key('doc_inline_editor'),
@@ -1719,6 +2014,72 @@ class _DocumentAiScreenState extends State<DocumentAiScreen> {
                 ],
               ),
             ],
+            const SizedBox(height: 14),
+            Container(
+              key: const Key('doc_missing_fields_panel'),
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: scheme.surfaceContainerLow,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: scheme.outline.withValues(alpha: 0.4)),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    alignment: WrapAlignment.spaceBetween,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: <Widget>[
+                      Text(
+                        'Missing / Unreadable Information (${res.missingFields.length})',
+                        style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w800),
+                      ),
+                      if (res.missingFields.isNotEmpty && _lastBytes != null)
+                        FilledButton.tonalIcon(
+                          key: const Key('doc_auto_crop_retry_btn'),
+                          onPressed: _isProcessing
+                              ? null
+                              : () => unawaited(
+                                    _processBytes(
+                                      bytes: _lastBytes!,
+                                      filename: _lastFilename,
+                                      sampleId: _lastSampleId,
+                                      forceAutoCrop: true,
+                                    ),
+                                  ),
+                          icon: const Icon(Icons.crop_free_rounded, size: 15),
+                          label: const Text('Auto-Crop & Retry'),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  if (res.missingFields.isEmpty)
+                    Text(
+                      'All expected fields for this document type were found cleanly.',
+                      style: TextStyle(fontSize: 12, color: scheme.tertiary, fontWeight: FontWeight.w600),
+                    )
+                  else
+                    ...res.missingFields.map((fieldKey) {
+                      final detail = res.missingDetails.cast<MissingFieldDetail?>().firstWhere(
+                            (d) => d?.field == fieldKey,
+                            orElse: () => null,
+                          );
+                      final label = detail?.label ?? fieldKey.replaceAll('_', ' ');
+                      final reason = detail?.reason ??
+                          'Unable to read reliably in this capture. Try Auto-Crop & Retry.';
+                      return Padding(
+                        padding: const EdgeInsets.only(top: 6),
+                        child: Text(
+                          '$label (Not Found): $reason',
+                          style: const TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600),
+                        ),
+                      );
+                    }),
+                ],
+              ),
+            ),
             const SizedBox(height: 16),
             _buildAskDocumentCard(context, lang),
           ],

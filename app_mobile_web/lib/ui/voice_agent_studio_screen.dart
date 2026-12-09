@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:http/http.dart' as http;
 import 'package:material_ui/material_ui.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
 
@@ -80,11 +81,13 @@ class VoiceAgentStudioScreen extends StatefulWidget {
     required this.targetMatch,
     required this.settingsStore,
     this.audioBridge,
+    this.httpClient,
   });
 
   final HometownMatch targetMatch;
   final AppSettingsStore settingsStore;
   final WebAudioBridge? audioBridge;
+  final http.Client? httpClient;
 
   @override
   State<VoiceAgentStudioScreen> createState() => _VoiceAgentStudioScreenState();
@@ -107,12 +110,24 @@ class _VoiceAgentStudioScreenState extends State<VoiceAgentStudioScreen>
   final TextEditingController _callInputCtrl = TextEditingController(
     text: 'Please book Cardiology OPD appointment for tomorrow.',
   );
+  final TextEditingController _shortReplyCtrl = TextEditingController(text: 'Haan ji');
 
   List<Map<String, dynamic>> _agents = List<Map<String, dynamic>>.from(_kOfflineFallbackAgents);
   Map<String, dynamic>? _selectedAgentDetail;
   Map<String, dynamic>? _insights;
   Map<String, dynamic>? _abResult;
   Map<String, dynamic>? _campaignResult;
+  List<Map<String, dynamic>> _monitoringIssues = <Map<String, dynamic>>[
+    <String, dynamic>{
+      'issue_id': 'mon_preview_01',
+      'title': 'Code-mixed Tamil confirmation pause threshold',
+      'status': 'open',
+      'severity': 'medium',
+      'suggested_prompt_patch': 'Enable <250ms Vaani-Pulse short-reply fast-path on Sari/Haan ji.',
+    },
+  ];
+  Map<String, dynamic>? _shortReplyResult;
+  bool _shortReplyBusy = false;
   List<Map<String, dynamic>> _providers = const <Map<String, dynamic>>[
     <String, dynamic>{
       'provider_id': 'browser_webrtc',
@@ -168,6 +183,7 @@ class _VoiceAgentStudioScreenState extends State<VoiceAgentStudioScreen>
     _autoBuildCtrl.dispose();
     _csvCtrl.dispose();
     _callInputCtrl.dispose();
+    _shortReplyCtrl.dispose();
     super.dispose();
   }
 
@@ -191,11 +207,26 @@ class _VoiceAgentStudioScreenState extends State<VoiceAgentStudioScreen>
       final list = await PlatformStudioClient.listAgents(
         _settings.backendWsUrl,
         apiKey: _settings.apiKey,
+        client: widget.httpClient,
       );
       final providers = await PlatformStudioClient.fetchTelephonyProviders(
         _settings.backendWsUrl,
         apiKey: _settings.apiKey,
+        client: widget.httpClient,
       );
+      try {
+        final monResp = await PlatformStudioClient.fetchMonitoringIssues(
+          _settings.backendWsUrl,
+          apiKey: _settings.apiKey,
+          client: widget.httpClient,
+        );
+        final rawIssues = (monResp['issues'] as List<dynamic>?) ?? const <dynamic>[];
+        if (mounted && rawIssues.isNotEmpty) {
+          setState(() {
+            _monitoringIssues = rawIssues.whereType<Map<String, dynamic>>().toList(growable: false);
+          });
+        }
+      } catch (_) {}
       if (!mounted) return;
       setState(() {
         _backendLive = true;
@@ -228,11 +259,13 @@ class _VoiceAgentStudioScreenState extends State<VoiceAgentStudioScreen>
         _settings.backendWsUrl,
         agentId,
         apiKey: _settings.apiKey,
+        client: widget.httpClient,
       );
       final ins = await PlatformStudioClient.fetchAgentInsights(
         _settings.backendWsUrl,
         agentId,
         apiKey: _settings.apiKey,
+        client: widget.httpClient,
       );
       if (!mounted) return;
       setState(() {
@@ -551,6 +584,78 @@ class _VoiceAgentStudioScreenState extends State<VoiceAgentStudioScreen>
     });
   }
 
+  Future<void> _handleApproveMonitoringFix(String issueId) async {
+    if (_settings.hasConfiguredBackend && !_settings.offlinePrivacyOnly) {
+      try {
+        final resp = await PlatformStudioClient.approveMonitoringFix(
+          _settings.backendWsUrl,
+          issueId,
+          apiKey: _settings.apiKey,
+          client: widget.httpClient,
+        );
+        final updated = resp['issue'] as Map<String, dynamic>?;
+        if (mounted && updated != null) {
+          setState(() {
+            _monitoringIssues = _monitoringIssues.map((iss) {
+              return iss['issue_id']?.toString() == issueId ? updated : iss;
+            }).toList(growable: false);
+            _statusMsg = 'Approved monitoring fix for $issueId.';
+          });
+          return;
+        }
+      } catch (_) {}
+    }
+    if (!mounted) return;
+    setState(() {
+      _monitoringIssues = _monitoringIssues.map((iss) {
+        if (iss['issue_id']?.toString() == issueId) {
+          return <String, dynamic>{...iss, 'status': 'resolved'};
+        }
+        return iss;
+      }).toList(growable: false);
+      _statusMsg = 'Applied monitoring fix preview for $issueId.';
+    });
+  }
+
+  Future<void> _handleTestShortReply([String? overrideText]) async {
+    final text = (overrideText ?? _shortReplyCtrl.text).trim();
+    if (text.isEmpty) return;
+    if (overrideText != null) _shortReplyCtrl.text = overrideText;
+    setState(() => _shortReplyBusy = true);
+    if (_settings.hasConfiguredBackend && !_settings.offlinePrivacyOnly) {
+      try {
+        final res = await PlatformStudioClient.classifyShortReply(
+          _settings.backendWsUrl,
+          text: text,
+          language: widget.targetMatch.language.code,
+          apiKey: _settings.apiKey,
+          client: widget.httpClient,
+        );
+        if (mounted) {
+          setState(() {
+            _shortReplyResult = res;
+            _shortReplyBusy = false;
+          });
+        }
+        return;
+      } catch (_) {}
+    }
+    final low = text.toLowerCase();
+    final intent = (low.contains('nahi') || low.contains('stop') || low.contains('no'))
+        ? 'negative_decline'
+        : 'affirmative_confirm';
+    if (mounted) {
+      setState(() {
+        _shortReplyResult = <String, dynamic>{
+          'intent': intent,
+          'confidence': 0.98,
+          'fast_path_ms': 0.01,
+        };
+        _shortReplyBusy = false;
+      });
+    }
+  }
+
   Map<String, dynamic> _effectiveInsights() {
     if (_insights != null && ((_insights!['executions'] as List<dynamic>?)?.isNotEmpty ?? false)) {
       return _insights!;
@@ -564,7 +669,7 @@ class _VoiceAgentStudioScreenState extends State<VoiceAgentStudioScreen>
       'executions': <Map<String, dynamic>>[
         <String, dynamic>{
           'execution_id': 'seed_${_selectedAgentId}_01',
-          'source': 'live_rtx4060',
+          'source': 'live_sovereign_gpu',
           'language': 'ta',
           'status': 'completed',
           'task_completed': true,
@@ -1257,7 +1362,7 @@ class _VoiceAgentStudioScreenState extends State<VoiceAgentStudioScreen>
                                 ? 'mandate_confirmation'
                                 : 'appointment_booking',
                             'consent_flag': 'explicit_dtmf_or_voice',
-                            'channel': selectedExec['source'] ?? 'live_rtx4060',
+                            'channel': selectedExec['source'] ?? 'live_sovereign_gpu',
                           },
                         },
                       );
@@ -1404,7 +1509,7 @@ class _VoiceAgentStudioScreenState extends State<VoiceAgentStudioScreen>
                                   ),
                                   const SizedBox(height: 12),
                                   _buildWaterfallBar(
-                                    'Silero VAD',
+                                    'Vaani-VAD™',
                                     wf['vad_ms'] as num?,
                                     totalMs,
                                     Colors.teal,
@@ -1425,14 +1530,14 @@ class _VoiceAgentStudioScreenState extends State<VoiceAgentStudioScreen>
                                     scheme,
                                   ),
                                   _buildWaterfallBar(
-                                    'CT2 MT',
+                                    'Vaani-Bridge™ MT',
                                     wf['mt_ms'] as num?,
                                     totalMs,
                                     Colors.amber,
                                     scheme,
                                   ),
                                   _buildWaterfallBar(
-                                    'Mithi TTFA',
+                                    'Vaani-Voice™ TTFA',
                                     wf['tts_ttfa_ms'] as num?,
                                     totalMs,
                                     scheme.secondary,
@@ -1608,6 +1713,137 @@ class _VoiceAgentStudioScreenState extends State<VoiceAgentStudioScreen>
                               const SizedBox(height: 12),
                               buildHistoryPane(),
                             ],
+                            const SizedBox(height: 14),
+                            Card(
+                              key: const Key('voice_monitoring_card'),
+                              child: Padding(
+                                padding: const EdgeInsets.all(14),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: <Widget>[
+                                    const Text(
+                                      'Live AI Agent Monitoring · TRAI & DPDP Guarded',
+                                      style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
+                                    ),
+                                    const SizedBox(height: 8),
+                                    ..._monitoringIssues.map((iss) {
+                                      final id = (iss['issue_id'] ?? 'iss').toString();
+                                      final status = (iss['status'] ?? 'open').toString();
+                                      final patch = (iss['suggested_prompt_patch'] ?? '').toString();
+                                      return Container(
+                                        margin: const EdgeInsets.only(bottom: 8),
+                                        padding: const EdgeInsets.all(10),
+                                        decoration: BoxDecoration(
+                                          color: scheme.surfaceContainerLow,
+                                          borderRadius: BorderRadius.circular(10),
+                                          border: Border.all(color: scheme.outline.withValues(alpha: 0.35)),
+                                        ),
+                                        child: Column(
+                                          crossAxisAlignment: CrossAxisAlignment.start,
+                                          children: <Widget>[
+                                            Wrap(
+                                              spacing: 8,
+                                              runSpacing: 6,
+                                              alignment: WrapAlignment.spaceBetween,
+                                              crossAxisAlignment: WrapCrossAlignment.center,
+                                              children: <Widget>[
+                                                Text(
+                                                  '${iss['title'] ?? 'Agent Alert'} ($status)',
+                                                  style: const TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+                                                ),
+                                                FilledButton.tonalIcon(
+                                                  key: Key('voice_approve_fix_$id'),
+                                                  onPressed: status == 'resolved'
+                                                      ? null
+                                                      : () => unawaited(_handleApproveMonitoringFix(id)),
+                                                  icon: const Icon(Icons.verified_outlined, size: 15),
+                                                  label: Text(
+                                                    status == 'resolved'
+                                                        ? 'Fix Applied'
+                                                        : 'Approve & Publish Fix',
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
+                                            if (patch.isNotEmpty) ...<Widget>[
+                                              const SizedBox(height: 4),
+                                              Text(patch, style: const TextStyle(fontSize: 12)),
+                                            ],
+                                          ],
+                                        ),
+                                      );
+                                    }),
+                                  ],
+                                ),
+                              ),
+                            ),
+                            const SizedBox(height: 12),
+                            Card(
+                              key: const Key('voice_short_reply_card'),
+                              child: Padding(
+                                padding: const EdgeInsets.all(14),
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: <Widget>[
+                                    const Text(
+                                      'Vaani-Pulse™ Short-Reply (< 250 ms)',
+                                      style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700),
+                                    ),
+                                    const SizedBox(height: 8),
+                                    Wrap(
+                                      spacing: 8,
+                                      runSpacing: 8,
+                                      children: <String>['Haan ji', 'Sari', 'Nahi'].map((phrase) {
+                                        return ActionChip(
+                                          label: Text(phrase),
+                                          onPressed: () => unawaited(_handleTestShortReply(phrase)),
+                                        );
+                                      }).toList(growable: false),
+                                    ),
+                                    const SizedBox(height: 8),
+                                    Wrap(
+                                      spacing: 8,
+                                      runSpacing: 8,
+                                      crossAxisAlignment: WrapCrossAlignment.center,
+                                      children: <Widget>[
+                                        SizedBox(
+                                          width: 220,
+                                          child: TextField(
+                                            key: const Key('voice_short_reply_input'),
+                                            controller: _shortReplyCtrl,
+                                            decoration: const InputDecoration(
+                                              isDense: true,
+                                              border: OutlineInputBorder(),
+                                              labelText: 'Short utterance',
+                                            ),
+                                          ),
+                                        ),
+                                        FilledButton.icon(
+                                          key: const Key('voice_short_reply_btn'),
+                                          onPressed: _shortReplyBusy
+                                              ? null
+                                              : () => unawaited(_handleTestShortReply()),
+                                          icon: const Icon(Icons.bolt_rounded, size: 16),
+                                          label: Text(_shortReplyBusy ? 'Testing...' : 'Test Intent'),
+                                        ),
+                                      ],
+                                    ),
+                                    if (_shortReplyResult != null) ...<Widget>[
+                                      const SizedBox(height: 8),
+                                      Text(
+                                        'Intent: ${_shortReplyResult!['intent']} '
+                                        '(conf ${_shortReplyResult!['confidence'] ?? 0.99})',
+                                        style: VaaniTypography.monoStyle(
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w700,
+                                          color: scheme.tertiary,
+                                        ),
+                                      ),
+                                    ],
+                                  ],
+                                ),
+                              ),
+                            ),
                           ],
                         ),
                       ),

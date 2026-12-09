@@ -1781,7 +1781,7 @@ class VaaniSetuEvalHarness:
         ).read_text(encoding="utf-8")
         version_parity_ok = (
             'version = "2.2.0"' in pyproject_txt
-            and "version: 2.1.0+3" in pubspec_txt
+            and "version: 2.2.0+4" in pubspec_txt
             and '"2.2.0"' in mcp_pkg_txt
             and '"2.2.0"' in web_pkg_txt
         )
@@ -2472,7 +2472,7 @@ class VaaniSetuEvalHarness:
         )
         mobile_parity_ok = (
             "wss://vaanisetu-api.hukum-ki-tikki.workers.dev" in s2s_models
-            and "version: 2.1.0+3" in pubspec_txt
+            and "version: 2.2.0+4" in pubspec_txt
             and "isBlockedPrivateOrInternalHost" in settings_dart
             and "b <= 127" in settings_dart
             and "normalizeStudioPersonas" in studio_client
@@ -2510,7 +2510,7 @@ class VaaniSetuEvalHarness:
         )
         return GateResult(
             gate_id="gate_20",
-            name="Thermal Contrast Guard, Restart Backoff & Mobile v2.1.0 Parity",
+            name="Thermal Contrast Guard, Restart Backoff & Mobile v2.2.0 Parity",
             passed=passed,
             duration_ms=round((time.perf_counter() - t0) * 1000.0, 2),
             summary=(
@@ -2639,7 +2639,7 @@ class VaaniSetuEvalHarness:
         single_origin_ci_ok = (
             "DEFAULT_PUBLIC_API_HTTP" in origin_ts
             and "DEFAULT_PUBLIC_API_ORIGIN" in mcp_js
-            and "119+ Widget/Unit Tests" in ci_yml
+            and "127+ Widget/Unit Tests" in ci_yml
             and bool(re.search(r"(?:2[1-9]|3\d)-Gate", ci_yml))
             and qr_ts.is_file()
             and bridge_tsx.is_file()
@@ -3150,7 +3150,7 @@ class VaaniSetuEvalHarness:
         )
 
     def gate_24_mobile_smart_frame_and_bridge_parity(self) -> GateResult:
-        """Gate 24: Mobile v2.1.0 Smart Frame (3 Pillars), QR Bridge Rooms & Launcher Parity."""
+        """Gate 24: Mobile v2.2.0 Smart Frame (3 Pillars), QR Bridge Rooms & Launcher Parity."""
         t0 = time.perf_counter()
         mob_lib = self.repo_root / "app_mobile_web" / "lib"
         sf_models = mob_lib / "models" / "smart_frame_models.dart"
@@ -3219,7 +3219,7 @@ class VaaniSetuEvalHarness:
         )
 
         mobile_version_tag_only_ok = (
-            "version: 2.1.0+3" in pub_txt
+            "version: 2.2.0+4" in pub_txt
             and "branches:" not in ci_txt
             and "tags:" in ci_txt
         )
@@ -3241,7 +3241,7 @@ class VaaniSetuEvalHarness:
         )
         return GateResult(
             gate_id="gate_24",
-            name="Mobile v2.1.0 Smart Frame (3 Pillars), QR Bridge Rooms & Parity",
+            name="Mobile v2.2.0 Smart Frame (3 Pillars), QR Bridge Rooms & Parity",
             passed=passed,
             duration_ms=round((time.perf_counter() - t0) * 1000.0, 2),
             summary=(

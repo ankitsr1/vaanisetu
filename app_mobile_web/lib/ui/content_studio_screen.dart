@@ -24,7 +24,7 @@ const List<Map<String, String>> _kStudioLanguages = <Map<String, String>>[
   {'code': 'or', 'label': 'Odia · ଓଡ଼ିଆ'},
   {'code': 'as', 'label': 'Assamese · অসমীয়া'},
   {'code': 'ur', 'label': 'Urdu · اردو'},
-  {'code': 'en', 'label': 'English · English'},
+  {'code': 'en', 'label': 'English (India)'},
   {'code': 'sa', 'label': 'Sanskrit · संस्कृतम्'},
   {'code': 'ne', 'label': 'Nepali · नेपाली'},
   {'code': 'ks', 'label': 'Kashmiri · कॉशुर'},
@@ -693,7 +693,7 @@ class _ContentStudioScreenState extends State<ContentStudioScreen>
                             title: const Text('100% Own VaaniSetu Models · Zero SaaS Proxies'),
                             subtitle: Text(
                               _registrySnap == null
-                                  ? 'Models: Silero VAD, IndicConformer / Indic-Transcribe, IndicTrans2 CT2, Mithi v1 / Indic-Speak, GLM-OCR, Own Graph Planner.'
+                                  ? 'Engines: Vaani-VAD™, Vaani-Pulse™ ASR, Vaani-Bridge™ 22×22 MT, Vaani-Voice™ HD, Vaani-Vision™ Pro & Own Graph Planner.'
                                   : 'Active profile: ${_registrySnap!['profile']} · '
                                       '${_registrySnap!['model_count']} verified engines · '
                                       'third_party_ai_proxies: ${_registrySnap!['third_party_ai_proxies']}'

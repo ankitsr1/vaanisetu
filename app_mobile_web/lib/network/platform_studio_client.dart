@@ -634,7 +634,9 @@ class PlatformStudioClient {
     required String targetLang,
     String hometown = '',
     String scenario = 'auto',
-    bool redactPii = true,
+    bool redactPii = false,
+    bool translateEnabled = true,
+    bool forceAutoCrop = true,
     bool speakCue = false,
     String apiKey = '',
     http.Client? client,
@@ -653,6 +655,8 @@ class PlatformStudioClient {
         if (hometown.trim().isNotEmpty) req.fields['hometown'] = hometown.trim();
         req.fields['scenario'] = scenario;
         req.fields['redact_pii'] = redactPii ? 'true' : 'false';
+        req.fields['translate_enabled'] = translateEnabled ? 'true' : 'false';
+        req.fields['force_auto_crop'] = forceAutoCrop ? 'true' : 'false';
         req.fields['speak_cue'] = speakCue ? 'true' : 'false';
         req.files.add(
           http.MultipartFile.fromBytes(
@@ -766,6 +770,94 @@ class PlatformStudioClient {
         (url) => httpClient
             .get(buildEndpoint(url, '/api/v1/rooms/$code'), headers: _headers(apiKey))
             .timeout(const Duration(seconds: 6)),
+        client: client,
+      );
+      if (resp.statusCode != 200) {
+        throw FormatException('HTTP ${resp.statusCode}');
+      }
+      return jsonDecode(resp.body) as Map<String, dynamic>;
+    } finally {
+      if (client == null) httpClient.close();
+    }
+  }
+
+  static Future<Map<String, dynamic>> classifyShortReply(
+    String backendUrl, {
+    required String text,
+    String language = 'hi',
+    String apiKey = '',
+    http.Client? client,
+  }) async {
+    final httpClient = client ?? http.Client();
+    try {
+      final resp = await _withKvSelfHeal(
+        backendUrl,
+        (url) => httpClient
+            .post(
+              buildEndpoint(url, '/api/v1/voice/short-reply'),
+              headers: _headers(apiKey, jsonBody: true),
+              body: jsonEncode(<String, dynamic>{
+                'text': text.trim(),
+                'language': language.trim().isEmpty ? 'hi' : language.trim(),
+              }),
+            )
+            .timeout(const Duration(seconds: 6)),
+        client: client,
+      );
+      if (resp.statusCode != 200) {
+        throw FormatException('HTTP ${resp.statusCode}');
+      }
+      return jsonDecode(resp.body) as Map<String, dynamic>;
+    } finally {
+      if (client == null) httpClient.close();
+    }
+  }
+
+  static Future<Map<String, dynamic>> fetchMonitoringIssues(
+    String backendUrl, {
+    String apiKey = '',
+    http.Client? client,
+  }) async {
+    final httpClient = client ?? http.Client();
+    try {
+      final resp = await _withKvSelfHeal(
+        backendUrl,
+        (url) => httpClient
+            .get(buildEndpoint(url, '/api/v1/monitoring/issues'), headers: _headers(apiKey))
+            .timeout(const Duration(seconds: 8)),
+        client: client,
+      );
+      if (resp.statusCode != 200) {
+        throw FormatException('HTTP ${resp.statusCode}');
+      }
+      return jsonDecode(resp.body) as Map<String, dynamic>;
+    } finally {
+      if (client == null) httpClient.close();
+    }
+  }
+
+  static Future<Map<String, dynamic>> approveMonitoringFix(
+    String backendUrl,
+    String issueId, {
+    String? customPromptPatch,
+    String apiKey = '',
+    http.Client? client,
+  }) async {
+    final encodedId = Uri.encodeComponent(issueId.trim());
+    final httpClient = client ?? http.Client();
+    try {
+      final resp = await _withKvSelfHeal(
+        backendUrl,
+        (url) => httpClient
+            .post(
+              buildEndpoint(url, '/api/v1/monitoring/issues/$encodedId/approve-fix'),
+              headers: _headers(apiKey, jsonBody: true),
+              body: jsonEncode(<String, dynamic>{
+                if (customPromptPatch != null && customPromptPatch.trim().isNotEmpty)
+                  'custom_prompt_patch': customPromptPatch.trim(),
+              }),
+            )
+            .timeout(const Duration(seconds: 8)),
         client: client,
       );
       if (resp.statusCode != 200) {

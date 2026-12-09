@@ -12,7 +12,7 @@ import {
   isAbortError,
   validateBackendUrl,
 } from '../lib/apiClient';
-import { resolveHometownOrPin } from '../data/languages';
+import { LANGUAGES_23, formatDropdownLanguageLabel, getLanguageMeta, resolveHometownOrPin } from '../data/languages';
 import {
   DOC_SAMPLES,
   TEMPLATES_12,
@@ -773,7 +773,7 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.2.0-web)', () => {
     });
 
     const { unmount } = renderAt('/products/edge');
-    expect(await screen.findByRole('link', { name: /Download Android APK & iOS IPA · v2\.1\.0/i })).toBeInTheDocument();
+    expect(await screen.findByRole('link', { name: /Download Android APK & iOS IPA · v2\.2\.0/i })).toBeInTheDocument();
     const searchBox = await screen.findByLabelText(/Search edge model packs/i);
     await screen.findByText(/asr-hi-int8/i);
     fireEvent.change(searchBox, { target: { value: 'Hindi' } });
@@ -1880,5 +1880,23 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.2.0-web)', () => {
 
     expect(errSpy).not.toHaveBeenCalled();
     errSpy.mockRestore();
+  });
+
+  it('deduplicates English dropdown labels and tightens Vaani-Pulse Short-Reply header cleanly', async () => {
+    const enMeta = getLanguageMeta('en');
+    expect(formatDropdownLanguageLabel(enMeta)).toBe('English (India)');
+    expect(formatDropdownLanguageLabel(getLanguageMeta('hi'))).toBe('हिन्दी · Hindi');
+    expect(LANGUAGES_23.some((l) => formatDropdownLanguageLabel(l).includes('English · English'))).toBe(false);
+
+    const { unmount: unmountS2S } = renderAt('/products/speech-to-speech');
+    const s2sSelect = await screen.findByLabelText(/Default Output Language/i);
+    expect(s2sSelect.textContent).toContain('English (India)');
+    expect(s2sSelect.textContent).not.toContain('English · English');
+    unmountS2S();
+
+    const { unmount: unmountVoice } = renderAt('/products/voice-agents');
+    expect(await screen.findByText(/Vaani-Pulse™ Short-Reply \(< 250 ms\)/i)).toBeInTheDocument();
+    expect(screen.getByText(/96\.2% Fast-Path Hit/i)).toBeInTheDocument();
+    unmountVoice();
   });
 });

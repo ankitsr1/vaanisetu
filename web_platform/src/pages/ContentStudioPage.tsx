@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Download, Mic, Play, RefreshCw, Square, Volume2 } from 'lucide-react';
-import { LANGUAGES_23, getLanguageMeta } from '../data/languages';
+import { LANGUAGES_23, formatDropdownLanguageLabel, formatLanguageDisplayName, getLanguageMeta } from '../data/languages';
 import { usePlatform } from '../context/usePlatform';
 
 const DEFAULT_SCRIPT_BY_LANG: Record<string, string> = {
@@ -312,7 +312,7 @@ export const ContentStudioPage: React.FC = () => {
           >
             {LANGUAGES_23.map((l) => (
               <option key={l.code} value={l.code}>
-                {l.nativeName} · {l.name}
+                {formatDropdownLanguageLabel(l)}
               </option>
             ))}
           </select>
@@ -424,7 +424,7 @@ export const ContentStudioPage: React.FC = () => {
             className="mb-1.5 block text-xs font-extrabold uppercase tracking-wider"
             style={{ color: 'var(--ink-secondary)' }}
           >
-            Text to Speak in {tgtMeta.name} · {tgtMeta.nativeName}
+            Text to Speak in {formatLanguageDisplayName(tgtMeta)}
           </label>
           <textarea
             id="studio-script-input"
