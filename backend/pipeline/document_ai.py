@@ -64,6 +64,7 @@ from backend.pipeline.image_enhancer import enhance_document_image
 from backend.pipeline.indian_validators import run_indian_validation_suite
 from backend.pipeline.interfaces import BaseMT, BaseTTS
 from backend.pipeline.ocr_decision_gate import (
+    OcrPipelineGraph,
     VaaniVerifyDecisionGate,
     audit_pdf_text_layer_indic,
     rotate_image_if_needed,
@@ -2100,6 +2101,7 @@ class DocumentAIProcessor:
         bool,
     ]:
         """Run Vaani-Verify triage, OCR, noise filtering, consensus VLM & loop verification."""
+        ocr_graph = OcrPipelineGraph()
         triage_res = None
         rgb_triage = enhanced.convert("RGB")
         try:
@@ -2113,10 +2115,18 @@ class DocumentAIProcessor:
         finally:
             if rgb_triage is not enhanced:
                 rgb_triage.close()
+        ocr_graph.transition(
+            "pre_ocr_triage",
+            meta={
+                "auto_rotated_deg": int(triage_res.auto_rotated_deg) if triage_res else 0,
+                "stamp_detected": bool(triage_res.stamp_detected) if triage_res else False,
+            },
+        )
 
         ocr_txt, ocr_eng, raw_boxes = self._run_ocr_with_boxes(
             enhanced, page=page_num, already_enhanced=True
         )
+        ocr_graph.transition("primary_ocr", meta={"page": page_num})
         ocr_items = (
             raw_boxes
             if raw_boxes
@@ -2354,6 +2364,7 @@ class DocumentAIProcessor:
 
         post_verify = _DECISION_GATE.verify_ocr_output(ocr_txt, vlm_text=final_text)
         loop_prevented = bool(post_verify.loop_prevented)
+        ocr_graph.transition("slot_b_verify", meta={"loop_prevented": loop_prevented})
         if loop_prevented:
             final_text = post_verify.cleaned_text or clean_text
 
@@ -2394,6 +2405,10 @@ class DocumentAIProcessor:
                     ]
 
                 tile_boxes = run_tier2_tile_recovery(tile_bgr, _ocr_tile_bgr, rows=2, cols=2)
+                ocr_graph.transition(
+                    "tier2_tile_recovery",
+                    meta={"recovered_boxes": len(tile_boxes)},
+                )
                 if tile_boxes:
                     tier2_tile_recovery_used = True
                     tile_clean = extract_clean_key_values(
@@ -2488,6 +2503,7 @@ class DocumentAIProcessor:
                 if rgb_prev is not enhanced:
                     rgb_prev.close()
 
+        ocr_graph.transition("finalized", meta={"tier2_used": tier2_tile_recovery_used})
         clean_meta = {
             "document_type": clean_res.document_type,
             "category_label": cat_label,
@@ -2511,6 +2527,7 @@ class DocumentAIProcessor:
             "mojibake_rescued": bool(quality.get("mojibake_rescued", False)),
             "loop_prevented": loop_prevented,
             "tier2_tile_recovery_used": tier2_tile_recovery_used,
+            "pipeline_graph": ocr_graph.trace_summary(),
         }
         return final_text, engine_used, clean_boxes, scene_details, clean_meta, vlm_used
 
@@ -3697,6 +3714,8 @@ class DocumentAIProcessor:
                 "stamp_detected",
                 "mojibake_rescued",
                 "loop_prevented",
+                "tier2_tile_recovery_used",
+                "pipeline_graph",
             ):
                 if _vk in clean_meta:
                     quality_clean[_vk] = clean_meta[_vk]

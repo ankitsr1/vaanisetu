@@ -294,7 +294,26 @@ def create_voice_agents_router(
             return
 
         await websocket.accept()
-        runner = AgentGraphRunner(agent["graph"])
+        execution_id = f"call_{uuid.uuid4().hex[:8]}"
+        state_db = getattr(shared_store, "_state_store", None)
+
+        def _checkpoint_agent_step(step_res: Any) -> None:
+            if state_db is None:
+                return
+            state_db.save_pipeline_checkpoint(
+                f"{agent_id}:{execution_id}",
+                graph_kind="vaani_agent_call",
+                node_id=step_res.node_id,
+                attempt=int(step_res.turn_count),
+                status="completed" if step_res.should_end else "in_progress",
+                meta={
+                    "agent_id": agent_id,
+                    "node_kind": step_res.node_kind,
+                    "next_node_id": step_res.next_node_id,
+                },
+            )
+
+        runner = AgentGraphRunner(agent["graph"], checkpoint_cb=_checkpoint_agent_step)
         guardrails = GuardrailsConfig.model_validate(agent["guardrails"])
         tgt = resolver.get_language(agent["default_language"])
         speaker = (
@@ -303,7 +322,6 @@ def create_voice_agents_router(
             else "female"
         )
         transcript_log: deque[dict[str, Any]] = deque(maxlen=MAX_CALL_TRANSCRIPT_TURNS)
-        execution_id = f"call_{uuid.uuid4().hex[:8]}"
         cancel_lock = threading.Lock()
         active_cancel: threading.Event | None = None
         active_tts_task: asyncio.Task[None] | None = None

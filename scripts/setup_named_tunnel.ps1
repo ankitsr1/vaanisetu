@@ -16,10 +16,13 @@ $CertPath = Join-Path $CfDir "cert.pem"
 $KvNamespaceId = "3221229a1b084f6eb2fe9ca437fc77d3"
 
 function Find-CloudflareActiveZones {
+    param([switch]$SkipRefresh)
     try {
+        $envSkip = if ($SkipRefresh) { "1" } else { "0" }
         $zonesJson = @'
 import os, pathlib, json, subprocess, tomllib, urllib.error, urllib.request
 cfg = pathlib.Path(os.environ.get('USERPROFILE', '')) / 'AppData/Roaming/xdg.config/.wrangler/config/default.toml'
+skip_refresh = os.environ.get('VAANISETU_SKIP_CF_REFRESH') == '1'
 def _read_tok():
     if not cfg.is_file():
         return ''
@@ -30,17 +33,19 @@ if not tok:
 else:
     def _query(t):
         req = urllib.request.Request('https://api.cloudflare.com/client/v4/zones', headers={'Authorization': f'Bearer {t}'})
-        return json.loads(urllib.request.urlopen(req, timeout=10).read()).get('result', [])
+        return json.loads(urllib.request.urlopen(req, timeout=5).read()).get('result', [])
     try:
         res = _query(tok)
     except urllib.error.HTTPError as err:
-        if err.code in (401, 403):
-            subprocess.run(['npx.cmd' if os.name == 'nt' else 'npx', '--yes', 'wrangler', 'whoami'], capture_output=True, timeout=25, check=False)
+        if err.code in (401, 403) and not skip_refresh:
+            subprocess.run(['npx.cmd' if os.name == 'nt' else 'npx', '--yes', 'wrangler', 'whoami'], capture_output=True, stdin=subprocess.DEVNULL, timeout=8, check=False)
             res = _query(_read_tok())
+        elif err.code in (401, 403):
+            res = []
         else:
             raise
     print(json.dumps([{'name': z.get('name'), 'status': z.get('status'), 'id': z.get('id')} for z in res]))
-'@ | python - 2>$null
+'@ | VAANISETU_SKIP_CF_REFRESH=$envSkip python - 2>$null
         if ([string]::IsNullOrWhiteSpace($zonesJson)) { return @() }
         return ($zonesJson | ConvertFrom-Json)
     } catch {
@@ -59,7 +64,7 @@ if ([string]::IsNullOrWhiteSpace($Hostname)) {
 
 $DetectedZones = @()
 if ($AutoZone -or $DryRun -or [string]::IsNullOrWhiteSpace($Hostname)) {
-    $DetectedZones = @(Find-CloudflareActiveZones)
+    $DetectedZones = @(Find-CloudflareActiveZones -SkipRefresh:$DryRun)
     if ($AutoZone -and [string]::IsNullOrWhiteSpace($Hostname)) {
         $activeZone = $DetectedZones | Where-Object { $_.status -eq "active" } | Select-Object -First 1
         if ($activeZone) {

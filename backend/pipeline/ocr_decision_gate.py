@@ -550,3 +550,72 @@ class VaaniVerifyDecisionGate:
                 latency_ms=0.0,
             )
         return self.verify_ocr_output(ocr_or_vlm_text)
+
+
+MAX_OCR_GRAPH_STEPS = 8
+MAX_TILE_RECOVERY_ATTEMPTS = 2
+_ALLOWED_OCR_GRAPH_EDGES: dict[str, frozenset[str]] = {
+    "start": frozenset({"tier0_mojibake", "pre_ocr_triage"}),
+    "tier0_mojibake": frozenset({"pre_ocr_triage", "finalized"}),
+    "pre_ocr_triage": frozenset({"primary_ocr", "finalized"}),
+    "primary_ocr": frozenset({"slot_b_verify"}),
+    "slot_b_verify": frozenset({"tier2_tile_recovery", "finalized"}),
+    "tier2_tile_recovery": frozenset({"tier2_tile_recovery", "finalized"}),
+    "finalized": frozenset(),
+}
+
+
+class OcrPipelineGraph:
+    """Bounded DAG execution cursor for Vaani-Verify™ OCR & closed-loop tile recovery."""
+
+    def __init__(
+        self,
+        *,
+        max_steps: int = MAX_OCR_GRAPH_STEPS,
+        max_tile_attempts: int = MAX_TILE_RECOVERY_ATTEMPTS,
+        checkpoint_cb: Callable[[str, int, str, dict[str, Any]], None] | None = None,
+    ) -> None:
+        self.max_steps = max(1, min(16, int(max_steps)))
+        self.max_tile_attempts = max(1, min(3, int(max_tile_attempts)))
+        self._checkpoint_cb = checkpoint_cb
+        self.current_node = "start"
+        self.nodes_visited: list[str] = ["start"]
+        self.attempts: dict[str, int] = {}
+
+    def transition(
+        self,
+        target_node: str,
+        *,
+        status: str = "completed",
+        meta: dict[str, Any] | None = None,
+    ) -> int:
+        """Advance state cursor along validated DAG edges with cycle/retry caps."""
+        if len(self.nodes_visited) - 1 >= self.max_steps:
+            raise RuntimeError(f"OCR graph step budget ({self.max_steps}) exceeded.")
+        allowed = _ALLOWED_OCR_GRAPH_EDGES.get(self.current_node, frozenset())
+        if target_node not in allowed:
+            raise RuntimeError(
+                f"Illegal OCR graph transition {self.current_node!r} -> {target_node!r}."
+            )
+        next_attempt = self.attempts.get(target_node, 0) + 1
+        if target_node == "tier2_tile_recovery" and next_attempt > self.max_tile_attempts:
+            raise RuntimeError(
+                f"Tier-2 tile recovery retry limit ({self.max_tile_attempts}) exceeded."
+            )
+        self.current_node = target_node
+        self.nodes_visited.append(target_node)
+        self.attempts[target_node] = next_attempt
+        if self._checkpoint_cb is not None:
+            self._checkpoint_cb(target_node, next_attempt, status, dict(meta or {}))
+        return next_attempt
+
+    def trace_summary(self) -> dict[str, Any]:
+        return {
+            "graph_kind": "vaani_verify_ocr_dag",
+            "terminal_node": self.current_node,
+            "nodes": list(self.nodes_visited),
+            "attempts": dict(self.attempts),
+            "bounded": True,
+            "max_steps": self.max_steps,
+            "max_tile_attempts": self.max_tile_attempts,
+        }

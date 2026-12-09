@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import deque
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -206,7 +207,12 @@ class GraphStepResult:
 class AgentGraphRunner:
     """Stateful execution cursor over a validated AgentGraphDefinition."""
 
-    def __init__(self, graph_dict: dict[str, Any]) -> None:
+    def __init__(
+        self,
+        graph_dict: dict[str, Any],
+        *,
+        checkpoint_cb: Callable[[GraphStepResult], None] | None = None,
+    ) -> None:
         ok, errs = validate_agent_graph(graph_dict)
         if not ok:
             raise ValueError("; ".join(errs))
@@ -214,6 +220,7 @@ class AgentGraphRunner:
         self.nodes: dict[str, GraphNode] = {n.node_id: n for n in self.definition.nodes}
         self.current_node_id: str | None = self.definition.entry_node_id
         self.turn_count = 0
+        self._checkpoint_cb = checkpoint_cb
 
     def step(self, user_text: str = "") -> GraphStepResult:
         if self.current_node_id is None or self.current_node_id not in self.nodes:
@@ -269,7 +276,7 @@ class AgentGraphRunner:
         )
         prev_id = node.node_id
         self.current_node_id = None if should_end else next_node
-        return GraphStepResult(
+        result = GraphStepResult(
             node_id=prev_id,
             node_kind=node.kind,
             reply_text=reply,
@@ -278,3 +285,6 @@ class AgentGraphRunner:
             should_end=should_end,
             turn_count=self.turn_count,
         )
+        if self._checkpoint_cb is not None:
+            self._checkpoint_cb(result)
+        return result

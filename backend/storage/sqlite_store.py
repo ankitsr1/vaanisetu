@@ -145,6 +145,15 @@ class VaaniStateStore:
                         payload_json TEXT NOT NULL,
                         updated_at REAL NOT NULL
                     );
+                    CREATE TABLE IF NOT EXISTS pipeline_checkpoints (
+                        checkpoint_id TEXT PRIMARY KEY,
+                        graph_kind TEXT NOT NULL,
+                        node_id TEXT NOT NULL,
+                        attempt INTEGER NOT NULL,
+                        status TEXT NOT NULL,
+                        meta_json TEXT NOT NULL,
+                        updated_at REAL NOT NULL
+                    );
                     """
                 )
                 conn.commit()
@@ -479,7 +488,7 @@ class VaaniStateStore:
                     DELETE FROM monitoring_issues
                     WHERE issue_id IN (
                         SELECT issue_id FROM monitoring_issues
-                        ORDER BY updated_at DESC
+                        ORDER BY updated_at DESC, rowid DESC
                         LIMIT -1 OFFSET ?
                     )
                     """,
@@ -487,6 +496,96 @@ class VaaniStateStore:
                 )
                 conn.commit()
                 self._refresh_cached_counts(conn)
+            finally:
+                self._close_if_disk(conn)
+
+    def save_pipeline_checkpoint(
+        self,
+        checkpoint_id: str,
+        *,
+        graph_kind: str,
+        node_id: str,
+        attempt: int = 1,
+        status: str = "completed",
+        meta: dict[str, Any] | None = None,
+        max_rows: int = 500,
+    ) -> None:
+        """Persist bounded graph-execution step metadata in SQLite WAL (0 B raw media/PII)."""
+        cid = str(checkpoint_id or "").strip()[:120]
+        if not cid:
+            raise ValueError("checkpoint_id cannot be empty.")
+        cap = max(1, min(500, int(max_rows)))
+        now_ts = time.time()
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    """
+                    INSERT INTO pipeline_checkpoints (
+                        checkpoint_id, graph_kind, node_id, attempt, status, meta_json, updated_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(checkpoint_id) DO UPDATE SET
+                        graph_kind=excluded.graph_kind,
+                        node_id=excluded.node_id,
+                        attempt=excluded.attempt,
+                        status=excluded.status,
+                        meta_json=excluded.meta_json,
+                        updated_at=excluded.updated_at
+                    """,
+                    (
+                        cid,
+                        str(graph_kind)[:64],
+                        str(node_id)[:64],
+                        max(1, int(attempt)),
+                        str(status)[:32],
+                        json.dumps(meta or {}, ensure_ascii=False)[:4096],
+                        now_ts,
+                    ),
+                )
+                conn.execute(
+                    """
+                    DELETE FROM pipeline_checkpoints
+                    WHERE checkpoint_id IN (
+                        SELECT checkpoint_id FROM pipeline_checkpoints
+                        ORDER BY updated_at DESC, rowid DESC
+                        LIMIT -1 OFFSET ?
+                    )
+                    """,
+                    (cap,),
+                )
+                conn.commit()
+            finally:
+                self._close_if_disk(conn)
+
+    def get_pipeline_checkpoint(self, checkpoint_id: str) -> dict[str, Any] | None:
+        """Retrieve a stored bounded workflow checkpoint record by ID."""
+        cid = str(checkpoint_id or "").strip()
+        if not cid:
+            return None
+        with self._lock:
+            conn = self._connect()
+            try:
+                row = conn.execute(
+                    """
+                    SELECT checkpoint_id, graph_kind, node_id, attempt,
+                           status, meta_json, updated_at
+                    FROM pipeline_checkpoints
+                    WHERE checkpoint_id = ?
+                    """,
+                    (cid,),
+                ).fetchone()
+                if row is None:
+                    return None
+                return {
+                    "checkpoint_id": str(row["checkpoint_id"]),
+                    "graph_kind": str(row["graph_kind"]),
+                    "node_id": str(row["node_id"]),
+                    "attempt": int(row["attempt"]),
+                    "status": str(row["status"]),
+                    "meta": json.loads(row["meta_json"]),
+                    "updated_at": float(row["updated_at"]),
+                }
             finally:
                 self._close_if_disk(conn)
 

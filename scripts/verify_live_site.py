@@ -121,7 +121,17 @@ def _find_local_chromium_binary() -> str | None:
     return None
 
 
-def verify_headless_browser(base_url: str, *, timeout_ms: int = 35000) -> dict[str, Any]:
+def _is_backend_probe_url(url: str) -> bool:
+    low = (url or "").lower()
+    return ".trycloudflare.com" in low or ".workers.dev" in low or low.endswith("/health")
+
+
+def verify_headless_browser(
+    base_url: str,
+    *,
+    timeout_ms: int = 35000,
+    allow_offline_backend: bool = False,
+) -> dict[str, Any]:
     """Run headless Chromium verification asserting zero console/CSP/HTTP errors."""
     from playwright.sync_api import sync_playwright  # noqa: PLC0415
 
@@ -156,20 +166,31 @@ def verify_headless_browser(base_url: str, *, timeout_ms: int = 35000) -> dict[s
             raise RuntimeError(f"Unable to launch headless browser: {'; '.join(launch_errors)}")
         context = browser.new_context(viewport={"width": 1280, "height": 840})
         page = context.new_page()
-        page.on(
-            "console",
-            lambda msg: console_errors.append(msg.text) if msg.type == "error" else None,
-        )
+        def _on_console(msg: Any) -> None:
+            if msg.type != "error":
+                return
+            loc_url = str((getattr(msg, "location", None) or {}).get("url", ""))
+            if (
+                allow_offline_backend
+                and msg.text.startswith("Failed to load resource:")
+                and (_is_backend_probe_url(loc_url) or not loc_url)
+            ):
+                return
+            console_errors.append(msg.text)
+
+        page.on("console", _on_console)
         page.on("pageerror", lambda err: page_errors.append(str(err)))
         page.on(
             "requestfailed",
-            lambda req: failed_requests.append(f"{req.url}: {req.failure}"),
+            lambda req: None
+            if (allow_offline_backend and _is_backend_probe_url(req.url))
+            else failed_requests.append(f"{req.url}: {req.failure}"),
         )
         page.on(
             "response",
-            lambda resp: bad_responses.append(f"{resp.status} {resp.url}")
-            if resp.status >= 400
-            else None,
+            lambda resp: None
+            if resp.status < 400 or (allow_offline_backend and _is_backend_probe_url(resp.url))
+            else bad_responses.append(f"{resp.status} {resp.url}"),
         )
         page.add_init_script(
             """
@@ -180,14 +201,53 @@ def verify_headless_browser(base_url: str, *, timeout_ms: int = 35000) -> dict[s
             """
         )
 
-        page.goto(base_url, wait_until="networkidle", timeout=timeout_ms)
-        page.wait_for_timeout(1800)
+        page.goto(base_url, wait_until="load", timeout=timeout_ms)
+        page.wait_for_selector("main h1", timeout=15000)
+        page.wait_for_timeout(1200)
         title = page.title()
         csp_violations = page.evaluate("() => window.__vaaniCspViolations || []")
         has_web_surface = page.evaluate(
             "() => Boolean(document.querySelector('#root') && "
             "document.querySelector('[data-testid=\"vaanisetu-webgl-canvas\"], "
             "[data-testid=\"vaanisetu-2d-canvas\"], canvas'))"
+        )
+        a11y_and_motion = page.evaluate(
+            """async () => {
+                const rafFrames = await new Promise((resolve) => {
+                    let count = 0;
+                    const tEnd = performance.now() + 450;
+                    const tick = () => {
+                        count += 1;
+                        if (performance.now() >= tEnd || count >= 60) {
+                            resolve(count);
+                            return;
+                        }
+                        requestAnimationFrame(tick);
+                    };
+                    requestAnimationFrame(tick);
+                });
+                const unlabeledButtons = Array.from(document.querySelectorAll('button')).filter(
+                    (el) => !(el.textContent || '').trim()
+                        && !el.getAttribute('aria-label')
+                        && !el.getAttribute('title')
+                ).length;
+                const imgsMissingAlt = Array.from(document.querySelectorAll('img')).filter(
+                    (el) => el.getAttribute('alt') === null
+                ).length;
+                const overflowPx = Math.max(
+                    0,
+                    document.documentElement.scrollWidth - window.innerWidth
+                );
+                return {
+                    raf_frames: rafFrames,
+                    has_lang: Boolean((document.documentElement.lang || '').trim()),
+                    has_main: Boolean(document.querySelector('main')),
+                    has_h1: Boolean(document.querySelector('h1')),
+                    unlabeled_buttons: unlabeledButtons,
+                    imgs_missing_alt: imgsMissingAlt,
+                    overflow_px: overflowPx,
+                };
+            }"""
         )
         context.close()
         browser.close()
@@ -206,6 +266,16 @@ def verify_headless_browser(base_url: str, *, timeout_ms: int = 35000) -> dict[s
         raise AssertionError(f"Unexpected page title: {title!r}")
     if not has_web_surface:
         raise AssertionError("VaaniSetu React root or WebGL/2D canvas did not mount")
+    if a11y_and_motion["overflow_px"] > 1:
+        raise AssertionError(f"Horizontal overflow detected: {a11y_and_motion['overflow_px']}px")
+    if a11y_and_motion["unlabeled_buttons"] > 0:
+        raise AssertionError(
+            f"Found {a11y_and_motion['unlabeled_buttons']} interactive button(s) without labels"
+        )
+    if a11y_and_motion["imgs_missing_alt"] > 0:
+        raise AssertionError(f"Found {a11y_and_motion['imgs_missing_alt']} <img> without alt")
+    if not a11y_and_motion["has_main"] or not a11y_and_motion["has_h1"]:
+        raise AssertionError(f"Semantic landmarks missing on {base_url}: {a11y_and_motion!r}")
 
     return {
         "title": title,
@@ -213,6 +283,7 @@ def verify_headless_browser(base_url: str, *, timeout_ms: int = 35000) -> dict[s
         "console_errors": 0,
         "csp_violations": 0,
         "bad_responses": 0,
+        "a11y_and_motion": a11y_and_motion,
     }
 
 
@@ -221,11 +292,14 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Verify live VaaniSetu deployment health and CSP.")
     parser.add_argument("--url", default=DEFAULT_LIVE_URL)
     parser.add_argument("--skip-browser", action="store_true")
+    parser.add_argument("--allow-offline-backend", action="store_true")
     args = parser.parse_args(argv)
 
     result: dict[str, Any] = {"http": verify_http_surface(args.url)}
     if not args.skip_browser:
-        result["browser"] = verify_headless_browser(args.url)
+        result["browser"] = verify_headless_browser(
+            args.url, allow_offline_backend=args.allow_offline_backend
+        )
     print(json.dumps(result, indent=2, ensure_ascii=False))
     return 0
 

@@ -21,6 +21,7 @@ ROOT_DIR = Path(__file__).resolve().parents[1]
 PY_SCAN_DIRS = ("backend", "harness", "scripts", "edge_export")
 DART_SCAN_DIR = Path("app_mobile_web/lib")
 DEFAULT_OUT_PATH = ROOT_DIR / "benchmarks" / "codebase_graph.json"
+DEFAULT_ARCH_MD_PATH = ROOT_DIR / "ARCHITECTURE.md"
 
 _DART_IMPORT_RE = re.compile(
     r"""^\s*(?:import|export|part)\s+['"]([^'"]+)['"]([^;]*)""",
@@ -215,9 +216,83 @@ def analyze_codebase(repo_root: Path = ROOT_DIR) -> dict[str, Any]:
     }
 
 
+def render_architecture_markdown(graph: dict[str, Any]) -> str:
+    """Render deterministic, timestamp-free ARCHITECTURE.md from AST dependency telemetry."""
+    py = graph["python"]
+    dart = graph["dart"]
+    edges: dict[str, list[str]] = py["edges"]
+    layers: dict[str, list[str]] = defaultdict(list)
+    for mod in sorted(edges):
+        parts = mod.split(".")
+        layer = ".".join(parts[:2]) if parts[0] == "backend" and len(parts) > 1 else parts[0]
+        layers[layer].append(mod)
+
+    lines = [
+        "# ARCHITECTURE.md — VaaniSetu Dependency & Module Map",
+        "",
+        "Auto-generated deterministically from `scripts/generate_code_graph.py`.",
+        "Timestamps are omitted intentionally so prompt prefix caches stay warm across turns.",
+        "",
+        "## AST Graph Health Summary",
+        "",
+        "| Plane | Modules | Directed Edges | Import Cycles | Status |",
+        "| --- | ---: | ---: | ---: | --- |",
+        (
+            f"| Python (`backend/`, `harness/`, `scripts/`, `edge_export/`) "
+            f"| {py['module_count']} | {py['edge_count']} | {py['cycle_count']} "
+            f"| {'ACYCLIC' if py['cycle_count'] == 0 else 'CYCLES_DETECTED'} |"
+        ),
+        (
+            f"| Dart (`app_mobile_web/lib/`, frozen mobile baseline) "
+            f"| {dart['module_count']} | {dart['edge_count']} | {dart['cycle_count']} "
+            f"| {'ACYCLIC' if dart['cycle_count'] == 0 else 'CYCLES_DETECTED'} |"
+        ),
+        "",
+        "## Unreferenced Backend Modules",
+        "",
+    ]
+    unref = py.get("unreferenced_backend_modules") or []
+    lines.append(f"- `{', '.join(unref)}`" if unref else "- None (`0` orphaned backend modules).")
+    lines.extend([
+        "",
+        "## Highest Fan-In Core Modules",
+        "",
+        "| Module | Fan-In Callers | Fan-Out Imports |",
+        "| --- | ---: | ---: |",
+    ])
+    for item in py.get("top_fan_in", [])[:15]:
+        lines.append(f"| `{item['module']}` | {item['fan_in']} | {item['fan_out']} |")
+
+    lines.extend([
+        "",
+        "## Backend & Tooling Layer Inventory",
+        "",
+    ])
+    for layer_name in sorted(layers):
+        mods = layers[layer_name]
+        lines.append(f"- **`{layer_name}` ({len(mods)}):** " + ", ".join(f"`{m}`" for m in mods))
+
+    lines.extend([
+        "",
+        "## Web 3D & Blender `.glb` Optimization Policy",
+        "",
+        "- Keep tracked repo size `<= 15 MB` (`Gate 1`) and Smart Frame components `< 300` lines.",
+        "- Compress any Blender Smart AI Frame `.glb` below `350 KB` before committing:",
+        "  ```bash",
+        "  npx @gltf-transform/cli optimize smart-frame-raw.glb \\",
+        "    web_platform/public/models/smart-frame-opt.glb \\",
+        "    --compress draco --texture-compress ktx2 --texture-size 1024",
+        "  ```",
+        "",
+    ])
+    return "\n".join(lines)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Generate & audit VaaniSetu codebase graph.")
     parser.add_argument("--output", default=str(DEFAULT_OUT_PATH))
+    parser.add_argument("--architecture", default=str(DEFAULT_ARCH_MD_PATH))
+    parser.add_argument("--skip-arch", action="store_true")
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args(argv)
 
@@ -225,6 +300,13 @@ def main(argv: list[str] | None = None) -> int:
     out_path = Path(args.output)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(json.dumps(graph, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    arch_written = ""
+    if not args.skip_arch:
+        arch_path = Path(args.architecture)
+        arch_text = render_architecture_markdown(graph)
+        if not arch_path.exists() or arch_path.read_text(encoding="utf-8") != arch_text:
+            arch_path.write_text(arch_text, encoding="utf-8")
+        arch_written = str(arch_path)
     summary = {
         "python_modules": graph["python"]["module_count"],
         "python_cycles": graph["python"]["cycle_count"],
@@ -233,6 +315,7 @@ def main(argv: list[str] | None = None) -> int:
         "unreferenced_backend": graph["python"]["unreferenced_backend_modules"],
         "clean": graph["clean"],
         "output": str(out_path),
+        "architecture": arch_written,
     }
     print(json.dumps(summary, indent=2, ensure_ascii=False))
     return 0 if graph["clean"] else 1

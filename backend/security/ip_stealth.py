@@ -239,17 +239,22 @@ def sanitize_public_payload(obj: Any) -> Any:
         for k, v in obj.items():
             if k in _SENSITIVE_PUBLIC_KEYS:
                 continue
+            safe_key = (
+                sanitize_public_text(k)
+                if isinstance(k, str) and FORBIDDEN_PUBLIC_LEAK_RE.search(k)
+                else k
+            )
             if k in {"ocr_engine", "gpu_engine_used", "engine_used"} and isinstance(v, str):
-                out[k] = map_public_engine_label(v)
+                out[safe_key] = map_public_engine_label(v)
             elif k == "detector" and isinstance(v, dict):
-                out[k] = {
+                out[safe_key] = {
                     "engine_id": "vaani_vision_edge",
                     "display_name": "Vaani-Vision™ Edge Detector",
                     "license_id": str(v.get("license_id") or "Apache-2.0"),
                     "commercial_clean": True,
                 }
             else:
-                out[k] = sanitize_public_payload(v)
+                out[safe_key] = sanitize_public_payload(v)
         return out
     return obj
 
