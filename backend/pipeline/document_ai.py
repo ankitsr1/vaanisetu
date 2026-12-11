@@ -1718,7 +1718,7 @@ def _route_openai_vlm_endpoint(
 
     buf = io.BytesIO()
     edge_limit = 1280 if category == OPD_HANDWRITING_CATEGORY else 768
-    with image.copy() as prepped:
+    with ImageOps.exif_transpose(image) as oriented, oriented.convert("RGB") as prepped:
         prepped.thumbnail((edge_limit, edge_limit), Image.Resampling.LANCZOS)
         prepped.save(buf, format="JPEG", quality=88)
     b64_img = base64.b64encode(buf.getvalue()).decode("ascii")
@@ -1742,7 +1742,10 @@ def _route_openai_vlm_endpoint(
             }
         ],
     }
-    json_payload = {**base_payload, "response_format": {"type": "json_object"}}
+    json_payload = (
+        base_payload if category == OPD_HANDWRITING_CATEGORY else
+        {**base_payload, "response_format": {"type": "json_object"}}
+    )
     if deadline is not None:
         remaining = deadline - time.monotonic()
         if remaining < 2.5:
@@ -2101,6 +2104,7 @@ class DocumentAIProcessor:
         quality: dict[str, Any],
         vlm_deadline: float | None = None,
         low_dpi_prep: Any | None = None,
+        original_sheet: Image.Image | None = None,
         progress_callback: Callable[[str, int, str], None] | None = None,
     ) -> tuple[
         str,
@@ -2112,7 +2116,9 @@ class DocumentAIProcessor:
     ]:
         """Run Vaani-Verify triage, OCR, noise filtering, consensus VLM & loop verification."""
         if quality.get("handwritten_opd"):
-            return self._read_handwritten_opd(enhanced, page_num, vlm_deadline)
+            return self._read_handwritten_opd(
+                enhanced, page_num, vlm_deadline, original_sheet=original_sheet,
+            )
         ocr_graph = OcrPipelineGraph()
         triage_res = None
         rgb_triage = enhanced.convert("RGB")
@@ -2546,6 +2552,7 @@ class DocumentAIProcessor:
 
     def _read_handwritten_opd(
         self, image: Image.Image, page: int, deadline: float | None,
+        *, original_sheet: Image.Image | None = None,
     ) -> tuple[str, str, list[dict[str, Any]], dict[str, Any], dict[str, Any], bool]:
         raw, engine, boxes = self._run_ocr_with_boxes(image, page=page, already_enhanced=True)
         raw = "" if engine.startswith("pillow_fallback") else restore_ocr_lines(raw, boxes)
@@ -2563,7 +2570,7 @@ class DocumentAIProcessor:
 
         now = time.monotonic()
         first_deadline = now + 0.7 * (deadline - now) if deadline is not None else None
-        first = read(image, first_deadline)
+        first = read(original_sheet if original_sheet is not None else image, first_deadline)
         second = ""
         enough_time = deadline is None or deadline - time.monotonic() > 2.5
         if enough_time and needs_contrast_read(first or raw, raw):
@@ -3344,6 +3351,7 @@ class DocumentAIProcessor:
                             quality=q_dict,
                             vlm_deadline=vlm_deadline,
                             low_dpi_prep=low_dpi_prep,
+                            **({"original_sheet": im} if handwritten_opd else {}),
                             progress_callback=progress_callback,
                         )
                     )

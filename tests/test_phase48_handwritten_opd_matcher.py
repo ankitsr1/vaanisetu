@@ -6,14 +6,14 @@ import io
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from hypothesis import given
+from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 from PIL import Image
 
 from backend.api.document_ai import create_document_ai_router
 from backend.pipeline.document_ai import DocumentAIProcessor
 from backend.pipeline.indian_medicine_matcher import CatalogEntry, IndianMedicineCatalog
-from backend.pipeline.opd_handwriting import restore_ocr_lines
+from backend.pipeline.opd_handwriting import merge_prescription_reads, restore_ocr_lines
 from backend.pipeline.opd_prescription import extract_candidate_prescription_lines
 from scripts.sync_indian_medicines_db import write_database
 
@@ -65,6 +65,56 @@ def test_raster_fallback_rejoins_fragments_on_the_same_baseline():
     assert actual == "Cap Pansec CDSR\nInj Emset\nTab Zerodol SP"
 
 
+def test_complete_visual_medicine_lines_win_over_more_raster_fragments():
+    visual = "Rx\nTab Zerodol SP\nCap Pansec DSR\nInj Emset"
+    raster = "A\nreceiver\nto\nder\nDSN.\nits책"
+    assert merge_prescription_reads(visual, "", raster) == visual
+
+
+def test_visual_read_is_retained_when_both_reads_are_uncertain():
+    visual = "Rx\nRolodex SL\nPaven OSN\nMy own set"
+    raster = "A\nreceiver\nto\nder\nDSN.\nits책"
+    assert merge_prescription_reads(visual, "", raster) == visual
+
+
+def test_handwriting_request_accepts_rgba_and_uses_native_plain_text(monkeypatch):
+    import backend.pipeline.document_ai as document_ai
+
+    calls = []
+
+    class Client:
+        def __init__(self, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def post(self, url, *, json):
+            calls.append(json)
+            return Response()
+
+    class Response:
+        status_code = 200
+
+        def json(self):
+            return {"choices": [{"message": {"content": "Rx\nTab Testmed"}}]}
+
+    monkeypatch.setenv("VAANISETU_GLM_OCR_URL", "https://vision.example.org/v1")
+    monkeypatch.setattr(document_ai.httpx, "Client", Client)
+    with Image.new("RGBA", (200, 300), (255, 255, 255, 255)) as sheet:
+        result = document_ai._route_openai_vlm_endpoint(image=sheet, category="HANDWRITTEN_OPD")
+    assert result["text"] == "Rx\nTab Testmed"
+    assert len(calls) == 1 and "response_format" not in calls[0]
+    content = calls[0]["messages"][0]["content"]
+    assert content[0]["text"].startswith("Text Recognition:")
+    encoded = content[1]["image_url"]["url"].split(",", 1)[1]
+    with Image.open(io.BytesIO(base64.b64decode(encoded))) as image:
+        assert image.mode == "RGB" and image.size == (200, 300)
+
+
 def test_sqlite_trigrams_recover_brand_with_different_first_letter(tmp_path):
     database = tmp_path / "medicine.sqlite"
     entries = iter([CatalogEntry("Fictionalmed 45mg", "Synthetic test entry", "Tablet")])
@@ -75,6 +125,7 @@ def test_sqlite_trigrams_recover_brand_with_different_first_letter(tmp_path):
 
 
 @given(st.lists(st.sampled_from(("अ", "औघ", "कजञ", "ङठड", "चअघ", "डट")), max_size=25))
+@settings(suppress_health_check=[HealthCheck.too_slow])
 def test_medicine_only_slip_preserves_each_non_header_line(lines):
     assert extract_candidate_prescription_lines("\n".join(lines)) == lines
 
