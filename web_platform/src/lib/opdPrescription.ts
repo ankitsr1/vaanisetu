@@ -1,6 +1,13 @@
 import { strToU8, zipSync } from 'fflate';
 import { formatCsvRow } from './csvSanitize';
 
+export interface MedicineCandidate {
+  brand: string;
+  generic_salt: string;
+  dosage_form: string;
+  similarity: number;
+}
+
 export interface OpdMedicine {
   raw_line: string;
   matched_brand: string;
@@ -10,8 +17,9 @@ export interface OpdMedicine {
   frequency: string;
   duration: string;
   confidence: number;
-  match_status: 'catalog_exact' | 'fuzzy_corrected' | 'unverified_handwritten';
+  match_status: 'catalog_exact' | 'fuzzy_corrected' | 'needs_review' | 'unverified_handwritten';
   catalog_source: 'full_254k_sqlite' | 'core_indian_pharma' | 'none';
+  alternatives?: MedicineCandidate[];
 }
 
 export interface OpdResult {
@@ -26,6 +34,7 @@ export interface OpdResult {
   bytes_stored_on_disk: 0;
   original_dimensions: [number, number];
   low_dpi_enhanced: boolean;
+  enhanced_preview_b64?: string | null;
   clean_text: string;
   patient_voice_summary: string;
   clinical_safety_notice: string;
@@ -35,6 +44,7 @@ export const medicineHeaders = ['Raw OCR', 'Catalog candidate', 'Generic salt', 
 export const statusLabels: Record<OpdMedicine['match_status'], string> = {
   catalog_exact: 'Exact catalog match',
   fuzzy_corrected: 'Fuzzy candidate',
+  needs_review: 'Needs review',
   unverified_handwritten: 'Verify manually',
 };
 
@@ -67,13 +77,21 @@ export const sampleResult: OpdResult = {
 
 export function medicineRows(result: OpdResult): string[][] {
   return result.medicines.map((med) => [med.raw_line, med.matched_brand, med.generic_salt, med.strength,
-    med.frequency, med.duration, med.matched_brand ? Math.round(med.confidence * 100) + '%' : '',
+    med.frequency, med.duration, med.confidence > 0 ? Math.round(med.confidence * 100) + '%' : '',
     statusLabels[med.match_status]]);
 }
 
 export function opdExportRows(result: OpdResult): string[][] {
-  return [medicineHeaders, ...medicineRows(result), [], ['Clinical safety notice', result.clinical_safety_notice],
+  const rows = medicineRows(result).map((row, index) => [...row, (result.medicines[index].alternatives || [])
+    .map((item) => [item.brand, item.dosage_form, item.generic_salt].filter(Boolean).join(' · ')).join(' / ')]);
+  return [[...medicineHeaders, 'Catalog alternatives for review'], ...rows, [], ['Clinical safety notice', result.clinical_safety_notice],
     ['Missing / unreadable information', result.missing_fields.join(', ')]];
+}
+
+export function opdReportJson(result: OpdResult): string {
+  const report = { ...result };
+  delete report.enhanced_preview_b64;
+  return JSON.stringify(report, null, 2);
 }
 
 export function exportOpdCsv(result: OpdResult): Blob {

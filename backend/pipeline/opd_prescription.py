@@ -5,10 +5,10 @@ from __future__ import annotations
 import io
 import re
 from functools import lru_cache
-from typing import Literal
+from typing import Annotated, Literal
 
 from PIL import Image, UnidentifiedImageError
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, StringConstraints
 
 from backend.pipeline.document_ai import (
     DocumentAIProcessor,
@@ -17,15 +17,13 @@ from backend.pipeline.document_ai import (
     compute_batch_vlm_deadline,
 )
 from backend.pipeline.indian_medicine_matcher import (
-    FORM,
-    SCHEDULE,
     IndianMedicineCatalog,
     MatchedPrescriptionMedicine,
 )
+from backend.pipeline.opd_handwriting import extract_candidate_prescription_lines
 
 SAFETY_NOTICE = "Verify matched medicines with a licensed doctor or pharmacist before dispensing."
 PHOTO_FORMATS = {"JPEG": "jpg", "PNG": "png", "WEBP": "webp"}
-MAX_MEDICINE_LINES = 50
 FIELD_NAMES = {
     "patient": "patient_name",
     "patient name": "patient_name",
@@ -45,10 +43,7 @@ FIELD_NAMES = {
     "review": "follow_up_date",
     "follow up date": "follow_up_date",
 }
-RX = re.compile(r"^\s*(?:℞|rx|medications?|medicines?)\s*[:.\-]?\s*(.*)$", re.I)
 FIELD_LINE = re.compile(r"^\s*([a-zA-Z .-]{2,35}):\s*(\S.*)$")
-LIST_PREFIX = re.compile(r"^\s*(?:\d{1,2}[.)]|[•*–-])\s*")
-STOP_RX = re.compile(r"^\s*(?:advice|instructions|follow[ -]?up|review|notes|signature)\b", re.I)
 
 
 class OpdPrescriptionResult(BaseModel):
@@ -65,6 +60,9 @@ class OpdPrescriptionResult(BaseModel):
     bytes_stored_on_disk: Literal[0] = 0
     original_dimensions: tuple[int, int]
     low_dpi_enhanced: bool
+    enhanced_preview_b64: (
+        Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9+/]+={0,2}$")] | None
+    ) = None
     clean_text: str
     patient_voice_summary: str
     clinical_safety_notice: str = SAFETY_NOTICE
@@ -99,12 +97,11 @@ def process_opd_prescription(processor: DocumentAIProcessor, data: bytes) -> Opd
         target_lang="en",
         schema_mode="medical_prescription",
         force_auto_crop=False,
+        handwritten_opd=True,
         vlm_deadline=compute_batch_vlm_deadline(),
     )
     text = analysis.raw_text[:32_000]
     fields: dict[str, str] = {}
-    medicine_lines: list[str] = []
-    in_rx = False
     for line in text.splitlines():
         line = line.strip().lstrip("# ").strip()
         if not line:
@@ -122,21 +119,9 @@ def process_opd_prescription(processor: DocumentAIProcessor, data: bytes) -> Opd
                 "n/a",
             }:
                 fields.setdefault(key, value)
-            in_rx = False
-            continue
-        header = RX.match(line)
-        if header:
-            in_rx, line = True, header[1]
-        elif STOP_RX.match(line):
-            in_rx = False
-            continue
-        line = LIST_PREFIX.sub("", line).strip()
-        if line and (in_rx or FORM.match(line) or SCHEDULE.search(line)):
-            medicine_lines.append(line)
-            if len(medicine_lines) == MAX_MEDICINE_LINES:
-                break
-
-    medicines = [_catalog().match_line(line) for line in medicine_lines]
+    medicine_lines = extract_candidate_prescription_lines(text)
+    catalog = _catalog()
+    medicines = [catalog.match_line(line) for line in medicine_lines]
     missing = [
         key
         for key in ("patient_name", "clinic_name", "doctor_name", "diagnosis", "follow_up_date")
@@ -168,6 +153,9 @@ def process_opd_prescription(processor: DocumentAIProcessor, data: bytes) -> Opd
         missing_fields=missing,
         original_dimensions=dimensions,
         low_dpi_enhanced=bool(analysis.image_quality.get("low_dpi_detected")),
+        enhanced_preview_b64=(
+            analysis.page_previews[0]["data_b64"] if analysis.page_previews else None
+        ),
         clean_text=text,
         patient_voice_summary=(
             f"The prescription scan found {len(medicines)} possible medicine entries. "

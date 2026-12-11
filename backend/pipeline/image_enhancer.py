@@ -19,6 +19,26 @@ MAX_ENHANCED_DIM = 2400
 TARGET_MIN_SHORT_SIDE = 1200
 
 
+def enhance_handwritten_ink(image: Image.Image) -> Image.Image:
+    """Flatten page lighting and lift ink contrast without changing the canvas."""
+    try:
+        import cv2
+    except ImportError:
+        with ImageOps.autocontrast(image, cutoff=1) as balanced:
+            return balanced.filter(ImageFilter.UnsharpMask(radius=1, percent=70, threshold=3))
+
+    with image.convert("RGB") as rgb:
+        lab = cv2.cvtColor(np.asarray(rgb), cv2.COLOR_RGB2LAB)
+    light = lab[:, :, 0]
+    kernel_size = min(41, max(9, min(image.size) // 35)) | 1
+    kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (kernel_size, kernel_size))
+    background = cv2.morphologyEx(light, cv2.MORPH_CLOSE, kernel)
+    flat = cv2.divide(light, np.maximum(background, 1), scale=245)
+    lab[:, :, 0] = cv2.createCLAHE(clipLimit=1.4, tileGridSize=(8, 8)).apply(flat)
+    with Image.fromarray(cv2.cvtColor(lab, cv2.COLOR_LAB2RGB)) as balanced:
+        return balanced.filter(ImageFilter.UnsharpMask(radius=1, percent=75, threshold=3))
+
+
 @dataclass(frozen=True)
 class ImageQualityReport:
     """Transparent image quality telemetry returned in Document AI JSON responses."""

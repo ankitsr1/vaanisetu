@@ -45,7 +45,7 @@ def test_catalog_does_not_guess_between_tablet_and_injection(tmp_path):
     catalog = IndianMedicineCatalog(sqlite_path=tmp_path / "missing.sqlite")
     actual = catalog.match_line("Azithrel 500")
     assert not actual.matched_brand
-    assert actual.match_status == "unverified_handwritten"
+    assert actual.match_status == "needs_review"
 
 
 @pytest.mark.parametrize("dpi", [15, 20])

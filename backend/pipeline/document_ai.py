@@ -34,7 +34,7 @@ from typing import Any
 
 import httpx
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageOps
 
 from backend.core.hometown_resolver import HometownResolver
 from backend.pipeline.doc_clean_extractor import (
@@ -60,7 +60,7 @@ from backend.pipeline.doc_spatial_verifier import (
     resolve_pan_names_spatially,
     should_force_vlm_verification,
 )
-from backend.pipeline.image_enhancer import enhance_document_image
+from backend.pipeline.image_enhancer import enhance_document_image, enhance_handwritten_ink
 from backend.pipeline.indian_validators import run_indian_validation_suite
 from backend.pipeline.interfaces import BaseMT, BaseTTS
 from backend.pipeline.ocr_decision_gate import (
@@ -68,6 +68,13 @@ from backend.pipeline.ocr_decision_gate import (
     VaaniVerifyDecisionGate,
     audit_pdf_text_layer_indic,
     rotate_image_if_needed,
+)
+from backend.pipeline.opd_handwriting import (
+    OPD_HANDWRITING_CATEGORY,
+    OPD_HANDWRITING_PROMPT,
+    merge_prescription_reads,
+    needs_contrast_read,
+    restore_ocr_lines,
 )
 from backend.pipeline.register_agent import RegisterToneAdapter
 from backend.pipeline.tier2_tiling_recovery import run_tier2_tile_recovery
@@ -1703,21 +1710,24 @@ def _route_openai_vlm_endpoint(
     else:
         return None
 
+    if category == OPD_HANDWRITING_CATEGORY:
+        prompt = OPD_HANDWRITING_PROMPT
     if not is_safe_outbound_http_url(endpoint):
         logger.warning("Blocked unsafe VLM endpoint configuration: %r", endpoint)
         return None
 
-    prepped = image.copy()
-    prepped.thumbnail((768, 768), Image.Resampling.LANCZOS)
     buf = io.BytesIO()
-    prepped.save(buf, format="JPEG", quality=88)
+    edge_limit = 1280 if category == OPD_HANDWRITING_CATEGORY else 768
+    with image.copy() as prepped:
+        prepped.thumbnail((edge_limit, edge_limit), Image.Resampling.LANCZOS)
+        prepped.save(buf, format="JPEG", quality=88)
     b64_img = base64.b64encode(buf.getvalue()).decode("ascii")
 
     api_url = endpoint.rstrip("/") + "/chat/completions"
     base_payload: dict[str, Any] = {
         "model": model_id,
         "temperature": 0.0,
-        "max_tokens": 220,
+        "max_tokens": 640 if category == OPD_HANDWRITING_CATEGORY else 220,
         "keep_alive": "30m",
         "messages": [
             {
@@ -2101,6 +2111,8 @@ class DocumentAIProcessor:
         bool,
     ]:
         """Run Vaani-Verify triage, OCR, noise filtering, consensus VLM & loop verification."""
+        if quality.get("handwritten_opd"):
+            return self._read_handwritten_opd(enhanced, page_num, vlm_deadline)
         ocr_graph = OcrPipelineGraph()
         triage_res = None
         rgb_triage = enhanced.convert("RGB")
@@ -2531,6 +2543,35 @@ class DocumentAIProcessor:
             "pipeline_graph": ocr_graph.trace_summary(),
         }
         return final_text, engine_used, clean_boxes, scene_details, clean_meta, vlm_used
+
+    def _read_handwritten_opd(
+        self, image: Image.Image, page: int, deadline: float | None,
+    ) -> tuple[str, str, list[dict[str, Any]], dict[str, Any], dict[str, Any], bool]:
+        raw, engine, boxes = self._run_ocr_with_boxes(image, page=page, already_enhanced=True)
+        raw = "" if engine.startswith("pillow_fallback") else restore_ocr_lines(raw, boxes)
+        if self._vlm_caller is None and os.getenv("VAANISETU_VLM_MODE", "auto").lower() == "off":
+            return raw, engine, boxes, {}, {}, False
+
+        def read(sheet: Image.Image, cutoff: float | None) -> str:
+            output = (
+                self._vlm_caller(sheet, OPD_HANDWRITING_CATEGORY) if self._vlm_caller else
+                _route_openai_vlm_endpoint(
+                    image=sheet, category=OPD_HANDWRITING_CATEGORY, deadline=cutoff,
+                )
+            ) or {}
+            return str(output.get("text") or "")[:32_000]
+
+        now = time.monotonic()
+        first_deadline = now + 0.7 * (deadline - now) if deadline is not None else None
+        first = read(image, first_deadline)
+        second = ""
+        enough_time = deadline is None or deadline - time.monotonic() > 2.5
+        if enough_time and needs_contrast_read(first or raw, raw):
+            with ImageOps.grayscale(image) as gray:
+                with ImageOps.autocontrast(gray, cutoff=0.5) as contrast:
+                    second = read(contrast, deadline)
+        text = merge_prescription_reads(first, second, raw)
+        return text, engine, boxes, {}, {}, bool(first or second)
 
     def _process_pdf_work_item(
         self,
@@ -3209,6 +3250,7 @@ class DocumentAIProcessor:
         domain: str,
         vlm_deadline: float | None = None,
         force_auto_crop: bool = True,
+        handwritten_opd: bool = False,
         progress_callback: Callable[[str, int, str], None] | None = None,
     ) -> tuple[
         str,
@@ -3234,9 +3276,12 @@ class DocumentAIProcessor:
                 n_frames = min(MAX_DOC_PAGES, int(getattr(im, "n_frames", 1)))
                 if fmt != "tiff" or n_frames <= 1:
                     _validate_pil_image_bounds(im)
-                    rgb_im = im.convert("RGB")
-                    bgr_arr = np.asarray(rgb_im)[:, :, ::-1].copy()
-                    rgb_im.close()
+                    if handwritten_opd:
+                        with ImageOps.exif_transpose(im) as upright, upright.convert("RGB") as rgb:
+                            bgr_arr = np.asarray(rgb)[:, :, ::-1].copy()
+                    else:
+                        with im.convert("RGB") as rgb:
+                            bgr_arr = np.asarray(rgb)[:, :, ::-1].copy()
                     low_dpi_prep = prepare_low_dpi_image(
                         bgr_arr,
                         declared_dpi=declared_dpi,
@@ -3253,7 +3298,8 @@ class DocumentAIProcessor:
                             if force_auto_crop else "Enhancing the full page in RAM...",
                         )
                     if (
-                        low_dpi_prep.low_dpi_detected
+                        handwritten_opd
+                        or low_dpi_prep.low_dpi_detected
                         or low_dpi_prep.was_auto_cropped
                         or low_dpi_prep.upscale_factor > 1.0
                     ):
@@ -3268,6 +3314,11 @@ class DocumentAIProcessor:
                         enhanced, q_report = enhance_document_image(im, **enhancement_options)
 
                     q_dict = q_report.to_dict()
+                    if handwritten_opd:
+                        with enhanced as sheet:
+                            enhanced = enhance_handwritten_ink(sheet)
+                        q_dict["handwritten_opd"] = True
+                        q_dict["enhancements_applied"].append("handwriting_ink_contrast")
                     if not force_auto_crop:
                         q_dict["full_page_preserved"] = True
                     q_dict["auto_cropped"] = low_dpi_prep.was_auto_cropped
@@ -3305,8 +3356,9 @@ class DocumentAIProcessor:
                         or low_dpi_prep.original_height < 140
                     ) and not clean_meta.get("extracted_data")
 
-                    if cat == "GENERAL_PICTURE" and not scene_details and not (
-                        unrecoverable_tiny and domain != "picture"
+                    if (
+                        not handwritten_opd and cat == "GENERAL_PICTURE" and not scene_details
+                        and not (unrecoverable_tiny and domain != "picture")
                     ):
                         scene_details = _build_local_scene_details(
                             text, quality=q_dict, filename=filename
@@ -3390,6 +3442,7 @@ class DocumentAIProcessor:
         page_range: str | None = None,
         vlm_deadline: float | None = None,
         force_auto_crop: bool = True,
+        handwritten_opd: bool = False,
         progress_callback: Callable[[str, int, str], None] | None = None,
     ) -> tuple[
         str,
@@ -3457,6 +3510,7 @@ class DocumentAIProcessor:
             domain=domain,
             vlm_deadline=vlm_deadline,
             force_auto_crop=force_auto_crop,
+            handwritten_opd=handwritten_opd,
             progress_callback=progress_callback,
         )
 
@@ -4001,6 +4055,7 @@ class DocumentAIProcessor:
         tts_stage: BaseTTS | None = None,
         vlm_deadline: float | None = None,
         force_auto_crop: bool = True,
+        handwritten_opd: bool = False,
         progress_callback: Callable[[str, int, str], None] | None = None,
     ) -> DocumentAnalysisResult:
         """Ingest, enhance, classify, OCR/VLM, validate checksums, redact PII & translate."""
@@ -4020,7 +4075,8 @@ class DocumentAIProcessor:
             domain=domain_clean,
             page_range=page_range,
             vlm_deadline=vlm_deadline,
-            force_auto_crop=force_auto_crop,
+            force_auto_crop=force_auto_crop and not handwritten_opd,
+            handwritten_opd=handwritten_opd,
             progress_callback=progress_callback,
         )
         if progress_callback is not None:

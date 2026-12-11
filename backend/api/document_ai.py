@@ -277,8 +277,12 @@ def create_document_ai_router(
                     )
             except DocumentValidationError as exc:
                 raise HTTPException(exc.status_code, sanitize_public_error(exc)) from exc
+        text_fields = result.model_dump(mode='json', exclude={'enhanced_preview_b64'})
+        payload = sanitize_public_payload(text_fields)
+        # The processor encodes a freshly generated JPEG. Text substitutions corrupt this field.
+        payload['enhanced_preview_b64'] = result.enhanced_preview_b64
         return Response(
-            json.dumps(sanitize_public_payload(result.model_dump(mode='json')), ensure_ascii=False),
+            json.dumps(payload, ensure_ascii=False),
             media_type='application/json', headers={'Cache-Control': 'no-store'},
         )
 

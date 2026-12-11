@@ -25,6 +25,7 @@ from backend.pipeline.indian_medicine_matcher import (  # noqa: E402
     DB_PATH,
     CatalogEntry,
     catalog_lookup_key,
+    normalize_catalog_entry,
     normalize_name,
 )
 
@@ -47,6 +48,12 @@ CORE_BRANDS = frozenset(
         "glycomet gp 1",
         "montair lc",
         "zerodol sp",
+        "zerodol cr",
+        "pansec dsr",
+        "pantop dsr",
+        "razo d",
+        "rabekind dsr",
+        "emeset injection",
         "shelcal 500",
         "thyronorm 50mcg",
         "clavam 625",
@@ -64,6 +71,12 @@ CORE_ADDITIONS = (
     CatalogEntry("Aceclofenac 100mg", "Aceclofenac (100mg)", "Tablet", "PMBJP generic"),
     CatalogEntry("Pregabalin 75mg", "Pregabalin (75mg)", "Capsule", "PMBJP generic"),
     CatalogEntry("Aspirin 150mg", "Aspirin (150mg)", "Gastro-resistant Tablet", "PMBJP generic"),
+    CatalogEntry(
+        "Pantop DSR",
+        "Pantoprazole (40mg) + Domperidone (30mg)",
+        "Capsule SR",
+        "Aristo Pharmaceuticals Pvt Ltd",
+    ),
 )
 
 
@@ -92,7 +105,7 @@ def read_entries(source: TextIO) -> Iterator[CatalogEntry]:
         manufacturer = (row.get("manufacturer") or row.get("manufacturer_name") or "")[:200]
         inferred_form = match.group(1).title() + (match.group(2) or "").upper() if match else ""
         form = row.get("form") or inferred_form
-        yield CatalogEntry(brand, salt, form, manufacturer, active)
+        yield normalize_catalog_entry(CatalogEntry(brand, salt, form, manufacturer, active))
 
 
 def write_core(entries: Iterator[CatalogEntry]) -> int:
@@ -155,7 +168,10 @@ def write_database(entries: Iterator[CatalogEntry], output: Path) -> int:
             count = cursor.rowcount
             if not count:
                 raise ValueError("CSV contained zero usable medicine entries")
-            conn.execute("INSERT INTO medicine_search(medicine_search) VALUES ('rebuild')")
+            conn.execute(
+                "INSERT INTO medicine_search(rowid, normalized) "
+                "SELECT rowid, normalized FROM medicines WHERE active=1"
+            )
         staging.replace(output)
         return count
     finally:

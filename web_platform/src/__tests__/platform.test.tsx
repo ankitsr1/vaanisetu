@@ -8,10 +8,12 @@ import {
   HttpStatusError,
   RequestTimeoutError,
   STORAGE_KEYS,
+  VaaniApiClient,
   discoverBackendFromKV,
   isAbortError,
   validateBackendUrl,
 } from '../lib/apiClient';
+import { sampleResult } from '../lib/opdPrescription';
 import { LANGUAGES_23, formatDropdownLanguageLabel, getLanguageMeta, resolveHometownOrPin } from '../data/languages';
 import {
   DOC_SAMPLES,
@@ -48,6 +50,42 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.2.0-web)', () => {
     expect(screen.getByText(/Missing \/ Unreadable Information/i)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Explain Prescription Aloud/i })).toBeInTheDocument();
     expect(document.body.textContent).not.toMatch(/glm-ocr|q8_0|trycloudflare/i);
+  });
+  it('previews the uploaded OPD sheet, shows review leads and releases the preview URL', async () => {
+    const createUrl = vi.fn(() => 'blob:uploaded-opd');
+    const revokeUrl = vi.fn();
+    vi.stubGlobal('URL', Object.assign(class extends URL {}, { createObjectURL: createUrl, revokeObjectURL: revokeUrl }));
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = String(input);
+      return new Response(JSON.stringify(url.includes('/runtime-config.json')
+        ? { backend_ws_url: DEFAULT_PUBLIC_API_WS, source: 'cloudflare_kv' }
+        : { status: 'ok', platform_version: '2.2.0' }), { status: 200 });
+    });
+    const scan = vi.spyOn(VaaniApiClient.prototype, 'scanOpdPrescription').mockResolvedValue({
+      ...sampleResult,
+      enhanced_preview_b64: 'YWJj',
+      medicines: [{ ...sampleResult.medicines[0], raw_line: 'its\' onset', matched_brand: '', generic_salt: '',
+        match_status: 'needs_review', alternatives: [
+          { brand: 'Emeset Injection', generic_salt: 'Ondansetron (2mg/ml)', dosage_form: 'Injection', similarity: 0.45 },
+        ] }],
+    });
+    const { unmount } = renderAt('/products/opd-prescription');
+    try {
+      const input = await screen.findByLabelText('Upload complete prescription sheet');
+      fireEvent.change(input, { target: { files: [new File(['image'], 'my-sheet.jpg', { type: 'image/jpeg' })] } });
+      expect(screen.getByRole('img', { name: 'Uploaded full sheet' })).toHaveAttribute('src', 'blob:uploaded-opd');
+      expect(screen.getByText('my-sheet.jpg')).toBeInTheDocument();
+      fireEvent.click(await screen.findByText(/Other catalog candidates/i));
+      expect(screen.getByText('Emeset Injection')).toBeVisible();
+      fireEvent.click(screen.getByRole('button', { name: 'Enhanced' }));
+      expect(screen.getByRole('img', { name: 'Enhanced full sheet' })).toHaveAttribute('src', 'data:image/jpeg;base64,YWJj');
+    } finally {
+      unmount();
+      fetchSpy.mockRestore();
+      scan.mockRestore();
+      vi.unstubAllGlobals();
+    }
+    expect(revokeUrl).toHaveBeenCalledWith('blob:uploaded-opd');
   });
   it('renders flagship home with light/dark toggle, 3D toggle, trust strip & Quantum Mind Network badge', async () => {
     const { unmount } = renderAt('/');

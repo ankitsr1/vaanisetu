@@ -3,8 +3,8 @@ import { ClipboardCheck, FileImage, ScanLine, Volume2 } from 'lucide-react';
 import { usePlatform } from '../context/usePlatform';
 import { formatDropdownLanguageLabel, LANGUAGES_23 } from '../data/languages';
 import { HttpStatusError } from '../lib/apiClient';
-import { exportOpdCsv, exportOpdXlsx, medicineHeaders, medicineRows, sampleImage, sampleResult } from '../lib/opdPrescription';
-import type { OpdResult } from '../lib/opdPrescription';
+import { exportOpdCsv, exportOpdXlsx, medicineHeaders, medicineRows, opdReportJson, sampleImage, sampleResult } from '../lib/opdPrescription';
+import type { MedicineCandidate, OpdResult } from '../lib/opdPrescription';
 
 type View = 'Clean Text' | 'Key-Value' | 'JSON';
 const VIEWS: View[] = ['Clean Text', 'Key-Value', 'JSON'];
@@ -22,6 +22,18 @@ function download(content: Blob, extension: string) {
   setTimeout(() => URL.revokeObjectURL(href), 1000);
 }
 
+function CatalogAlternatives({ items }: { items: MedicineCandidate[] }) {
+  return <details className="mt-2 text-xs text-[var(--ink-secondary)]">
+    <summary className="cursor-pointer font-semibold">Other catalog candidates</summary>
+    <ul className="mt-2 grid gap-1">
+      {items.map((item) => <li className="rounded-lg bg-[var(--bg-subtle)] p-2" key={[item.brand, item.dosage_form, item.generic_salt].join('|')}>
+        <strong>{item.brand}</strong>
+        <span className="block">{[item.dosage_form, item.generic_salt].filter(Boolean).join(' · ')}</span>
+      </li>)}
+    </ul>
+  </details>;
+}
+
 export function OpdPrescriptionPage() {
   const { api, audio, backendStatus, targetLang, toast } = usePlatform();
   const [result, setResult] = useState<OpdResult | null>(null);
@@ -31,8 +43,15 @@ export function OpdPrescriptionPage() {
   const [error, setError] = useState('');
   const [view, setView] = useState<View>('Key-Value');
   const [language, setLanguage] = useState(targetLang);
+  const [uploaded, setUploaded] = useState<{ url: string; name: string } | null>(null);
+  const [showEnhanced, setShowEnhanced] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
   const audioRef = useRef<AbortController | null>(null);
+  const previewUrlRef = useRef<string | null>(null);
+
+  useEffect(() => () => {
+    if (previewUrlRef.current) URL.revokeObjectURL(previewUrlRef.current);
+  }, []);
 
   useEffect(() => () => {
     abortRef.current?.abort();
@@ -49,6 +68,14 @@ export function OpdPrescriptionPage() {
     setSpeaking(false);
   };
 
+  const setPreview = (file: File | null) => {
+    if (previewUrlRef.current) URL.revokeObjectURL(previewUrlRef.current);
+    const url = file ? URL.createObjectURL(file) : null;
+    previewUrlRef.current = url;
+    setUploaded(file && url ? { url, name: file.name } : null);
+    setShowEnhanced(false);
+  };
+
   const scan = async (input: File | 'sample') => {
     abortRef.current?.abort();
     stopSpeech();
@@ -60,6 +87,7 @@ export function OpdPrescriptionPage() {
       setError('Choose a still JPEG, PNG or WebP photo up to 15 MiB.');
       return;
     }
+    setPreview(input === 'sample' ? null : input);
     if (backendStatus === 'preview') {
       setError('Live scanning is unavailable. You can open the sample results below.');
       return;
@@ -114,8 +142,11 @@ export function OpdPrescriptionPage() {
 
   const fields = result ? Object.entries({ ...result.patient_details, ...result.doctor_clinic_details,
     diagnosis: result.diagnosis, follow_up_date: result.follow_up_date }) : [];
-  const shownText = !result ? '' : view === 'JSON' ? JSON.stringify(result, null, 2) : view === 'Clean Text'
+  const shownText = !result ? '' : view === 'JSON' ? opdReportJson(result) : view === 'Clean Text'
     ? result.clean_text : fields.map(([key, value]) => fieldLabel(key) + ' — ' + (value || 'Unreadable')).join('\n');
+  const enhancedPreview = result?.enhanced_preview_b64;
+  const previewSource = showEnhanced && enhancedPreview ? 'data:image/jpeg;base64,' + enhancedPreview : uploaded?.url ?? sampleImage;
+  const previewLabel = showEnhanced && enhancedPreview ? 'Enhanced full sheet' : uploaded ? 'Uploaded full sheet' : 'Synthetic low-resolution full-page OPD sample';
 
   return (
     <div className="mx-auto max-w-6xl px-4 py-8 sm:px-6 sm:py-12 text-[var(--ink-primary)]">
@@ -142,6 +173,7 @@ export function OpdPrescriptionPage() {
             <button type="button" className={secondary} onClick={() => {
               abortRef.current?.abort();
               stopSpeech();
+              setPreview(null);
               setBusy(false);
               setError('');
               setResult(sampleResult);
@@ -152,9 +184,15 @@ export function OpdPrescriptionPage() {
           {busy && <p className="mt-3 text-sm" role="status">Scanning the full sheet…</p>}
           {error && <p className="mt-3 text-sm font-semibold" role="alert">{error}</p>}
         </section>
-        <figure className="flex flex-col items-center justify-center rounded-2xl bg-[var(--bg-subtle)] p-4">
-          <img className="h-auto max-h-56 max-w-full rounded border border-[var(--border-hairline)] shadow-sm" src={sampleImage} width="165" height="234" alt="Synthetic low-resolution full-page OPD sample" />
-          <figcaption className="mt-2 text-center text-xs text-[var(--ink-muted)]">20 DPI sample · fictional training sheet</figcaption>
+        <figure className="flex min-w-0 flex-col items-center justify-center rounded-2xl bg-[var(--bg-subtle)] p-4">
+          <img className="max-h-64 max-w-full rounded border border-[var(--border-hairline)] object-contain shadow-sm" src={previewSource} alt={previewLabel} />
+          <figcaption className="mt-2 max-w-full break-all text-center text-xs text-[var(--ink-muted)]">
+            {uploaded ? <><span>{uploaded.name}</span><span className="block">Full-Page · No Cropping</span></> : '20 DPI sample · fictional training sheet'}
+          </figcaption>
+          {enhancedPreview && <div className="mt-2 flex flex-wrap justify-center gap-2" aria-label="Sheet preview">
+            <button type="button" className={secondary} aria-pressed={!showEnhanced} onClick={() => setShowEnhanced(false)}>Original</button>
+            <button type="button" className={secondary} aria-pressed={showEnhanced} onClick={() => setShowEnhanced(true)}>Enhanced</button>
+          </div>}
         </figure>
       </div>
 
@@ -172,6 +210,7 @@ export function OpdPrescriptionPage() {
               <tr className="border-t border-[var(--border-hairline)]" key={index}>
                 {row.map((cell, cellIndex) => <td key={cellIndex} className="max-w-[14rem] break-words p-3 align-top">
                   {cellIndex === 7 ? <span className="rounded-md bg-[var(--bg-subtle)] p-1 text-xs font-semibold">{cell}</span> : cell || '—'}
+                  {cellIndex === 1 && result.medicines[index].alternatives?.length ? <CatalogAlternatives items={result.medicines[index].alternatives ?? []} /> : null}
                 </td>)}
               </tr>
             ))}</tbody>
@@ -197,7 +236,7 @@ export function OpdPrescriptionPage() {
           <button type="button" className={secondary} onClick={() => void navigator.clipboard.writeText(shownText).then(() => toast('Copied'), () => toast('Clipboard is unavailable'))}>Copy</button>
           <button type="button" className={secondary} onClick={() => download(exportOpdCsv(result), 'csv')}>.csv</button>
           <button type="button" className={secondary} onClick={() => download(exportOpdXlsx(result), 'xlsx')}>.xlsx</button>
-          <button type="button" className={secondary} onClick={() => download(new Blob([JSON.stringify(result, null, 2)], { type: 'application/json' }), 'json')}>.json</button>
+          <button type="button" className={secondary} onClick={() => download(new Blob([opdReportJson(result)], { type: 'application/json' }), 'json')}>.json</button>
         </div>
         <pre className="max-h-72 overflow-y-auto whitespace-pre-wrap break-words rounded-xl bg-[var(--bg-subtle)] p-4 text-xs">{shownText || 'No readable text.'}</pre>
       </section>}
