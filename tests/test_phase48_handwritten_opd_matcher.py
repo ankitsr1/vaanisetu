@@ -77,6 +77,12 @@ def test_visual_read_is_retained_when_both_reads_are_uncertain():
     assert merge_prescription_reads(visual, "", raster) == visual
 
 
+def test_standalone_rx_symbol_misread_is_not_a_medicine():
+    assert extract_candidate_prescription_lines("R\nRolodex SL\nPavan OSN\nOuset") == [
+        "Rolodex SL", "Pavan OSN", "Ouset",
+    ]
+
+
 def test_handwriting_request_accepts_rgba_and_uses_native_plain_text(monkeypatch):
     import backend.pipeline.document_ai as document_ai
 
