@@ -17,6 +17,7 @@ venv/
 /hf_cache/
 /checkpoints/
 /models/
+/data_local/
 *.safetensors
 *.bin
 *.pt

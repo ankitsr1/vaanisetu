@@ -135,6 +135,9 @@ export const VoiceAgentsPage: React.FC = () => {
     'Ready — run 1-click A/B prompt safety & TRAI compliance verification.',
   );
   const [telephonyProvider, setTelephonyProvider] = useState('browser_webrtc');
+  const [recoveryMode, setRecoveryMode] = useState(false);
+  const [grievanceContact, setGrievanceContact] = useState('');
+  const [recoveryRetention, setRecoveryRetention] = useState(180);
   const [providerOptions, setProviderOptions] = useState<Array<{ id: string; label?: string }>>([]);
   const [liveInsights, setLiveInsights] = useState<{
     totalExecutions: string;
@@ -812,6 +815,21 @@ export const VoiceAgentsPage: React.FC = () => {
             <h2 className="mb-3 text-lg font-extrabold" style={{ color: 'var(--ink-primary)' }}>
               Telephony Providers &amp; Bulk CSV Campaigns
             </h2>
+            <label className="mb-3 flex items-start gap-2 text-sm font-semibold text-[var(--ink-primary)]">
+              <input type="checkbox" className="mt-1" checked={recoveryMode} onChange={(event) => setRecoveryMode(event.target.checked)} />
+              RBI Recovery Mode (Jan 2027 · 08:00–19:00 IST)
+            </label>
+            {recoveryMode && <div className="mb-4 grid gap-2 sm:grid-cols-2">
+              <label className="min-w-0 text-xs font-semibold text-[var(--ink-primary)]">Grievance officer contact
+                <input className="vs-input mt-1" maxLength={240} value={grievanceContact} onChange={(event) => setGrievanceContact(event.target.value)} />
+              </label>
+              <label className="min-w-0 text-xs font-semibold text-[var(--ink-primary)]">Attempt metadata retention (days)
+                <select className="vs-input mt-1" value={recoveryRetention} onChange={(event) => setRecoveryRetention(Number(event.target.value))}>
+                  {[7, 30, 90, 180].map((days) => <option key={days} value={days}>{days}</option>)}
+                </select>
+              </label>
+              <p className="text-xs text-[var(--ink-muted)] sm:col-span-2">Campaign caps are 3 attempts per day and 10 per week per borrower.</p>
+            </div>}
             <div className="mb-4 grid grid-cols-2 gap-2 sm:grid-cols-3">
               {(providerOptions.length > 0
                 ? providerOptions.map((p) => [p.id, p.label || p.id] as const)
@@ -845,7 +863,7 @@ export const VoiceAgentsPage: React.FC = () => {
               className="block cursor-pointer rounded-xl border border-dashed p-4 text-center text-xs font-bold"
               style={{ borderColor: 'var(--brand-saffron)', color: 'var(--ink-secondary)' }}
             >
-              Upload DND-Filtered CSV Contact Batch (TRAI 09:00–21:00 IST Checked)
+              {recoveryMode ? 'Upload recovery CSV contact batch' : 'Upload DND-Filtered CSV Contact Batch (TRAI 09:00–21:00 IST Checked)'}
               <input
                 type="file"
                 accept=".csv,text/csv"
@@ -854,6 +872,10 @@ export const VoiceAgentsPage: React.FC = () => {
                   const file = e.target.files?.[0];
                   e.currentTarget.value = '';
                   if (!file) return;
+                  if (recoveryMode && !grievanceContact.trim()) {
+                    toast('Enter the recovery grievance officer contact first.');
+                    return;
+                  }
                   if (backendStatus === 'live') {
                     void file
                       .text()
@@ -863,6 +885,11 @@ export const VoiceAgentsPage: React.FC = () => {
                           agent_id: selectedAgent.agent_id,
                           provider: telephonyProvider,
                           csv_content: csvText,
+                          ...(recoveryMode ? {
+                            compliance_mode: 'rbi_recovery_2027',
+                            grievance_contact: grievanceContact.trim(),
+                            recovery_metadata_retention_days: recoveryRetention,
+                          } : {}),
                         });
                         const camp = created.campaign || {};
                         const cid = String(camp.campaign_id || '');
@@ -870,7 +897,9 @@ export const VoiceAgentsPage: React.FC = () => {
                           const started = await api.startCampaign(cid);
                           const st = started.campaign || {};
                           const statusStr = String(st.status || 'started');
-                          if (statusStr === 'paused_trai_window') {
+                          if (statusStr === 'paused_rbi_window') {
+                            toast('Campaign paused by the RBI recovery window or borrower contact preferences.');
+                          } else if (statusStr === 'paused_trai_window') {
                             toast(
                               `Campaign ${cid} queued safely — TRAI DND quiet hours (21:00–09:00 IST) active`,
                             );

@@ -1,0 +1,580 @@
+"""Authenticated Exotel and Plivo media streams using the local voice pipeline."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import binascii
+import logging
+import os
+import re
+import secrets
+import threading
+import time
+from collections import OrderedDict
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any, Literal
+from urllib.parse import urlencode, urlsplit
+from xml.etree.ElementTree import Element, SubElement, tostring
+
+import numpy as np
+from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi.responses import PlainTextResponse
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from starlette.websockets import WebSocketState
+
+from backend.agents.agent_store import AgentStore
+from backend.agents.compliance import (
+    GuardrailsConfig,
+    evaluate_turn_guardrails,
+    recovery_opening_disclosure,
+)
+from backend.agents.graph_engine import AgentGraphRunner
+from backend.agents.monitoring_and_workflows import AgentMonitoringService
+from backend.agents.telephony import CampaignManager
+from backend.api.telephony_carrier_auth import (
+    has_trusted_webhook_header,
+    read_carrier_form,
+    verify_plivo_signature,
+)
+from backend.api.ws_session import PipelineRuntime
+from backend.core.hometown_resolver import HometownResolver
+from backend.pipeline.interfaces import VADSegment
+from backend.security.guard import SecurityPolicy, SessionAdmissionGuard, SlidingWindowRateLimiter
+
+logger = logging.getLogger(__name__)
+Provider = Literal["exotel", "plivo"]
+PCM = "audio/x-l16"
+MULAW = "audio/x-mulaw"
+MAX_MESSAGE = 150_000
+EXOTEL_MIN_CHUNK_BYTES = 3200
+EXOTEL_CHUNK_STEP_BYTES = 320
+EXOTEL_MAX_CHUNK_BYTES = 99_840
+MAX_TTS_PCM_BYTES = 24_000 * 2 * 30
+TOKEN_TTL = 90
+MARK = "vaanisetu-turn-"
+
+
+def resample_pcm16_linear(pcm_bytes: bytes, src_rate: int, dst_rate: int) -> bytes:
+    if src_rate <= 0 or dst_rate <= 0:
+        raise ValueError("Sample rates must be positive")
+    aligned = pcm_bytes[: len(pcm_bytes) - len(pcm_bytes) % 2]
+    if src_rate == dst_rate or not aligned:
+        return aligned
+    samples = np.frombuffer(aligned, dtype="<i2")
+    length = max(1, round(samples.size * dst_rate / src_rate))
+    offsets = np.arange(length, dtype=np.float64) * (src_rate / dst_rate)
+    output = np.interp(offsets, np.arange(samples.size), samples)
+    return np.rint(output).astype("<i2").tobytes()
+
+
+def slice_exotel_pcm_frames(pcm: bytes) -> list[bytes]:
+    return [
+        chunk.ljust(
+            max(EXOTEL_MIN_CHUNK_BYTES, len(chunk) + (-len(chunk) % EXOTEL_CHUNK_STEP_BYTES)), b"\0"
+        )
+        for offset in range(0, len(pcm), EXOTEL_MAX_CHUNK_BYTES)
+        if (chunk := pcm[offset : offset + EXOTEL_MAX_CHUNK_BYTES])
+    ]
+
+
+def _decode_mulaw(raw: bytes) -> bytes:
+    values = np.bitwise_not(np.frombuffer(raw, dtype=np.uint8)).astype(np.int32)
+    magnitude = (((values & 15) * 8 + 132) << ((values >> 4) & 7)) - 132
+    return np.where(values & 128, -magnitude, magnitude).astype("<i2").tobytes()
+
+
+def _encode_mulaw(pcm: bytes) -> bytes:
+    values = np.frombuffer(pcm, dtype="<i2").astype(np.int32)
+    magnitude = np.minimum(np.abs(values), 32635) + 132
+    exponent = np.searchsorted([256, 512, 1024, 2048, 4096, 8192, 16384], magnitude, side="right")
+    encoded = np.where(values < 0, 128, 0) | (exponent << 4) | ((magnitude >> (exponent + 3)) & 15)
+    return np.bitwise_not(encoded.astype(np.uint8)).tobytes()
+
+
+class CarrierEvent(BaseModel):
+    model_config = ConfigDict(strict=True, extra="ignore")
+
+    event: str = Field(max_length=30)
+    stream_sid: str = Field(default="", max_length=128)
+    streamId: str = Field(default="", max_length=128)
+    start: dict[str, Any] = Field(default_factory=dict)
+    media: dict[str, Any] = Field(default_factory=dict)
+    dtmf: dict[str, Any] = Field(default_factory=dict)
+    mark: dict[str, str] = Field(default_factory=dict)
+    name: str = Field(default="", max_length=80)
+
+
+@dataclass(frozen=True, slots=True)
+class Ticket:
+    provider: Provider
+    rate: int
+    codec: str
+    agent_id: str
+    borrower: str
+    call_id: str
+    expires: float
+
+
+def _public_base() -> str:
+    raw = os.environ.get("VAANISETU_PUBLIC_TELEPHONY_WSS", "").strip().rstrip("/")
+    try:
+        base = urlsplit(raw)
+    except ValueError as exc:
+        raise HTTPException(503, "Telephony gateway is unavailable") from exc
+    host = base.hostname or ""
+    if (
+        base.scheme != "wss"
+        or not re.fullmatch(r"[a-z](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9-]+)+", host)
+        or host.endswith((".trycloudflare.com", ".local", ".internal", ".localhost"))
+        or base.netloc != host
+        or base.path
+        or base.query
+        or base.fragment
+    ):
+        raise HTTPException(503, "Telephony gateway is unavailable")
+    return raw
+
+
+def _carrier_clear(provider: Provider, stream_id: str) -> dict[str, str]:
+    if provider == "exotel":
+        return {"event": "clear", "stream_sid": stream_id}
+    return {"event": "clearAudio", "streamId": stream_id}
+
+
+def _carrier_audio(ticket: Ticket, stream_id: str, pcm: bytes) -> list[dict[str, object]]:
+    if ticket.provider == "exotel":
+        return [
+            {
+                "event": "media",
+                "stream_sid": stream_id,
+                "media": {"payload": base64.b64encode(frame).decode("ascii")},
+            }
+            for frame in slice_exotel_pcm_frames(pcm)
+        ]
+    audio = _encode_mulaw(pcm) if ticket.codec == MULAW else pcm
+    step = (1 if ticket.codec == MULAW else 2) * ticket.rate // 5
+    return [
+        {
+            "event": "playAudio",
+            "media": {
+                "sampleRate": ticket.rate,
+                "contentType": ticket.codec,
+                "payload": base64.b64encode(audio[i : i + step]).decode("ascii"),
+            },
+        }
+        for i in range(0, len(audio), step)
+    ]
+
+
+def _carrier_mark(provider: Provider, stream_id: str, name: str) -> dict[str, object]:
+    if provider == "exotel":
+        return {"event": "mark", "stream_sid": stream_id, "mark": {"name": name}}
+    return {"event": "checkpoint", "streamId": stream_id, "name": name}
+
+
+def _synthesize(
+    rt: PipelineRuntime, text: str, language: str, rate: int, cancel: threading.Event
+) -> bytes:
+    result = bytearray()
+    for chunk in rt.tts.synthesize_stream(text, tgt_lang=language, cancel_event=cancel):
+        if cancel.is_set() or len(result) >= MAX_TTS_PCM_BYTES:
+            break
+        remaining = MAX_TTS_PCM_BYTES - len(result)
+        audio = resample_pcm16_linear(chunk.pcm16_bytes, chunk.sample_rate, rate)
+        result.extend(audio[:remaining])
+    return bytes(result)
+
+
+async def _serve_call(
+    ws: WebSocket,
+    ticket: Ticket,
+    rt: PipelineRuntime,
+    agent: dict[str, Any],
+    semaphore: asyncio.Semaphore,
+    campaigns: CampaignManager,
+    monitoring: AgentMonitoringService | None,
+    resolver: HometownResolver,
+    transfer_requested: Callable[[], None],
+) -> None:
+    vad = rt.vad_factory()
+    graph = AgentGraphRunner(agent["graph"])
+    config = GuardrailsConfig.model_validate(agent.get("guardrails") or {})
+    language = str(agent.get("default_language") or "hi")
+    recovery = config.compliance_mode == "rbi_recovery_2027"
+    opening_pending = recovery
+    cancel = threading.Event()
+    task: asyncio.Task[None] | None = None
+    stream_id = ""
+    active_mark = ""
+    last_turn = False
+    count = 0
+
+    async def send_turn(segment: VADSegment | None = None) -> None:
+        nonlocal active_mark, count, last_turn
+        async with semaphore:
+            if cancel.is_set():
+                return
+            caller = ""
+            if segment is not None:
+                result = await asyncio.to_thread(
+                    rt.asr.transcribe_pcm16,
+                    segment.pcm16_bytes,
+                    sample_rate=segment.sample_rate,
+                    voiced_duration_sec=segment.voiced_duration_sec,
+                    lang=language,
+                )
+                caller = result.text[:1000].strip()
+                if not caller or cancel.is_set():
+                    return
+            if recovery and segment is None:
+                reply = recovery_opening_disclosure(config)
+                await asyncio.to_thread(graph.step)
+                if language != "en":
+                    target = resolver.resolve(language).language.flores_code
+                    reply = await asyncio.to_thread(rt.mt.translate, reply, "eng_Latn", target)
+                    if not reply.strip():
+                        raise RuntimeError("Recovery opening speech unavailable")
+            else:
+                step = graph.step(caller)
+                reply, _ = evaluate_turn_guardrails(
+                    step.reply_text, config, turn_index=step.turn_count
+                )
+                last_turn = step.should_end or step.turn_count >= config.max_turns
+                if recovery and (
+                    flags := AgentMonitoringService.recovery_turn_flags(step.reply_text, caller)
+                ):
+                    transfer_requested()
+                    if monitoring is not None:
+                        await asyncio.to_thread(
+                            monitoring.record_call_anomaly,
+                            agent_id=ticket.agent_id,
+                            agent_name=str(agent.get("name", "Recovery agent")),
+                            root_cause=", ".join(flags),
+                            severity="high",
+                        )
+                    reply, last_turn = "I will connect you with a human agent.", True
+                    if language != "en":
+                        target = resolver.resolve(language).language.flores_code
+                        reply = await asyncio.to_thread(rt.mt.translate, reply, "eng_Latn", target)
+            audio = await asyncio.to_thread(_synthesize, rt, reply, language, ticket.rate, cancel)
+        if cancel.is_set():
+            last_turn = False
+            return
+        if not audio:
+            raise RuntimeError("Carrier audio unavailable")
+        count += 1
+        active_mark = f"{MARK}{count}"
+        for frame in _carrier_audio(ticket, stream_id, audio):
+            if cancel.is_set():
+                return
+            await ws.send_json(frame)
+        if not cancel.is_set():
+            await ws.send_json(_carrier_mark(ticket.provider, stream_id, active_mark))
+
+    try:
+        while True:
+            if task is not None and task.done():
+                task.result()
+                task = None
+            receive = asyncio.create_task(ws.receive_text())
+            try:
+                while task is not None and not receive.done():
+                    done, _ = await asyncio.wait(
+                        (receive, task), return_when=asyncio.FIRST_COMPLETED, timeout=30
+                    )
+                    if not done:
+                        return
+                    if task in done:
+                        task.result()
+                        task = None
+                raw = await asyncio.wait_for(receive, timeout=30)
+            finally:
+                if not receive.done():
+                    receive.cancel()
+            if len(raw) > MAX_MESSAGE:
+                await ws.close(code=1009)
+                return
+            event = CarrierEvent.model_validate_json(raw)
+            kind = event.event.lower()
+            if kind == "start" and not stream_id:
+                rate_key = "sample_rate" if ticket.provider == "exotel" else "sampleRate"
+                media_format = event.start.get("media_format") or event.start.get("mediaFormat")
+                if isinstance(media_format, dict):
+                    if str(media_format.get(rate_key, ticket.rate)) != str(ticket.rate):
+                        raise ValueError("Unexpected carrier sample rate")
+                    if (
+                        ticket.provider == "plivo"
+                        and media_format.get("encoding", ticket.codec) != ticket.codec
+                    ):
+                        raise ValueError("Unexpected carrier codec")
+                sid = (
+                    event.start.get("stream_sid")
+                    or event.start.get("streamId")
+                    or event.stream_sid
+                    or event.streamId
+                )
+                if not isinstance(sid, str) or not re.fullmatch(r"[A-Za-z\d_-]{1,128}", sid):
+                    return
+                stream_id = sid
+                task = asyncio.create_task(send_turn())
+            elif kind == "stop":
+                return
+            elif not stream_id:
+                if kind != "connected":
+                    return
+            elif kind in {"mark", "playedstream"}:
+                if active_mark and (event.mark.get("name") or event.name) == active_mark:
+                    active_mark = ""
+                    opening_pending = False
+                    if last_turn:
+                        return
+            elif kind == "clear":
+                if not opening_pending:
+                    cancel.set()
+                    vad.reset()
+                    active_mark = ""
+            elif kind == "dtmf" and event.dtmf.get("digit") in ("0", "9"):
+                cancel.set()
+                opted_out = False
+                if event.dtmf["digit"] == "9" and ticket.borrower:
+                    opted_out = await asyncio.to_thread(campaigns.opt_out, ticket.borrower)
+                if event.dtmf["digit"] == "0":
+                    transfer_requested()
+                await ws.send_json(_carrier_clear(ticket.provider, stream_id))
+                if event.dtmf["digit"] == "0":
+                    await ws.close(code=1000, reason="human_transfer")
+                elif opted_out:
+                    await ws.close(code=1000, reason="opt_out")
+                else:
+                    await ws.close(code=1011, reason="opt_out_not_recorded")
+                return
+            elif kind == "media" and not opening_pending:
+                encoded = event.media.get("payload", "")
+                if not isinstance(encoded, str) or not encoded or len(encoded) > 96_000:
+                    continue
+                payload = base64.b64decode(encoded, validate=True)
+                pcm = _decode_mulaw(payload) if ticket.codec == MULAW else payload
+                pcm = resample_pcm16_linear(pcm, ticket.rate, 16_000)
+                if active_mark and not last_turn and pcm:
+                    samples = np.frombuffer(pcm, dtype="<i2").astype(np.int32)
+                    if float(np.mean(np.abs(samples))) > 800:
+                        cancel.set()
+                        active_mark = ""
+                        await ws.send_json(_carrier_clear(ticket.provider, stream_id))
+                for segment in vad.process_frame(pcm):
+                    if task is None and not last_turn:
+                        cancel = threading.Event()
+                        task = asyncio.create_task(send_turn(segment))
+    finally:
+        cancel.set()
+        vad.reset()
+        if task is not None:
+            await asyncio.gather(task, return_exceptions=True)
+
+
+def create_telephony_ws_router(
+    *,
+    runtime_getter: Callable[[], PipelineRuntime] | None = None,
+    agents: AgentStore | None = None,
+    campaigns: CampaignManager | None = None,
+    monitoring: AgentMonitoringService | None = None,
+    semaphore: asyncio.Semaphore | None = None,
+    security: SecurityPolicy | None = None,
+    resolver: HometownResolver | None = None,
+) -> APIRouter:
+    router = APIRouter(prefix="/telephony", tags=["telephony-bridge"])
+    limit = SlidingWindowRateLimiter(max_requests=60, window_seconds=60)
+    guard = SessionAdmissionGuard(max_sessions=16, max_per_ip=4)
+    security = security or SecurityPolicy()
+    semaphore = semaphore or asyncio.Semaphore(1)
+    resolver = resolver or HometownResolver()
+    tickets: OrderedDict[str, Ticket] = OrderedDict()
+    nonces: OrderedDict[str, float] = OrderedDict()
+    transfers: OrderedDict[str, float] = OrderedDict()
+
+    def accept_plivo_nonce(nonce: str) -> bool:
+        now = time.monotonic()
+        while nonces and next(iter(nonces.values())) <= now:
+            nonces.popitem(last=False)
+        if not nonce or nonce in nonces or len(nonces) >= 4096:
+            return False
+        nonces[nonce] = now + 3600
+        return True
+
+    def record_transfer(key: str) -> None:
+        now = time.monotonic()
+        while transfers and (next(iter(transfers.values())) <= now or len(transfers) >= 512):
+            transfers.popitem(last=False)
+        transfers.pop(key, None)
+        transfers[key] = now + 300
+
+    def pop_transfer(key: str) -> bool:
+        return transfers.pop(key, 0) > time.monotonic()
+
+    async def plivo_auth(request: Request) -> dict[str, str]:
+        fields = await read_carrier_form(request)
+        if not has_trusted_webhook_header(request):
+            nonce = verify_plivo_signature(request, "https" + _public_base()[3:], fields)
+            if not accept_plivo_nonce(nonce):
+                raise HTTPException(403, "Carrier authentication required")
+        return fields or dict(request.query_params)
+
+    def issue(
+        request: Request,
+        provider: Provider,
+        rate: int,
+        codec: str,
+        borrower: str,
+        call_id: str,
+    ) -> tuple[str, str]:
+        if not limit.allow(security.extract_client_ip(request)):
+            raise HTTPException(429, "Carrier lookup rate limit exceeded")
+        base = _public_base()
+        agent_id = os.environ.get("VAANISETU_TELEPHONY_AGENT_ID", "agent_bfsi_trai")
+        if not re.fullmatch(r"[A-Za-z0-9_-]{2,80}", agent_id):
+            raise HTTPException(503, "Carrier agent is unavailable")
+        if borrower and not re.fullmatch(r"\+?\d{10,15}", borrower):
+            raise HTTPException(400, "Invalid carrier contact")
+        now = time.monotonic()
+        while tickets and next(iter(tickets.values())).expires <= now:
+            tickets.popitem(last=False)
+        if len(tickets) >= 512:
+            raise HTTPException(503, "Carrier ticket capacity reached")
+        token = secrets.token_urlsafe(24)
+        tickets[token] = Ticket(
+            provider, rate, codec, agent_id, borrower, call_id[:128], now + TOKEN_TTL
+        )
+        return f"{base}/api/v1/telephony/ws/{provider}?" + urlencode({"ticket": token}), token
+
+    @router.get("/exotel/wss-url")
+    async def exotel(request: Request) -> PlainTextResponse:
+        if not has_trusted_webhook_header(request):
+            raise HTTPException(403, "Carrier authentication required")
+        direction = request.query_params.get("Direction", "").lower()
+        contact = request.query_params.get("To" if direction.startswith("outbound") else "From", "")
+        borrower = request.headers.get("X-VaaniSetu-Contact", "") or re.sub(r"[^+0-9]", "", contact)
+        url, _ = issue(
+            request, "exotel", 8000, PCM, borrower, request.query_params.get("CallSid", "")
+        )
+        return PlainTextResponse(url, headers={"Cache-Control": "no-store"})
+
+    @router.get("/exotel/disposition")
+    async def exotel_disposition(request: Request, CallSid: str = "") -> dict[str, bool]:
+        if not has_trusted_webhook_header(request):
+            raise HTTPException(403, "Carrier authentication required")
+        return {"escalate": bool(CallSid) and pop_transfer("exotel:" + CallSid)}
+
+    @router.api_route("/plivo/answer", methods=["GET", "POST"])
+    async def plivo(
+        request: Request, codec: Literal["pcm8", "pcm16", "mulaw"] = "pcm8"
+    ) -> PlainTextResponse:
+        fields = await plivo_auth(request)
+        contact = fields.get(
+            "To" if fields.get("Direction", "").lower() == "outbound" else "From", ""
+        )
+        borrower = (
+            request.headers.get("X-VaaniSetu-Contact", "")
+            if has_trusted_webhook_header(request)
+            else ""
+        )
+        borrower = borrower or re.sub(r"[^+0-9]", "", contact)
+        rate, encoding = {"pcm8": (8000, PCM), "pcm16": (16000, PCM), "mulaw": (8000, MULAW)}[codec]
+        url, token = issue(request, "plivo", rate, encoding, borrower, fields.get("CallUUID", ""))
+        response = Element("Response")
+        stream = SubElement(
+            response,
+            "Stream",
+            bidirectional="true",
+            keepCallAlive="true",
+            contentType=f"{encoding};rate={rate}",
+        )
+        stream.text = url
+        redirect = SubElement(response, "Redirect", method="POST")
+        redirect.text = "https" + _public_base()[3:] + "/api/v1/telephony/plivo/after?ref=" + token
+        return PlainTextResponse(
+            tostring(response, encoding="utf-8"),
+            media_type="application/xml",
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @router.post("/plivo/after")
+    async def plivo_after(request: Request, ref: str = "") -> PlainTextResponse:
+        await plivo_auth(request)
+        response = Element("Response")
+        number = os.environ.get("VAANISETU_PLIVO_HANDOFF_NUMBER", "")
+        if pop_transfer("plivo:" + ref) and re.fullmatch(r"\+\d{10,15}", number):
+            SubElement(SubElement(response, "Dial"), "Number").text = number
+        else:
+            SubElement(response, "Hangup")
+        return PlainTextResponse(
+            tostring(response, encoding="utf-8"),
+            media_type="application/xml",
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @router.websocket("/ws/{provider}")
+    async def websocket(ws: WebSocket, provider: Provider, ticket: str = "") -> None:
+        admission = tickets.get(ticket) if len(ticket) == 32 else None
+        if (
+            admission is None
+            or admission.expires <= time.monotonic()
+            or admission.provider != provider
+            or agents is None
+            or runtime_getter is None
+            or campaigns is None
+        ):
+            await ws.close(code=1008)
+            return
+        if provider == "plivo" and os.environ.get("VAANISETU_PLIVO_AUTH_TOKEN"):
+            if not accept_plivo_nonce(verify_plivo_signature(ws, _public_base())):
+                await ws.close(code=1008)
+                return
+        ip = security.extract_client_ip(ws)
+        if not guard.try_acquire(ip):
+            await ws.close(code=1013)
+            return
+        tickets.pop(ticket)
+        try:
+            agent = await asyncio.to_thread(agents.get_agent, admission.agent_id)
+            if not agent["validation"]["valid"]:
+                await ws.close(code=1008)
+                return
+            config = GuardrailsConfig.model_validate(agent.get("guardrails") or {})
+            if config.compliance_mode == "rbi_recovery_2027" and (
+                not admission.borrower
+                or os.environ.get("VAANISETU_TELEPHONY_CARRIER_RECORDING") != "1"
+            ):
+                await ws.close(code=1008)
+                return
+            rt = await asyncio.to_thread(runtime_getter)
+            await ws.accept()
+            transfer_key = (
+                "plivo:" + ticket if provider == "plivo" else "exotel:" + admission.call_id
+            )
+            async with asyncio.timeout(3600):
+                await _serve_call(
+                    ws,
+                    admission,
+                    rt,
+                    agent,
+                    semaphore,
+                    campaigns,
+                    monitoring,
+                    resolver,
+                    lambda: record_transfer(transfer_key),
+                )
+            if ws.application_state == WebSocketState.CONNECTED:
+                await ws.close(code=1000)
+        except WebSocketDisconnect:
+            logger.debug("Carrier disconnected")
+        except (TimeoutError, KeyError, ValidationError, binascii.Error, ValueError):
+            await ws.close(code=1008)
+        except RuntimeError:
+            logger.exception("Carrier stream failed")
+            await ws.close(code=1011)
+        finally:
+            guard.release(ip)
+
+    return router

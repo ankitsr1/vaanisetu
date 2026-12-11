@@ -16,6 +16,7 @@
     "@fontsource/instrument-serif": "^5.2.8",
     "@fontsource/jetbrains-mono": "^5.2.8",
     "@fontsource/plus-jakarta-sans": "^5.2.8",
+    "fflate": "0.8.4",
     "framer-motion": "^12.4.7",
     "lucide-react": "^0.479.0",
     "react": "^19.0.0",

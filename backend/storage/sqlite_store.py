@@ -130,6 +130,18 @@ class VaaniStateStore:
                         payload_json TEXT NOT NULL,
                         updated_at REAL NOT NULL
                     );
+                    CREATE TABLE IF NOT EXISTS recovery_attempts (
+                        borrower_key TEXT NOT NULL,
+                        day TEXT NOT NULL,
+                        expires_at REAL NOT NULL
+                    );
+                    CREATE INDEX IF NOT EXISTS recovery_borrower_day
+                        ON recovery_attempts(borrower_key, day);
+                    CREATE INDEX IF NOT EXISTS recovery_attempt_expiration
+                        ON recovery_attempts(expires_at);
+                    CREATE TABLE IF NOT EXISTS telephony_opt_outs (
+                        borrower_key TEXT PRIMARY KEY
+                    );
                     CREATE TABLE IF NOT EXISTS clone_profiles (
                         profile_id TEXT PRIMARY KEY,
                         payload_json TEXT NOT NULL,
@@ -338,6 +350,40 @@ class VaaniStateStore:
                 self._close_if_disk(conn)
 
     # --- Campaigns (strictly masked phone rows, 0 raw PII phone numbers) ---
+    def reserve_recovery_attempt(
+        self, borrower_key: str, day: str, week_start: str, week_end: str,
+        now: float, expires_at: float,
+    ) -> bool:
+        with self._lock:
+            conn = self._connect()
+            with conn:
+                conn.execute('BEGIN IMMEDIATE')
+                conn.execute('DELETE FROM recovery_attempts WHERE expires_at <= ?', (now,))
+                daily, weekly = conn.execute(
+                    "SELECT COUNT(CASE WHEN day=? THEN 1 END), COUNT(*) FROM recovery_attempts "
+                    "WHERE borrower_key=? AND day>=? AND day<?",
+                    (day, borrower_key, week_start, week_end),
+                ).fetchone()
+                if daily >= 3 or weekly >= 10:
+                    return False
+                conn.execute(
+                    "INSERT INTO recovery_attempts VALUES (?, ?, ?)",
+                    (borrower_key, day, expires_at),
+                )
+                return True
+
+    def record_telephony_opt_out(self, borrower_key: str) -> None:
+        with self._lock:
+            conn = self._connect()
+            with conn:
+                conn.execute('INSERT OR IGNORE INTO telephony_opt_outs VALUES (?)', (borrower_key,))
+
+    def has_telephony_opt_out(self, borrower_key: str) -> bool:
+        with self._lock:
+            return self._connect().execute(
+                'SELECT 1 FROM telephony_opt_outs WHERE borrower_key=?', (borrower_key,),
+            ).fetchone() is not None
+
     def list_campaigns(self) -> list[dict[str, Any]]:
         with self._lock:
             conn = self._connect()

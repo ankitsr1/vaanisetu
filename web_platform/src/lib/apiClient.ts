@@ -1,4 +1,5 @@
 import { consumeSseStreamCleanly } from './sseCleanReader';
+import type { OpdResult } from './opdPrescription';
 
 export interface SmartFrameAnchor {
   anchor_id: string;
@@ -758,6 +759,15 @@ export class VaaniApiClient {
     );
   }
 
+  async scanOpdPrescription(photo: Blob, signal: AbortSignal): Promise<OpdResult> {
+    return this.requestJson('/v1/documents/opd-prescription', {
+      method: 'POST',
+      headers: { 'Content-Type': photo.type || 'application/octet-stream' },
+      body: photo,
+      signal,
+    }, 60000);
+  }
+
   async listDocumentCategories(
     signal?: AbortSignal,
   ): Promise<{
@@ -866,6 +876,9 @@ export class VaaniApiClient {
     agent_id: string;
     provider: string;
     csv_content: string;
+    compliance_mode?: 'trai_standard' | 'rbi_recovery_2027';
+    grievance_contact?: string;
+    recovery_metadata_retention_days?: number;
   }): Promise<{ campaign: Record<string, unknown> }> {
     return this.requestJson('/api/v1/campaigns', {
       method: 'POST',

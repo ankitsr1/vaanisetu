@@ -430,6 +430,8 @@ def prepare_low_dpi_image(
     scale = min(6.0, max(base_scale, capped_target / max(1, longest)))
     if longest * scale > 1280 and scale > 2.0:
         scale = max(2.0, 1280.0 / max(1, longest))
+    if not enable_auto_crop:
+        scale = min(scale, max(1.0, 1280.0 / max(1, longest)))
     new_w, new_h = int(round(w * scale)), int(round(h * scale))
     if _CV2_AVAILABLE and cv2 is not None:
         upscaled = cv2.resize(work_img, (new_w, new_h), interpolation=cv2.INTER_LANCZOS4)

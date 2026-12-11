@@ -2,6 +2,7 @@ import React, { useRef, useState } from 'react';
 import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import {
   ChevronDown,
+  ClipboardCheck,
   Cpu,
   FileText,
   Glasses,
@@ -30,6 +31,12 @@ const PRODUCT_MENU = [
     title: '5-Pillar Document AI',
     desc: 'Upload IDs, bills, or PDFs · Extract fields, translate & 24 kHz read-aloud',
     Icon: FileText,
+  },
+  {
+    to: '/products/opd-prescription',
+    title: 'OPD Prescription Review',
+    desc: 'Scan a complete handwritten sheet and review Indian medicine candidates',
+    Icon: ClipboardCheck,
   },
   {
     to: '/products/voice-agents',

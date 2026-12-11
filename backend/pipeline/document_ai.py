@@ -2378,6 +2378,7 @@ class DocumentAIProcessor:
         if (
             not unrecoverable_tiny
             and within_budget
+            and not quality.get("full_page_preserved", False)
             and (
                 loop_prevented
                 or (is_low_dpi_or_blur and domain != "picture" and len(out_missing) > 0)
@@ -3241,11 +3242,15 @@ class DocumentAIProcessor:
                         declared_dpi=declared_dpi,
                         enable_auto_crop=force_auto_crop,
                     )
+                    enhancement_options = (
+                        {} if force_auto_crop else {"allow_perspective_dewarp": False}
+                    )
                     if progress_callback is not None:
                         progress_callback(
                             "enhancing",
                             38,
-                            "Auto-cropped card & enhanced low-DPI clarity in RAM...",
+                            "Auto-cropped card & enhanced low-DPI clarity in RAM..."
+                            if force_auto_crop else "Enhancing the full page in RAM...",
                         )
                     if (
                         low_dpi_prep.low_dpi_detected
@@ -3254,13 +3259,17 @@ class DocumentAIProcessor:
                     ):
                         work_im = Image.fromarray(low_dpi_prep.image[:, :, ::-1])
                         try:
-                            enhanced, q_report = enhance_document_image(work_im)
+                            enhanced, q_report = enhance_document_image(
+                                work_im, **enhancement_options,
+                            )
                         finally:
                             work_im.close()
                     else:
-                        enhanced, q_report = enhance_document_image(im)
+                        enhanced, q_report = enhance_document_image(im, **enhancement_options)
 
                     q_dict = q_report.to_dict()
+                    if not force_auto_crop:
+                        q_dict["full_page_preserved"] = True
                     q_dict["auto_cropped"] = low_dpi_prep.was_auto_cropped
                     q_dict["was_auto_cropped"] = low_dpi_prep.was_auto_cropped
                     if low_dpi_prep.low_dpi_detected or low_dpi_prep.quality_note:

@@ -122,6 +122,13 @@ export function isHtmlRouteRequest(pathname) {
 }
 
 export const EXTENDED_ROUTE_META = {
+  "/products/opd-prescription": {
+    title: "Handwritten OPD Prescription Review — VaaniSetu",
+    description: "Review a full handwritten prescription with Indian medicine catalog suggestions and multilingual audio guidance.",
+    canonical: `${SITE_ORIGIN}/products/opd-prescription`,
+    headline: "Handwritten OPD Prescription Review",
+    category: "BusinessApplication",
+  },
   "/use-cases/bfsi": {
     title: "BFSI & Loan Collections Voice AI — VaaniSetu",
     description: "TRAI 09:00-21:00 IST DND guarded vernacular EMI reminders and KYC voice agents at Rs. 0.55/min.",

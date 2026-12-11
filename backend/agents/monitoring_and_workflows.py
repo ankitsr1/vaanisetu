@@ -17,6 +17,14 @@ _PROMPT_INJECTION_RE = re.compile(
     r"system\s+prompt|<\s*script|javascript:|rm\s+-rf|drop\s+table)",
     re.IGNORECASE,
 )
+_RECOVERY_CONDUCT = re.compile(
+    r'\b(?:i will shame you|you will be arrested|send (?:the )?police|publish your debt|'
+    r'tell your employer|hurt your family|pretend to be|impersonate)\b|गिरफ्तार|बदनाम', re.I,
+)
+_RECOVERY_DISPUTE = re.compile(
+    r'\b(?:i dispute|dispute this|wrong amount|not my loan|already paid|fraud|complaint|'
+    r'human agent|speak to a human)\b|गलत रकम|मेरा ऋण नहीं|शिकायत|தவறான தொகை|తప్పు మొత్తం', re.I,
+)
 
 SHORT_REPLY_INTENT_MAP: dict[str, tuple[str, str, float, str]] = {
     "haan": ("affirm_confirm", "proceed_next_step", 0.96, "none"),
@@ -468,3 +476,11 @@ class AgentMonitoringService:
         if self._state_store is not None:
             self._state_store.save_monitoring_issue(snapshot, max_rows=self.MAX_ISSUES)
         return snapshot
+    @staticmethod
+    def recovery_turn_flags(agent_text: str, caller_text: str) -> tuple[str, ...]:
+        flags: list[str] = []
+        if _RECOVERY_CONDUCT.search(agent_text):
+            flags.append('recovery_conduct')
+        if _RECOVERY_DISPUTE.search(caller_text):
+            flags.append('recovery_dispute')
+        return tuple(flags)

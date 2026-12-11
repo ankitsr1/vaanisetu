@@ -122,6 +122,7 @@ def enhance_document_image(
     img: Image.Image,
     *,
     target_min_short_side: int = TARGET_MIN_SHORT_SIDE,
+    allow_perspective_dewarp: bool = True,
 ) -> tuple[Image.Image, ImageQualityReport]:
     """Restore blurred, glared, rotated, or low-DPI scans while protecting Indic matras."""
     enhancements: list[str] = []
@@ -157,10 +158,11 @@ def enhance_document_image(
         import cv2  # noqa: PLC0415
 
         bgr = cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)
-        bgr_dewarped, dewarped = _try_perspective_dewarp(bgr, gray_initial)
-        if dewarped:
-            bgr = bgr_dewarped
-            enhancements.append("perspective_dewarp")
+        if allow_perspective_dewarp:
+            bgr_dewarped, dewarped = _try_perspective_dewarp(bgr, gray_initial)
+            if dewarped:
+                bgr = bgr_dewarped
+                enhancements.append("perspective_dewarp")
 
         h, w = bgr.shape[:2]
         short_side = min(h, w)

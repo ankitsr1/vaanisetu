@@ -40,6 +40,15 @@ function renderAt(path: string) {
 }
 
 describe('VaaniSetu Flagship Multi-Page Web Platform (v2.2.0-web)', () => {
+  it('renders the full-page OPD demo with review fields and audio action', async () => {
+    renderAt('/products/opd-prescription');
+    expect(await screen.findByText(/Full-Page Mode.*No Cropping/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /sample results/i }));
+    expect(screen.getByRole('columnheader', { name: 'Generic salt' })).toBeInTheDocument();
+    expect(screen.getByText(/Missing \/ Unreadable Information/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Explain Prescription Aloud/i })).toBeInTheDocument();
+    expect(document.body.textContent).not.toMatch(/glm-ocr|q8_0|trycloudflare/i);
+  });
   it('renders flagship home with light/dark toggle, 3D toggle, trust strip & Quantum Mind Network badge', async () => {
     const { unmount } = renderAt('/');
     expect(screen.getByText(/Built for All of India/i)).toBeInTheDocument();

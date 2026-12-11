@@ -6,9 +6,9 @@ import csv
 import io
 import re
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictInt, StrictStr
 
 from backend.agents.graph_engine import validate_agent_graph
 from backend.pipeline.document_ai import redact_document_pii
@@ -32,6 +32,36 @@ class GuardrailsConfig(BaseModel):
     calling_window_end_ist: int = Field(default=21, ge=1, le=24)
     require_recording_disclosure: bool = True
     enforce_pii_mask: bool = True
+    compliance_mode: Literal['trai_standard', 'rbi_recovery_2027'] = 'trai_standard'
+    grievance_contact: StrictStr = Field(default='', max_length=240)
+    recovery_metadata_retention_days: StrictInt = Field(default=180, ge=7, le=180)
+
+
+def recovery_opening_disclosure(config: GuardrailsConfig) -> str:
+    return (
+        "You are speaking with an AI assistant. This call is being recorded. "
+        "For a recovery grievance, contact the grievance officer at "
+        f"{config.grievance_contact.strip()}. "
+        "Press zero to speak to a human or nine to opt out."
+    )
+
+
+def current_ist(now: datetime | None = None) -> datetime:
+    if now is None:
+        return datetime.now(IST_TIMEZONE)
+    return now.replace(tzinfo=IST_TIMEZONE) if now.tzinfo is None else now.astimezone(IST_TIMEZONE)
+
+
+def recovery_contact_allowed(now: datetime, row: dict[str, Any]) -> tuple[bool, str]:
+    minute = now.hour * 60 + now.minute
+    for start, end in row['avoid_intervals']:
+        if (start <= minute < end) if start < end else (minute >= start or minute < end):
+            return False, 'Borrower requested no contact at this time'
+    if 480 <= minute < 1140:
+        return True, 'Allowed within RBI recovery window (08:00–19:00 IST)'
+    if row['authorization_reference'] and row['authorized_at'] == now.strftime('%Y-%m-%dT%H:%M'):
+        return True, 'Borrower authorization logged for this contact time'
+    return False, 'Outside RBI recovery window without time-specific borrower authorization'
 
 
 def check_trai_calling_window(
@@ -98,6 +128,11 @@ def validate_agent_publish(agent: dict[str, Any]) -> dict[str, Any]:
         errors.extend(graph_errs)
 
     guardrails = GuardrailsConfig.model_validate(agent.get("guardrails") or {})
+    if (
+        guardrails.compliance_mode == "rbi_recovery_2027"
+        and not guardrails.grievance_contact.strip()
+    ):
+        errors.append('A recovery grievance officer contact is required before publishing.')
     nodes = graph.get("nodes") or []
     all_copy = " ".join(
         [system_prompt]
@@ -191,6 +226,9 @@ def parse_campaign_csv(raw_csv: str, *, max_rows: int = 500) -> list[dict[str, s
                 "target_lang": row.get("target_lang", ""),
                 "dnd_opt_out": row.get("dnd_opt_out", "false"),
                 "context": row.get("context", ""),
+                "avoid_ist": row.get("avoid_ist", ""),
+                "authorized_at": row.get("authorized_at", ""),
+                "authorization_reference": row.get("authorization_reference", ""),
             }
         )
     if not rows:

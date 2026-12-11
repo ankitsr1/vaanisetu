@@ -45,6 +45,7 @@ from backend.pipeline.indic_roll_reconciler import (
     MAX_RECONCILE_SERIAL,
     reconcile_multi_page_serial_records,
 )
+from backend.pipeline.opd_prescription import process_opd_prescription
 from backend.pipeline.register_agent import RegisterToneAdapter
 from backend.security.guard import (
     AdaptiveTokenBucketRateLimiter,
@@ -254,6 +255,31 @@ def create_document_ai_router(
             rate_limiter=doc_rl,
             route_class=route_class,
             rate_detail=f"Document AI rate limit exceeded for route class {route_class}",
+        )
+
+    @router.post('/opd-prescription')
+    async def opd_prescription(request: Request) -> Response:
+        _guard_http(request)
+        if request.headers.get('content-type', '').split(';', 1)[0].lower() not in {
+            'image/jpeg', 'image/png', 'image/webp', 'application/octet-stream',
+        }:
+            raise HTTPException(415, 'Send one JPEG, PNG, or WebP image as the request body.')
+        async with doc_sem:
+            data = bytearray()
+            async for chunk in request.stream():
+                if len(data) + len(chunk) > MAX_DOC_UPLOAD_BYTES:
+                    raise HTTPException(413, 'Prescription image exceeds 15 MiB.')
+                data.extend(chunk)
+            try:
+                async with shared_sem:
+                    result = await asyncio.to_thread(
+                        process_opd_prescription, shared_proc, bytes(data)
+                    )
+            except DocumentValidationError as exc:
+                raise HTTPException(exc.status_code, sanitize_public_error(exc)) from exc
+        return Response(
+            json.dumps(sanitize_public_payload(result.model_dump(mode='json')), ensure_ascii=False),
+            media_type='application/json', headers={'Cache-Control': 'no-store'},
         )
 
     @router.get("/capabilities")

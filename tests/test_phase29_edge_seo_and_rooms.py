@@ -27,6 +27,7 @@ def _node_run(script: str) -> dict[str, Any]:
     kw: dict[str, Any] = {
         "capture_output": True,
         "text": True,
+        "encoding": "utf-8",
         "stdin": subprocess.DEVNULL,
         "timeout": 20,
         "check": False,
@@ -75,7 +76,7 @@ def test_edge_middleware_rewrites_all_10_routes_and_bypasses_static_assets() -> 
         f"const baseHtml = {json.dumps(html_sample)};"
         "const out = {};"
         "const htmlCt = { status: 200, headers: { 'content-type': 'text/html; charset=utf-8' } };"
-        "for (const route of Object.keys(ROUTE_META)) {"
+        "for (const route of [...Object.keys(ROUTE_META), '/products/opd-prescription']) {"
         "  const res = await onRequest({"
         "    request: new Request('https://vaanisetu.pages.dev' + route),"
         "    next: async () => new Response(baseHtml, htmlCt),"
@@ -97,8 +98,9 @@ def test_edge_middleware_rewrites_all_10_routes_and_bypasses_static_assets() -> 
 
     data = _node_run(js_probe)
     routes = data["routes"]
-    assert len(routes) == 11
-    assert len({v["title"] for v in routes.values()}) == 11
+    assert len(routes) == 12
+    assert len({v["title"] for v in routes.values()}) == 12
+    assert routes["/products/opd-prescription"]["canonical"].endswith("/products/opd-prescription")
     assert "Smart AI Frame" in routes["/products/smart-frame"]["title"]
     assert "5-Pillar Document AI Studio" in routes["/products/document-ai"]["title"]
     assert (

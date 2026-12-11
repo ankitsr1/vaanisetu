@@ -7,7 +7,7 @@ Timestamps are omitted intentionally so prompt prefix caches stay warm across tu
 
 | Plane | Modules | Directed Edges | Import Cycles | Status |
 | --- | ---: | ---: | ---: | --- |
-| Python (`backend/`, `harness/`, `scripts/`, `edge_export/`) | 90 | 246 | 0 | ACYCLIC |
+| Python (`backend/`, `harness/`, `scripts/`, `edge_export/`) | 95 | 261 | 0 | ACYCLIC |
 | Dart (`app_mobile_web/lib/`, frozen mobile baseline) | 46 | 118 | 0 | ACYCLIC |
 
 ## Unreferenced Backend Modules
@@ -18,36 +18,36 @@ Timestamps are omitted intentionally so prompt prefix caches stay warm across tu
 
 | Module | Fan-In Callers | Fan-Out Imports |
 | --- | ---: | ---: |
-| `backend.core.hometown_resolver` | 20 | 0 |
-| `backend.pipeline.interfaces` | 20 | 0 |
-| `backend.security.guard` | 17 | 0 |
+| `backend.core.hometown_resolver` | 21 | 0 |
+| `backend.pipeline.interfaces` | 21 | 0 |
+| `backend.security.guard` | 18 | 0 |
 | `backend.pipeline.register_agent` | 12 | 0 |
 | `backend.security.ip_stealth` | 11 | 0 |
 | `backend.storage.sqlite_store` | 10 | 0 |
-| `backend.pipeline.document_ai` | 7 | 12 |
-| `backend.agents.compliance` | 6 | 2 |
+| `backend.pipeline.document_ai` | 8 | 12 |
+| `backend.agents.compliance` | 7 | 2 |
+| `backend.agents.monitoring_and_workflows` | 6 | 1 |
 | `backend.core.model_gateway` | 6 | 2 |
 | `scripts.run_s2s_benchmark` | 6 | 0 |
-| `backend.agents.monitoring_and_workflows` | 5 | 1 |
+| `backend.agents.agent_store` | 5 | 3 |
+| `backend.agents.graph_engine` | 5 | 0 |
 | `backend.api.ws_stream` | 5 | 23 |
 | `backend.pipeline.clause_chunker` | 5 | 0 |
-| `backend.pipeline.doc_clean_extractor` | 5 | 1 |
-| `backend.pipeline.translator` | 5 | 2 |
 
 ## Backend & Tooling Layer Inventory
 
 - **`backend` (1):** `backend`
 - **`backend.agents` (6):** `backend.agents`, `backend.agents.agent_store`, `backend.agents.compliance`, `backend.agents.graph_engine`, `backend.agents.monitoring_and_workflows`, `backend.agents.telephony`
-- **`backend.api` (13):** `backend.api`, `backend.api.audio_translate`, `backend.api.bridge_rooms`, `backend.api.content_studio`, `backend.api.document_ai`, `backend.api.enterprise_voice`, `backend.api.feedback`, `backend.api.pack_catalog`, `backend.api.preferences`, `backend.api.smart_frame`, `backend.api.voice_agents`, `backend.api.ws_session`, `backend.api.ws_stream`
+- **`backend.api` (15):** `backend.api`, `backend.api.audio_translate`, `backend.api.bridge_rooms`, `backend.api.content_studio`, `backend.api.document_ai`, `backend.api.enterprise_voice`, `backend.api.feedback`, `backend.api.pack_catalog`, `backend.api.preferences`, `backend.api.smart_frame`, `backend.api.telephony_carrier_auth`, `backend.api.telephony_ws`, `backend.api.voice_agents`, `backend.api.ws_session`, `backend.api.ws_stream`
 - **`backend.app` (1):** `backend.app`
 - **`backend.core` (4):** `backend.core`, `backend.core.daemon_health`, `backend.core.hometown_resolver`, `backend.core.model_gateway`
 - **`backend.edge` (2):** `backend.edge`, `backend.edge.hardware_router`
-- **`backend.pipeline` (23):** `backend.pipeline`, `backend.pipeline.asr_lid`, `backend.pipeline.audio_ingest`, `backend.pipeline.clause_chunker`, `backend.pipeline.doc_clean_extractor`, `backend.pipeline.doc_id_name_recovery`, `backend.pipeline.doc_spatial_verifier`, `backend.pipeline.document_ai`, `backend.pipeline.image_enhancer`, `backend.pipeline.indian_validators`, `backend.pipeline.indic_roll_reconciler`, `backend.pipeline.interfaces`, `backend.pipeline.local_rtx_profile`, `backend.pipeline.ocr_decision_gate`, `backend.pipeline.punctuator`, `backend.pipeline.register_agent`, `backend.pipeline.smart_frame`, `backend.pipeline.smart_frame_vision_bridge`, `backend.pipeline.tier2_tiling_recovery`, `backend.pipeline.translator`, `backend.pipeline.tts_stream`, `backend.pipeline.vad_endpointing`, `backend.pipeline.visual_retriever`
+- **`backend.pipeline` (25):** `backend.pipeline`, `backend.pipeline.asr_lid`, `backend.pipeline.audio_ingest`, `backend.pipeline.clause_chunker`, `backend.pipeline.doc_clean_extractor`, `backend.pipeline.doc_id_name_recovery`, `backend.pipeline.doc_spatial_verifier`, `backend.pipeline.document_ai`, `backend.pipeline.image_enhancer`, `backend.pipeline.indian_medicine_matcher`, `backend.pipeline.indian_validators`, `backend.pipeline.indic_roll_reconciler`, `backend.pipeline.interfaces`, `backend.pipeline.local_rtx_profile`, `backend.pipeline.ocr_decision_gate`, `backend.pipeline.opd_prescription`, `backend.pipeline.punctuator`, `backend.pipeline.register_agent`, `backend.pipeline.smart_frame`, `backend.pipeline.smart_frame_vision_bridge`, `backend.pipeline.tier2_tiling_recovery`, `backend.pipeline.translator`, `backend.pipeline.tts_stream`, `backend.pipeline.vad_endpointing`, `backend.pipeline.visual_retriever`
 - **`backend.security` (3):** `backend.security`, `backend.security.guard`, `backend.security.ip_stealth`
 - **`backend.storage` (6):** `backend.storage`, `backend.storage.base`, `backend.storage.category_store`, `backend.storage.hf_store`, `backend.storage.r2_store`, `backend.storage.sqlite_store`
 - **`edge_export` (7):** `edge_export`, `edge_export.build_pack_manifest`, `edge_export.distill_vits_recipe`, `edge_export.export_mt_ct2`, `edge_export.run_phase3_suite`, `edge_export.verify_edge_asr`, `edge_export.verify_edge_tts`
 - **`harness` (2):** `harness`, `harness.vaanisetu_eval_harness`
-- **`scripts` (22):** `scripts`, `scripts.audit_ocr_packages`, `scripts.backup_to_gdrive`, `scripts.benchmark_phase2`, `scripts.colab_t4_serve`, `scripts.deploy_hf_zerogpu_space`, `scripts.export_rl_preferences`, `scripts.generate_brand_assets`, `scripts.generate_code_graph`, `scripts.mirror_hf_packs_to_vaanisetu`, `scripts.mt_worker`, `scripts.prepare_demo_audio`, `scripts.publish_packs_to_hf`, `scripts.qr_terminal`, `scripts.run_full_accuracy_benchmarks`, `scripts.run_s2s_benchmark`, `scripts.seed_gcs_models`, `scripts.validate_ocr_decision_indic`, `scripts.verify_all`, `scripts.verify_cloudrun_l4`, `scripts.verify_gpu_services`, `scripts.verify_live_site`
+- **`scripts` (23):** `scripts`, `scripts.audit_ocr_packages`, `scripts.backup_to_gdrive`, `scripts.benchmark_phase2`, `scripts.colab_t4_serve`, `scripts.deploy_hf_zerogpu_space`, `scripts.export_rl_preferences`, `scripts.generate_brand_assets`, `scripts.generate_code_graph`, `scripts.mirror_hf_packs_to_vaanisetu`, `scripts.mt_worker`, `scripts.prepare_demo_audio`, `scripts.publish_packs_to_hf`, `scripts.qr_terminal`, `scripts.run_full_accuracy_benchmarks`, `scripts.run_s2s_benchmark`, `scripts.seed_gcs_models`, `scripts.sync_indian_medicines_db`, `scripts.validate_ocr_decision_indic`, `scripts.verify_all`, `scripts.verify_cloudrun_l4`, `scripts.verify_gpu_services`, `scripts.verify_live_site`
 
 ## Web 3D & Blender `.glb` Optimization Policy
 

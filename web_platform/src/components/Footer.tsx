@@ -42,6 +42,9 @@ export const Footer: React.FC = () => {
               <Link to="/products/document-ai" className="no-underline hover:underline" style={{ color: 'var(--ink-muted)' }}>
                 5-Pillar Document AI
               </Link>
+              <Link to="/products/opd-prescription" className="no-underline hover:underline" style={{ color: 'var(--ink-muted)' }}>
+                OPD Prescription Review
+              </Link>
               <Link to="/products/voice-agents" className="no-underline hover:underline" style={{ color: 'var(--ink-muted)' }}>
                 Voice Agent Studio
               </Link>

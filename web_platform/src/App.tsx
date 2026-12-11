@@ -11,6 +11,9 @@ const SpeechToSpeechPage = lazy(() =>
 const DocumentAiPage = lazy(() =>
   import('./pages/DocumentAiPage').then((m) => ({ default: m.DocumentAiPage })),
 );
+const OpdPrescriptionPage = lazy(() =>
+  import('./pages/OpdPrescriptionPage').then((m) => ({ default: m.OpdPrescriptionPage })),
+);
 const VoiceAgentsPage = lazy(() =>
   import('./pages/VoiceAgentsPage').then((m) => ({ default: m.VoiceAgentsPage })),
 );
@@ -43,6 +46,7 @@ const ROUTE_TITLES: Record<string, string> = {
   '/': 'VaaniSetu (वाणीसेतु) — Sovereign Voice, Document & Agent AI · Quantum Mind Network',
   '/products/speech-to-speech': 'Speech-to-Speech Hub (22 Languages + EN) — VaaniSetu',
   '/products/document-ai': '5-Pillar Document AI Studio — VaaniSetu',
+  '/products/opd-prescription': 'Handwritten OPD Prescription Review — VaaniSetu',
   '/products/voice-agents': 'TRAI-Guarded Voice Agent Studio — VaaniSetu',
   '/products/content-studio': 'Content Studio (Voices · Dubbing · Cloning) — VaaniSetu',
   '/products/edge': 'Offline Edge & 17 Verified Mobile Packs — VaaniSetu',
@@ -85,6 +89,7 @@ export const AppRoutes: React.FC = () => (
           <Route path="/" element={<HomePage />} />
           <Route path="/products/speech-to-speech" element={<SpeechToSpeechPage />} />
           <Route path="/products/document-ai" element={<DocumentAiPage />} />
+          <Route path="/products/opd-prescription" element={<OpdPrescriptionPage />} />
           <Route path="/products/voice-agents" element={<VoiceAgentsPage />} />
           <Route path="/products/content-studio" element={<ContentStudioPage />} />
           <Route path="/products/edge" element={<EdgePacksPage />} />

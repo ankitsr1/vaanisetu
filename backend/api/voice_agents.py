@@ -11,7 +11,7 @@ import time
 import uuid
 from collections import deque
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import Response
@@ -26,6 +26,7 @@ from backend.agents.compliance import (
 from backend.agents.graph_engine import AgentGraphRunner, validate_agent_graph
 from backend.agents.monitoring_and_workflows import AgentMonitoringService
 from backend.agents.telephony import CampaignManager, list_telephony_providers
+from backend.api.telephony_ws import create_telephony_ws_router
 from backend.core.hometown_resolver import HometownResolver
 from backend.core.model_gateway import InferenceGateway
 from backend.security.guard import (
@@ -113,6 +114,9 @@ class CampaignCreateRequest(BaseModel):
     agent_id: str = Field(min_length=2, max_length=80)
     provider: str = Field(default="browser_webrtc", max_length=40)
     csv_content: str = Field(min_length=5, max_length=200_000)
+    compliance_mode: Literal['trai_standard', 'rbi_recovery_2027'] | None = None
+    grievance_contact: str | None = Field(default=None, max_length=240, strict=True)
+    recovery_metadata_retention_days: int | None = Field(default=None, ge=7, le=180, strict=True)
 
 
 class CampaignStartRequest(BaseModel):
@@ -142,6 +146,10 @@ def create_voice_agents_router(
     call_guard = session_guard or SessionAdmissionGuard(
         max_sessions=64, max_per_ip=MAX_WS_PER_IP_DEFAULT
     )
+    router.include_router(create_telephony_ws_router(
+        runtime_getter=gateway.runtime_getter, agents=shared_store, campaigns=shared_campaigns,
+        monitoring=monitoring_service, semaphore=shared_sem, security=shared_sec, resolver=resolver,
+    ))
 
     def _guard(request: Request) -> None:
         shared_sec.enforce_http_guard(request, rate_limiter=shared_rl)
@@ -583,9 +591,24 @@ def create_voice_agents_router(
             raise HTTPException(
                 status_code=404, detail=f"Unknown agent {payload.agent_id}"
             ) from exc
-        guardrails = GuardrailsConfig.model_validate(agent.get("guardrails") or {})
         try:
-            created = shared_campaigns.create_campaign(
+            guardrails = GuardrailsConfig.model_validate(
+                {
+                    **(agent.get("guardrails") or {}),
+                    **payload.model_dump(
+                        include={
+                            "compliance_mode",
+                            "grievance_contact",
+                            "recovery_metadata_retention_days",
+                        },
+                        exclude_none=True,
+                    ),
+                }
+            )
+            if (agent.get('guardrails') or {}).get('compliance_mode') == 'rbi_recovery_2027':
+                guardrails.compliance_mode = 'rbi_recovery_2027'
+            created = await asyncio.to_thread(
+                shared_campaigns.create_campaign,
                 name=payload.name,
                 agent_id=payload.agent_id,
                 provider=payload.provider,
@@ -610,7 +633,12 @@ def create_voice_agents_router(
             except ValueError as exc:
                 raise HTTPException(status_code=400, detail=f"Invalid now_ist_iso: {exc}") from exc
         try:
-            summary = shared_campaigns.start_campaign(campaign_id, now_ist=now_ist)
+            campaign = shared_campaigns.get_executions(campaign_id)
+            if campaign['compliance_mode'] == 'rbi_recovery_2027':
+                now_ist = None
+            summary = await asyncio.to_thread(
+                shared_campaigns.start_campaign, campaign_id, now_ist=now_ist
+            )
         except KeyError as exc:
             raise HTTPException(status_code=404, detail=f"Unknown campaign {campaign_id}") from exc
         return {"campaign": summary}

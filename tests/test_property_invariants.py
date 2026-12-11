@@ -21,6 +21,17 @@ from backend.security.ip_stealth import (  # noqa: E402
 )
 
 
+@given(st.binary(max_size=130_000), st.sampled_from([8000, 16000, 24000]))
+def test_telephony_pcm_is_sample_and_carrier_aligned(payload: bytes, rate: int) -> None:
+    from backend.api.telephony_ws import resample_pcm16_linear, slice_exotel_pcm_frames
+
+    pcm = resample_pcm16_linear(payload, rate, 8000)
+    assert len(pcm) % 2 == 0
+    chunks = slice_exotel_pcm_frames(pcm)
+    assert all(3200 <= len(chunk) <= 99_840 and len(chunk) % 320 == 0 for chunk in chunks)
+    assert b''.join(chunks).startswith(pcm)
+
+
 @given(
     serials=st.lists(st.integers(min_value=1, max_value=600), max_size=80),
     cover_total=st.integers(min_value=1, max_value=600),

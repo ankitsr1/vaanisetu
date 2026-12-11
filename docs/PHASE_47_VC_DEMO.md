@@ -1,0 +1,13 @@
+# VaaniSetu 15-minute investor demo
+
+Open the [VaaniSetu live site](https://vaanisetu.pages.dev/) and stage a synthetic PAN, the 20 DPI OPD sample, a consented test number, and the one-page financial summary. Check the carrier and live backend before the meeting. The sample-result buttons remain available for a walkthrough when the live service is unavailable.
+
+| Time | Route and action | What to say |
+| --- | --- | --- |
+| 0:00–2:30 | Open `/pricing`, set 25,000 minutes per month, and show the assumptions behind the estimate. Open `/developers` and point to the own inference stack. | “Enterprise buyers pay for both the cost per call and the integration that surrounds it. Here is the estimate at your volume. Our own speech and document stack supports both web and contact-center workflows.” |
+| 2:30–6:30 | Upload a blurry synthetic PAN in `/products/document-ai`. Review the extracted fields and open **Verify via Voice Call**. In `/products/voice-agents`, show Recovery Mode, the grievance contact, the campaign attempt caps, and the monitoring view. Use the preconfigured carrier only with the test number. | “The policy can block out-of-hours recovery contact, respect borrower preferences and flag a dispute for a person to take over. The RBI’s amended directions take effect on January 1, 2027.” |
+| 6:30–10:30 | Open `/products/opd-prescription` and scan the complete 20 DPI sample. Compare original OCR against the catalog suggestions, point out an unreadable duration, then play the review summary in Hindi, Tamil or Telugu. Show the sheet and pharmacist notice together. | “The entire sheet stays in view, including margins and follow-up notes. The result puts the handwriting beside the Indian catalog candidate and tells the reviewer what still needs to be checked.” |
+| 10:30–13:30 | Open `/products/smart-frame?pillar=q-ar-nexus`, show Q-Vision and the 6-DoF simulator. Move Yaw, Pitch and Roll and show the offset reticle. If an offline device is staged, run the same prepared phrase in airplane mode. | “The same product family covers web, local speech packs, and a hands-free interface. Here is what the wearer sees as the frame moves.” |
+| 13:30–15:00 | Open `/partners`, show margin inputs and mark each assumption. Present the fundraising ask from the current financial summary and name the next enterprise, carrier and wearable milestones. | “We’re raising to convert enterprise pilots, expand carrier coverage and bring an OEM integration to market. These are the milestones we plan to hit with the round.” |
+
+Use measured results from the live session and label preview results as examples. [RBI amendment release and effective date](https://rbi.org.in/Scripts/BS_PressReleaseDisplay.aspx?prid=63305)

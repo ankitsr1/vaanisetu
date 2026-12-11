@@ -3,20 +3,26 @@
 from __future__ import annotations
 
 import csv
+import hmac
 import io
 import os
+import re
 import threading
 import time
 import uuid
 from abc import ABC, abstractmethod
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from backend.agents.compliance import (
     GuardrailsConfig,
     check_trai_calling_window,
+    current_ist,
     is_dnd_number,
+    normalize_indian_phone,
     parse_campaign_csv,
+    recovery_contact_allowed,
+    recovery_opening_disclosure,
     sanitize_csv_cell,
 )
 from backend.storage.sqlite_store import VaaniStateStore
@@ -153,6 +159,8 @@ class CampaignManager:
     def __init__(self, *, state_store: VaaniStateStore | None = None) -> None:
         self._lock = threading.Lock()
         self._state_store = state_store
+        self._recovery_store = state_store or VaaniStateStore(':memory:')
+        self._contact_key = os.environ.get('VAANISETU_RECOVERY_CONTACT_KEY', '').encode()
         self._campaigns: dict[str, dict[str, Any]] = {}
         if self._state_store is not None:
             for item in self._state_store.list_campaigns():
@@ -160,6 +168,46 @@ class CampaignManager:
                 for row in item.get("executions", []):
                     row.setdefault("phone_raw", row.get("phone_masked", "***"))
                 self._campaigns[item["campaign_id"]] = item
+
+    def _borrower_key(self, phone: str) -> str:
+        return hmac.digest(
+            self._contact_key, normalize_indian_phone(phone).encode(), "sha256"
+        ).hex()
+
+    def opt_out(self, phone: str) -> bool:
+        digits = normalize_indian_phone(phone)
+        if not 10 <= len(digits) <= 15 or (
+            not self._contact_key and not self._recovery_store.is_memory
+        ):
+            return False
+        self._recovery_store.record_telephony_opt_out(self._borrower_key(digits))
+        return True
+
+    @staticmethod
+    def _contact_preferences(row: dict[str, str]) -> dict[str, Any]:
+        intervals: list[tuple[int, int]] = []
+        for interval in filter(None, row['avoid_ist'].split(';')):
+            parts = re.fullmatch(
+                r"([01]\d|2[0-3]):([0-5]\d)-([01]\d|2[0-3]):([0-5]\d)", interval.strip()
+            )
+            if not parts or len(intervals) == 8:
+                raise ValueError(
+                    "Use up to eight borrower avoidance ranges in HH:MM-HH:MM IST format."
+                )
+            h1, m1, h2, m2 = map(int, parts.groups())
+            intervals.append((60 * h1 + m1, 60 * h2 + m2))
+        reference, authorized_at = row['authorization_reference'][:120], row['authorized_at']
+        if reference or authorized_at:
+            if not reference or not re.fullmatch(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}', authorized_at):
+                raise ValueError(
+                    "Borrower authorization requires a reference and an IST date and time."
+                )
+            datetime.fromisoformat(authorized_at)
+        return {
+            "avoid_intervals": intervals,
+            "authorization_reference": reference,
+            "authorized_at": authorized_at,
+        }
 
     def list_campaigns(self) -> list[dict[str, Any]]:
         with self._lock:
@@ -182,6 +230,9 @@ class CampaignManager:
             "status_counts": counts,
             "created_at": campaign["created_at"],
             "trai_window_note": campaign.get("trai_window_note", ""),
+            "compliance_mode": campaign.get("guardrails", {}).get(
+                "compliance_mode", "trai_standard"
+            ),
         }
 
     def create_campaign(
@@ -197,6 +248,11 @@ class CampaignManager:
         if provider_key not in ADAPTER_REGISTRY:
             raise ValueError(f"Unsupported telephony provider {provider!r}")
         parsed_rows = parse_campaign_csv(csv_content)
+        recovery = guardrails.compliance_mode == 'rbi_recovery_2027'
+        if recovery and not guardrails.grievance_contact.strip():
+            raise ValueError('Configure a recovery grievance officer contact first.')
+        if recovery and not self._recovery_store.is_memory and len(self._contact_key) < 32:
+            raise ValueError('Recovery campaign contact key is not configured.')
         cid = f"cmp_{uuid.uuid4().hex[:8]}"
         executions = [
             {
@@ -211,6 +267,7 @@ class CampaignManager:
                 "status": "queued",
                 "reason": "",
                 "call_id": "",
+                **(self._contact_preferences(row) if recovery else {}),
             }
             for idx, row in enumerate(parsed_rows)
         ]
@@ -244,9 +301,11 @@ class CampaignManager:
                 raise KeyError(campaign_id)
             guardrails = GuardrailsConfig.model_validate(campaign["guardrails"])
             adapter = ADAPTER_REGISTRY[campaign["provider"]]
+            recovery = guardrails.compliance_mode == 'rbi_recovery_2027'
+            current = current_ist(now_ist)
 
             window_ok, window_reason = True, "TRAI window check bypassed (disabled in config)"
-            if guardrails.trai_dnd_enabled:
+            if guardrails.trai_dnd_enabled and not recovery:
                 window_ok, window_reason = check_trai_calling_window(
                     now_ist,
                     start_hour=guardrails.calling_window_start_ist,
@@ -266,10 +325,14 @@ class CampaignManager:
                 return paused_summary
 
             campaign["status"] = "in-progress"
+            if recovery:
+                campaign["trai_window_note"] = (
+                    "RBI recovery window and borrower preferences checked per call"
+                )
             for row in campaign["executions"]:
-                if row["status"] not in {"queued", "window_blocked"}:
+                if row["status"] not in {"queued", "window_blocked", "attempt_cap_blocked"}:
                     continue
-                if guardrails.trai_dnd_enabled:
+                if guardrails.trai_dnd_enabled or recovery:
                     blocked, dnd_reason = is_dnd_number(
                         row["phone_raw"], dnd_opt_out=row["dnd_opt_out"]
                     )
@@ -277,20 +340,52 @@ class CampaignManager:
                         row["status"] = "dnd_blocked"
                         row["reason"] = dnd_reason
                         continue
+                contact = self._borrower_key(row['phone_raw'])
+                if self._recovery_store.has_telephony_opt_out(contact):
+                    row.update(status='dnd_blocked', reason='Borrower opted out during a call')
+                    continue
+                metadata = None
+                if recovery:
+                    allowed, reason = recovery_contact_allowed(current, row)
+                    if not allowed:
+                        row.update(status='window_blocked', reason=reason)
+                        continue
+                    today = current.date()
+                    monday = today - timedelta(days=today.weekday())
+                    if not self._recovery_store.reserve_recovery_attempt(
+                        contact,
+                        today.isoformat(),
+                        monday.isoformat(),
+                        (monday + timedelta(days=7)).isoformat(),
+                        current.timestamp(),
+                        (
+                            current + timedelta(days=guardrails.recovery_metadata_retention_days)
+                        ).timestamp(),
+                    ):
+                        row.update(
+                            status="attempt_cap_blocked", reason="Borrower attempt cap reached"
+                        )
+                        continue
+                    metadata = {'opening_disclosure': recovery_opening_disclosure(guardrails)}
                 row["status"] = "initiated"
                 res = adapter.dial(
                     recipient=row["phone_raw"],
                     agent_id=campaign["agent_id"],
                     language=row["target_lang"] or "hi",
+                    metadata=metadata,
                 )
                 row["status"] = res["status"]
                 row["call_id"] = res["call_id"]
                 row["reason"] = res["mode"]
 
-            campaign["status"] = "completed"
+            campaign["status"] = (
+                'paused_rbi_window' if recovery and all(
+                    row['status'] == 'window_blocked' for row in campaign['executions']
+                ) else 'completed'
+            )
             summary = self._summary(campaign)
-        if self._state_store is not None:
-            self._state_store.save_campaign(campaign)
+            if self._state_store is not None:
+                self._state_store.save_campaign(campaign)
         return summary
 
     def stop_campaign(self, campaign_id: str) -> dict[str, Any]:
@@ -313,7 +408,7 @@ class CampaignManager:
             if campaign is None:
                 raise KeyError(campaign_id)
             safe_rows = [
-                {k: v for k, v in row.items() if k != "phone_raw"}
+                {k: v for k, v in row.items() if k not in {'phone_raw', 'authorization_reference'}}
                 for row in campaign["executions"]
             ]
             return {**self._summary(campaign), "executions": safe_rows}

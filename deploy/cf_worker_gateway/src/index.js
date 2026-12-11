@@ -152,6 +152,7 @@ export default {
   async fetch(request, env) {
     const reqUrl = new URL(request.url);
     const reqMethod = (request.method || "GET").toUpperCase();
+    const isCarrier = reqUrl.pathname.startsWith("/api/v1/telephony/");
     if (!ALLOWED_HTTP_METHODS.has(reqMethod)) {
       return jsonResponse({ error: "Method Not Allowed" }, 405, request);
     }
@@ -247,6 +248,7 @@ export default {
 
     const shouldFailover =
       Boolean(fallbackBase) &&
+      !(isCarrier && upstreamBase) &&
       (!upstreamResp || FAILOVER_HTTP_STATUSES.has(upstreamResp.status));
 
     if (shouldFailover && (!hasBody || clonedForFailover !== null || !upstreamBase)) {
