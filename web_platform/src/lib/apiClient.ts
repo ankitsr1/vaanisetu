@@ -1,5 +1,5 @@
 import { consumeSseStreamCleanly } from './sseCleanReader';
-import type { OpdResult } from './opdPrescription';
+import type { OpdResult, OpdReview } from './opdPrescription';
 
 export interface SmartFrameAnchor {
   anchor_id: string;
@@ -766,6 +766,15 @@ export class VaaniApiClient {
       body: photo,
       signal,
     }, 60000);
+  }
+
+  async reviewOpdLines(lines: string[], signal: AbortSignal): Promise<OpdReview> {
+    return this.requestJson('/v1/documents/opd-prescription/review', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ lines }),
+      signal,
+    }, 10000);
   }
 
   async listDocumentCategories(

@@ -9,7 +9,9 @@ from typing import Any
 
 from fastapi import Request
 
+_RX_MODELS = r"(?:qwen(?:3(?:\.5)?|2\.5)(?:[-_]?vl)?|gemma\d*)(?::[\w.-]+)?"
 FORBIDDEN_PUBLIC_LEAK_RE = re.compile(
+    _RX_MODELS + r"|"
     r"rtx\s*4060|\brtx\b|rtx_cuda|local_rtx_8gb|glm[-_]?ocr|q8_0|rapidocr|indicconformer|"
     r"indictrans2|silero|gtcrn|ctranslate2|\bct2\b|rf[-_]?detr|d[-_]?fine|smolvlm|"
     r"pymupdf|cudaexecutionprovider|vram_gb|\bmithi\b|sherpa|kokoro|piper|ollama|huggingface\.co|"
@@ -85,6 +87,7 @@ PUBLIC_MODEL_CATALOG: tuple[dict[str, Any], ...] = (
 )
 
 _TEXT_REPLACEMENTS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(_RX_MODELS, re.IGNORECASE), "Vaani-Rx™ Vision"),
     (
         re.compile(r"https?://huggingface\.co/[^\s\"'<>]+", re.IGNORECASE),
         "https://vaanisetu.pages.dev/products/edge",
@@ -188,6 +191,8 @@ def map_public_engine_label(raw_engine: str) -> str:
     """Map internal OCR/VLM engine identifiers to branded VaaniSetu product names."""
     val = (raw_engine or "").strip()
     low = val.lower()
+    if re.search(_RX_MODELS, low):
+        return "Vaani-Rx™ Vision"
     if any(
         tok in low
         for tok in ("pymupdf", "pypdf", "python_docx", "openpyxl", "python_pptx", "stage0")

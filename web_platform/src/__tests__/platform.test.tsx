@@ -13,7 +13,7 @@ import {
   isAbortError,
   validateBackendUrl,
 } from '../lib/apiClient';
-import { sampleResult } from '../lib/opdPrescription';
+import { confirmMedicine, opdExportRows, opdReportJson, prescriptionSpeech, sampleResult } from '../lib/opdPrescription';
 import { LANGUAGES_23, formatDropdownLanguageLabel, getLanguageMeta, resolveHometownOrPin } from '../data/languages';
 import {
   DOC_SAMPLES,
@@ -70,22 +70,59 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.2.0-web)', () => {
         ] }],
     });
     const { unmount } = renderAt('/products/opd-prescription');
+    const review = vi.spyOn(VaaniApiClient.prototype, 'reviewOpdLines').mockResolvedValue({
+      medicines: [sampleResult.medicines[1]], missing_fields: ['medicine_1_duration'],
+      patient_voice_summary: 'One edited line to review.',
+    });
     try {
       const input = await screen.findByLabelText('Upload complete prescription sheet');
       fireEvent.change(input, { target: { files: [new File(['image'], 'my-sheet.jpg', { type: 'image/jpeg' })] } });
       expect(screen.getByRole('img', { name: 'Uploaded full sheet' })).toHaveAttribute('src', 'blob:uploaded-opd');
       expect(screen.getByText('my-sheet.jpg')).toBeInTheDocument();
-      fireEvent.click(await screen.findByText(/Other catalog candidates/i));
-      expect(screen.getByText('Emeset Injection')).toBeVisible();
+      expect(await screen.findByText('Emeset Injection')).toBeVisible();
+      fireEvent.change(screen.getByLabelText('Audio language'), { target: { value: 'en' } });
+      expect(screen.getByText(/Ondansetron/)).toBeVisible();
+      fireEvent.click(screen.getByRole('button', { name: 'Confirm Emeset Injection on line 1' }));
+      expect(screen.getByText('Reviewer confirmed')).toBeVisible();
+      fireEvent.click(screen.getByRole('button', { name: 'Clean Text' }));
+      expect(screen.getByText(/Edited transcription.*Emeset Injection.*Original scan/)).toBeVisible();
+      fireEvent.click(screen.getByRole('button', { name: 'Restore scan' }));
       fireEvent.click(screen.getByRole('button', { name: 'Enhanced' }));
       expect(screen.getByRole('img', { name: 'Enhanced full sheet' })).toHaveAttribute('src', 'data:image/jpeg;base64,YWJj');
+      fireEvent.click(screen.getByRole('button', { name: 'Edit medicine lines' }));
+      fireEvent.change(screen.getByLabelText('One medicine per line'), { target: { value: 'Pan D OD' } });
+      fireEvent.click(screen.getByRole('button', { name: 'Check edited lines' }));
+      expect(await screen.findByText('One edited line to review.')).toBeVisible();
+      expect(review).toHaveBeenCalledWith(['Pan D OD'], expect.any(AbortSignal));
+      expect(scan).toHaveBeenCalledTimes(1);
+      fireEvent.click(screen.getByRole('button', { name: 'Restore scan' }));
+      expect(screen.getByText("its' onset")).toBeInTheDocument();
     } finally {
+      review.mockRestore();
       unmount();
       fetchSpy.mockRestore();
       scan.mockRestore();
       vi.unstubAllGlobals();
     }
     expect(revokeUrl).toHaveBeenCalledWith('blob:uploaded-opd');
+  });
+  it('labels manually edited lines and preserves the source in spreadsheet exports', () => {
+    const rows = opdExportRows({ ...sampleResult, original_medicine_lines: ['Unclear name'] });
+    expect(rows[0][0]).toBe('Edited transcription');
+    expect(rows.flat()).toContain('Unclear name');
+    expect(rows.flat()).toContain(sampleResult.clinical_safety_notice);
+  });
+  it('keeps OPD confirmations in every export and speaks only selected names', () => {
+    const confirmed = confirmMedicine(sampleResult, 0, {
+      brand: 'Example A', generic_salt: 'Example salt', dosage_form: 'Tablet', similarity: 0.66,
+    });
+    expect(opdExportRows(confirmed)[1]).toContain('Reviewer confirmed');
+    expect(opdExportRows(confirmed)[1]).toContain('Example A');
+    expect(JSON.parse(opdReportJson(confirmed)).clean_text).toContain('Example A');
+    for (const lang of ['hi', 'ta', 'te', 'en']) {
+      expect(prescriptionSpeech(confirmed, lang)).toContain('Example A');
+      expect(prescriptionSpeech(confirmed, lang)).not.toContain('Pan-D');
+    }
   });
   it('renders flagship home with light/dark toggle, 3D toggle, trust strip & Quantum Mind Network badge', async () => {
     const { unmount } = renderAt('/');

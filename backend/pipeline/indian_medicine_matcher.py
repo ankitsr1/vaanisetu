@@ -12,6 +12,7 @@ from collections import Counter, defaultdict
 from contextlib import closing
 from dataclasses import dataclass
 from difflib import SequenceMatcher
+from functools import lru_cache
 from itertools import chain
 from pathlib import Path
 from typing import Literal
@@ -23,12 +24,12 @@ CORE_PATH = ROOT / "backend/data/indian_medicines_core.json.gz"
 DB_PATH = ROOT / "data_local/indian_medicines_254k.sqlite"
 FORM = re.compile(
     r"^\s*(tab(?:let)?|cap(?:sule)?|syp|syrup|inj(?:ection)?|drops?|gel|cream|ointment|susp)"
-    r"\.?(?:\s+|$)",
+    r"(?:[.:-]\s*|\s+|$)",
     re.I,
 )
 _INJECTION_OCR = re.compile(r"^\s*(?:its['’]|in['’]|1nj\.?)\s+", re.I)
 _SUFFIXES = frozenset("d dsr sp sr cr er xr mr cv lc gp duo plus forte xt".split())
-_SUFFIX_REPAIR = dict.fromkeys(("osn", "osr", "0sr", "dsk", "d5r", "cdsr"), "dsr") | {
+_SUFFIX_REPAIR = dict.fromkeys(("osn", "osr", "0sr", "dsk", "dsn", "d5r", "cdsr"), "dsr") | {
     "5p": "sp",
     "5r": "sr",
 }
@@ -53,9 +54,12 @@ SCHEDULES = {
     "pc": "after meals",
     "stat": "immediately",
 }
-SCHEDULE = re.compile(r"(?<!\w)([01]-[01]-[01]|" + "|".join(SCHEDULES) + r")(?!\w)", re.I)
+SCHEDULE = re.compile(r"(?<![\w/-])(\d-\d-\d|" + "|".join(SCHEDULES) + r")(?![\w/-])", re.I)
 DURATION = re.compile(r"\b(?:x\s*)?\d{1,3}\s*(?:days?|d|weeks?|wks?|months?)\b", re.I)
-STRENGTH = re.compile(r"(?<!\w)(\d+(?:\.\d+)?)\s*(mcg|mg|gm|g|ml|iu|%)?(?!\w)", re.I)
+STRENGTH = re.compile(
+    r"(?<!\w)(\d+(?:\.\d+)?)(?:\s*((?:mcg|mg|gm|g|ml|iu|%)"
+    r"(?:\s*/\s*(?:\d+(?:\.\d+)?\s*)?ml)?))?(?!\w)", re.I
+)
 
 
 def normalize_name(value: str) -> str:
@@ -70,8 +74,20 @@ def phonetic_name(name: str) -> str:
     return re.sub(r"([^\W\d_])\1+", r"\1", folded)
 
 
+def consonant_skeleton(text: str) -> str:
+    letters = re.sub("[^a-z]", "", text.casefold()).replace("ph", "f").replace("c", "k")
+    return re.sub(r"(.)\1+", r"\1", re.sub("[aeiouy]", "", letters))
+
+
+def brand_skeleton(name: str) -> str:
+    return consonant_skeleton(name.partition(" ")[0])
+
+
 def _strengths(value: str) -> tuple[tuple[str, str], ...]:
-    return tuple((n, unit.casefold().replace("gm", "g")) for n, unit in STRENGTH.findall(value))
+    return tuple(
+        (n, "".join(unit.casefold().split()).replace("gm", "g"))
+        for n, unit in STRENGTH.findall(value)
+    )
 
 
 def catalog_lookup_key(name: str) -> tuple[str, str]:
@@ -164,6 +180,8 @@ class MatchedPrescriptionMedicine(BaseModel):
     match_status: Literal["catalog_exact", "fuzzy_corrected", "needs_review"]
     catalog_source: Literal["full_254k_sqlite", "core_indian_pharma", "none"]
     alternatives: list[MedicineCandidate] = Field(default_factory=list, max_length=3)
+    top_candidate: MedicineCandidate | None = None
+    visual_rerank_verified: bool = False
 
 
 class IndianMedicineCatalog:
@@ -175,6 +193,7 @@ class IndianMedicineCatalog:
         self._core: list[CatalogEntry] = []
         self._grams: dict[str, list[int]] = defaultdict(list)
         self._suffixes: dict[str, list[int]] = defaultdict(list)
+        self._skeletons: dict[str, list[int]] = defaultdict(list)
         with gzip.open(core_path, "rt", encoding="utf-8") as source:
             for row in json.load(source):
                 entry = normalize_catalog_entry(CatalogEntry(**row))
@@ -185,13 +204,36 @@ class IndianMedicineCatalog:
                 index = len(self._core)
                 self._core.append(entry)
                 stem, suffix = _brand_parts(normalized)
+                self._skeletons[brand_skeleton(stem)].append(index)
                 for gram in sorted(_trigrams(phonetic_name(stem))):
                     self._grams[gram].append(index)
                 if suffix:
                     self._suffixes[suffix].append(index)
 
+    def _generic_name(self, name: str, form: str) -> str:
+        if not self._db.is_file() or len(name) < 4:
+            return ""
+        try:
+            with closing(
+                sqlite3.connect(self._db.resolve().as_uri() + "?mode=ro", uri=True, timeout=0.05)
+            ) as conn:
+                rows = conn.execute(
+                    "SELECT name,form FROM medicine_generic WHERE key=? LIMIT 16", (name,)
+                )
+                return next((n for n, f in rows if not form or _form_family(f) == form), "")
+        except sqlite3.Error:
+            return ""  # Older installations lack the optional ingredient index.
+
+    def has_core_name(self, line: str) -> bool:
+        body = SCHEDULE.sub(" ", DURATION.sub(" ", FORM.sub("", line[:500])))
+        return normalize_name(body) in self._exact
+
     def _core_candidates(self, stem: str, suffix: str) -> list[CatalogEntry]:
         scores: Counter[int] = Counter()
+        skeleton = brand_skeleton(stem)
+        if len(skeleton) >= 3:
+            for index in self._skeletons.get(skeleton, ())[:64]:
+                scores[index] += 8
         grams = sorted(
             _trigrams(phonetic_name(stem)),
             key=lambda gram: (len(self._grams[gram]) if gram in self._grams else 0, gram),
@@ -222,6 +264,16 @@ class IndianMedicineCatalog:
                     "WHERE normalized=? AND active=1 LIMIT 32",
                     (name,),
                 ).fetchall()
+                skeleton = brand_skeleton(stem)
+                related = []
+                if not rows and len(skeleton) >= 3 and conn.execute(
+                    "SELECT 1 FROM sqlite_master WHERE name='medicine_skeleton'"
+                ).fetchone():
+                    related = conn.execute(
+                        "SELECT m.brand,m.salt,m.form,m.manufacturer FROM medicine_skeleton s "
+                        "JOIN medicines m ON m.rowid=s.id WHERE s.key=? AND m.active=1 LIMIT 24",
+                        (skeleton,),
+                    ).fetchall()
                 if not rows and (slices or short_slices):
                     # Limit work as well as output when a common trigram matches many rows.
                     remaining_ops = 48
@@ -244,11 +296,16 @@ class IndianMedicineCatalog:
                         ).fetchall()
                         if rows:
                             break
-            return [normalize_catalog_entry(CatalogEntry(*row)) for row in rows]
+            return [normalize_catalog_entry(CatalogEntry(*row)) for row in rows + related]
         except sqlite3.Error:
             return []
 
     def match_line(self, raw_line: str) -> MatchedPrescriptionMedicine:
+        return self.rank_line(raw_line)[0]
+
+    def rank_line(
+        self, raw_line: str,
+    ) -> tuple[MatchedPrescriptionMedicine, list[MedicineCandidate]]:
         raw = raw_line.strip()[:500]
         form = FORM.match(raw)
         blurred_injection = _INJECTION_OCR.match(raw)
@@ -256,19 +313,34 @@ class IndianMedicineCatalog:
         body = raw[prefix.end() :] if prefix else raw
         written_form = _form_family(form[1]) if form else ""
         wanted_form = "injection" if blurred_injection else written_form
-        duration = DURATION.search(body)
-        schedules = list(dict.fromkeys(hit.group().lower() for hit in SCHEDULE.finditer(body)))
-        cleaned = SCHEDULE.sub(" ", DURATION.sub(" ", body)).strip(" .,:;-\t")
+        # A second dose belongs to the course, not to a second product or a compound.
+        first_step = re.split(r"\bfollowed\s*by\b", body, maxsplit=1, flags=re.I)[0]
+        duration = DURATION.search(first_step)
+        schedule_tokens = (hit.group().lower() for hit in SCHEDULE.finditer(first_step))
+        schedules = list(dict.fromkeys(schedule_tokens))
+        cleaned = SCHEDULE.sub(" ", DURATION.sub(" ", first_step)).strip(" .,:;-_\t")
+        cleaned = re.sub(r"\s+(?:i\.?\s*[vm]\b|day\s*\d).*", "", cleaned, flags=re.I)
         first, separator, last = cleaned.rpartition(" ")
         repaired = _SUFFIX_REPAIR.get(last.casefold()) if separator else None
         if repaired:
             cleaned = first + " " + repaired
+        # A stray number or short fragment before a damaged brand is not a dose.
+        # Use the remaining text for review suggestions only.
+        uncertain_prefix = re.match(r"^\d+\s+(?!mcg\b)(?=[a-z]{3})", cleaned, re.I)
+        if repaired and not prefix:
+            fragment = re.match(r"^\w{1,3}\s+(?=[a-z]{3})", cleaned, re.I)
+            uncertain_prefix = fragment or uncertain_prefix
+        if uncertain_prefix:
+            cleaned = cleaned[uncertain_prefix.end():]
         name = normalize_name(cleaned)
         stem, suffix = _brand_parts(name)
-        strengths = _strengths(name)
+        strengths = _strengths(re.sub(r"(?<=[a-z])(?=\d)", " ", cleaned, flags=re.I))
         folded = phonetic_name(stem)
+        skeleton = brand_skeleton(stem)
         leads = _OCR_REVIEW_LEADS.get(name, ()) if name != "onset" or blurred_injection else ()
-        if leads:
+        if name in {"unreadable", "illegible", "unknown"} or len(name) < 3:
+            core, db = [], []
+        elif leads:
             core = [entry for lead in leads for entry in self._exact.get(lead, ())]
             db = []
         else:
@@ -317,16 +389,25 @@ class IndianMedicineCatalog:
                 )
             )
             unresolved_suffix = suffix != target_suffix and (suffix or not strengths)
+            if len(skeleton) >= 3 and skeleton == brand_skeleton(target_stem):
+                score = max(score, 0.78 if suffix or wanted_form else 0.72)
             if not strengths_align or not same_form or unresolved_suffix:
                 score = min(score, 0.64)
-            if leads or blurred_injection or repaired:
+            if repaired and target_suffix != suffix:
+                continue
+            if uncertain_prefix and not repaired and score < 0.75:
+                continue
+            if leads or blurred_injection or repaired or uncertain_prefix:
                 score = min(score, 0.59)
-            if not leads and score < 0.52:
+            if not leads and score < 0.45:
                 continue
             ranked.setdefault(
                 (target, normalize_name(entry.salt), entry.form), (score, entry, source)
             )
-        scores = sorted(ranked.values(), key=lambda item: (-item[0], item[1].brand))
+        ingredient = self._generic_name(STRENGTH.sub("", cleaned).strip().lower(), wanted_form)
+        scores = [] if ingredient else sorted(
+            ranked.values(), key=lambda item: (-item[0], item[1].brand)
+        )
         hit = scores[0] if scores else None
         unique = hit is not None and (len(scores) == 1 or hit[0] - scores[1][0] >= 0.09)
         unwritten_route = (
@@ -335,16 +416,23 @@ class IndianMedicineCatalog:
             and _form_family(hit[1].form) == "injection"
             and name != normalize_name(hit[1].brand)
         )
-        alternatives = [
+        pool = [
             MedicineCandidate(
                 brand=e.brand, generic_salt=e.salt, dosage_form=e.form, similarity=round(score, 3)
             )
-            for score, e, _ in scores[:3]
+            for score, e, _ in scores[:10]
         ]
+        alternatives = pool[:3]
+        # Unitless numbers can be counts, dates, vital signs or OCR artifacts. Retain
+        # one only when the corresponding number occurs in a supported brand name.
+        supported_numbers = set()
+        if hit and unique and hit[0] >= 0.81 and not unwritten_route:
+            supported_numbers = {n for n, _ in _strengths(normalize_name(hit[1].brand))}
         common = {
+            "top_candidate": pool[0] if pool else None,
             "raw_line": raw,
             "dosage_form": written_form.title(),
-            "strength": " + ".join(n + u for n, u in strengths),
+            "strength": " + ".join(n + u for n, u in strengths if u or n in supported_numbers),
             "frequency": ", ".join(
                 f"{s.upper()} ({SCHEDULES[s]})" if s in SCHEDULES else s for s in schedules
             ),
@@ -353,11 +441,12 @@ class IndianMedicineCatalog:
         if hit is None or not unique or hit[0] < 0.81 or unwritten_route:
             return MatchedPrescriptionMedicine(
                 **common,
+                generic_salt=ingredient,
                 confidence=round(hit[0], 3) if hit else 0.0,
                 match_status="needs_review",
-                catalog_source=hit[2] if hit else "none",
+                catalog_source=hit[2] if hit else ("full_254k_sqlite" if ingredient else "none"),
                 alternatives=alternatives,
-            )
+            ), pool
         score, entry, source = hit
         return MatchedPrescriptionMedicine(
             **common,
@@ -367,4 +456,9 @@ class IndianMedicineCatalog:
             catalog_source=source,
             match_status="catalog_exact" if score == 1 else "fuzzy_corrected",
             alternatives=alternatives if score != 1 else [],
-        )
+        ), pool
+
+
+@lru_cache(maxsize=1)
+def medicine_catalog() -> IndianMedicineCatalog:
+    return IndianMedicineCatalog()

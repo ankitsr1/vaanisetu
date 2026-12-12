@@ -3,12 +3,15 @@ import { ClipboardCheck, FileImage, ScanLine, Volume2 } from 'lucide-react';
 import { usePlatform } from '../context/usePlatform';
 import { formatDropdownLanguageLabel, LANGUAGES_23 } from '../data/languages';
 import { HttpStatusError } from '../lib/apiClient';
-import { exportOpdCsv, exportOpdXlsx, medicineHeaders, medicineRows, opdReportJson, sampleImage, sampleResult } from '../lib/opdPrescription';
-import type { MedicineCandidate, OpdResult } from '../lib/opdPrescription';
+import {
+  confirmedLine, confirmMedicine, exportOpdCsv, exportOpdXlsx, medicineHeaders, medicineRows,
+  missingSummary, opdReportJson, prescriptionSpeech, reviewerSummary, sampleImage, sampleResult,
+} from '../lib/opdPrescription';
+import type { MedicineCandidate, OpdMedicine, OpdResult } from '../lib/opdPrescription';
 
 type View = 'Clean Text' | 'Key-Value' | 'JSON';
 const VIEWS: View[] = ['Clean Text', 'Key-Value', 'JSON'];
-const SUPPORTED_IMAGES = ['image/png', 'image/jpeg', 'image/webp'];
+const SUPPORTED_IMAGES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/bmp', 'image/x-ms-bmp'];
 const primary = 'inline-flex min-h-11 items-center justify-center gap-2 rounded-xl bg-[var(--ink-primary)] px-4 py-2 text-sm font-bold text-[var(--bg-canvas)] disabled:opacity-50';
 const secondary = 'inline-flex min-h-10 items-center justify-center gap-2 rounded-xl border border-[var(--border-hairline)] px-3 py-2 text-sm font-semibold text-[var(--ink-primary)] disabled:opacity-50';
 const fieldLabel = (key: string) => key.replace(/_/g, ' ');
@@ -22,21 +25,32 @@ function download(content: Blob, extension: string) {
   setTimeout(() => URL.revokeObjectURL(href), 1000);
 }
 
-function CatalogAlternatives({ items }: { items: MedicineCandidate[] }) {
-  return <details className="mt-2 text-xs text-[var(--ink-secondary)]">
-    <summary className="cursor-pointer font-semibold">Other catalog candidates</summary>
-    <ul className="mt-2 grid gap-1">
-      {items.map((item) => <li className="rounded-lg bg-[var(--bg-subtle)] p-2" key={[item.brand, item.dosage_form, item.generic_salt].join('|')}>
-        <strong>{item.brand}</strong>
-        <span className="block">{[item.dosage_form, item.generic_salt].filter(Boolean).join(' · ')}</span>
-      </li>)}
-    </ul>
-  </details>;
+function CatalogChoices({ med, index, choose }: {
+  med: OpdMedicine; index: number; choose: (candidate: MedicineCandidate) => void;
+}) {
+  const items = med.alternatives?.length ? med.alternatives : med.top_candidate ? [med.top_candidate] : [];
+  if (!items.length || med.reviewer_confirmed) return <strong>{med.matched_brand || (med.generic_salt ? 'Generic only' : 'Unresolved')}</strong>;
+  return <div className="grid min-w-0 gap-2">
+    {items.map((item, i) => <button type="button" key={[item.brand, item.dosage_form, item.generic_salt].join('|')}
+      className="min-w-0 rounded-lg border border-[var(--border-hairline)] p-2 text-left text-xs hover:bg-[var(--bg-subtle)] focus-visible:ring-2"
+      aria-label={'Confirm ' + item.brand + ' on line ' + (index + 1)}
+      onClick={() => choose(item)}>
+      <strong className="block text-sm">{item.brand}</strong>
+      <span className="block text-[var(--ink-secondary)]">{item.dosage_form}{i > 0 && ' · ' + item.generic_salt}</span>
+      <span className="mt-1 block font-semibold underline">Confirm · {Math.round(item.similarity * 100)}%</span>
+    </button>)}
+  </div>;
 }
 
 export function OpdPrescriptionPage() {
   const { api, audio, backendStatus, targetLang, toast } = usePlatform();
   const [result, setResult] = useState<OpdResult | null>(null);
+  const [original, setOriginal] = useState<OpdResult | null>(null);
+  const [draft, setDraft] = useState<string | null>(null);
+  const [checking, setChecking] = useState(false);
+  const [reviewError, setReviewError] = useState('');
+  const [lineEdit, setLineEdit] = useState<{ index: number; text: string } | null>(null);
+  const zoom = useRef<HTMLDialogElement>(null);
   const [sample, setSample] = useState(false);
   const [busy, setBusy] = useState(false);
   const [speaking, setSpeaking] = useState(false);
@@ -74,6 +88,12 @@ export function OpdPrescriptionPage() {
     previewUrlRef.current = url;
     setUploaded(file && url ? { url, name: file.name } : null);
     setShowEnhanced(false);
+    setOriginal(null);
+    setDraft(null);
+    setLineEdit(null);
+    setReviewError('');
+    setChecking(false);
+    setView('Key-Value');
   };
 
   const scan = async (input: File | 'sample') => {
@@ -83,13 +103,14 @@ export function OpdPrescriptionPage() {
     setResult(null);
     setSample(false);
     setBusy(false);
-    if (input !== 'sample' && (!SUPPORTED_IMAGES.includes(input.type) || input.size > 15 * 1024 * 1024)) {
-      setError('Choose a still JPEG, PNG or WebP photo up to 15 MiB.');
+    if (input !== 'sample' && (!SUPPORTED_IMAGES.includes(input.type) || !input.size || input.size > 15 * 1024 * 1024)) {
+      setPreview(null);
+      setError('Choose one still JPEG, PNG, WebP, GIF or BMP image up to 15 MiB.');
       return;
     }
     setPreview(input === 'sample' ? null : input);
     if (backendStatus === 'preview') {
-      setError('Live scanning is unavailable. You can open the sample results below.');
+      setError('Live scanning is unavailable. Try again when connected or open the sample results.');
       return;
     }
     const ctrl = new AbortController();
@@ -103,15 +124,63 @@ export function OpdPrescriptionPage() {
         photo = await response.blob();
       }
       const scanned = await api.scanOpdPrescription(photo, ctrl.signal);
-      if (!ctrl.signal.aborted) setResult(scanned);
+      if (!ctrl.signal.aborted) {
+        setResult(scanned);
+        setSample(input === 'sample');
+      }
     } catch (failure) {
       if (!ctrl.signal.aborted) {
-        const unavailable = failure instanceof HttpStatusError && (failure.status === 404 || failure.status >= 500);
-        setError(unavailable ? 'Live scanning is unavailable. You can open the sample results below.' :
-          'The scan could not be completed. Try a clear photo of the entire sheet.');
+        const status = failure instanceof HttpStatusError ? failure.status : 0;
+        if (status === 429) setError('Too many scans. Wait a minute and try again.');
+        else if (status === 415) setError('Choose a single still image. Animated images are unsupported.');
+        else if (status === 413) setError('Choose a smaller photo, up to 15 MiB and 24 megapixels.');
+        else if (status === 404 || status >= 500) setError('Live scanning is unavailable. Try again shortly.');
+        else setError('The scan could not be completed. Try a clear photo of the entire sheet.');
       }
     } finally {
       if (!ctrl.signal.aborted) setBusy(false);
+    }
+  };
+
+  const checkLines = async () => {
+    if (!result || (draft === null && !lineEdit) || checking) return;
+    const lines = lineEdit ? result.medicines.map((med, index) =>
+      index === lineEdit.index ? lineEdit.text.trim() : med.raw_line) :
+      (draft ?? '').split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+    if (lines.length > 50 || lines.some((line) => line.length > 500)) {
+      setReviewError('Enter up to 50 lines, with at most 500 characters per line.');
+      return;
+    }
+    stopSpeech();
+    const source = original ?? result;
+    const ctrl = new AbortController();
+    abortRef.current = ctrl;
+    setChecking(true);
+    setReviewError('');
+    try {
+      const review = await api.reviewOpdLines(lines, ctrl.signal);
+      if (ctrl.signal.aborted) return;
+      const otherMissing = source.missing_fields.filter((key) => !/^medicine(?:s$|_)/.test(key));
+      const medicines = review.medicines.map((med, index) => {
+        const previous = result.medicines[index];
+        return previous?.raw_line === med.raw_line ? previous : med;
+      });
+      const missing = [...otherMissing, ...review.missing_fields].filter((key) => {
+        const match = /^medicine_(\d+)_matched_brand$/.exec(key);
+        return !match || !medicines[Number(match[1]) - 1]?.reviewer_confirmed;
+      });
+      setOriginal(source);
+      setResult({
+        ...source, ...review, medicines, missing_fields: missing, missing_fields_summary: missingSummary(medicines, missing),
+        original_medicine_lines: source.medicines.map((med) => med.raw_line),
+        patient_voice_summary: reviewerSummary(medicines, source.clinical_safety_notice, review.patient_voice_summary),
+      });
+      setDraft(null);
+      setLineEdit(null);
+    } catch {
+      if (!ctrl.signal.aborted) setReviewError('Catalog check failed. Your edits are still here. Try again.');
+    } finally {
+      if (!ctrl.signal.aborted) setChecking(false);
     }
   };
 
@@ -122,13 +191,14 @@ export function OpdPrescriptionPage() {
     setSpeaking(true);
     try {
       audio.ensureContext();
-      let text = result.patient_voice_summary;
-      if (language !== 'en') {
+      let text = prescriptionSpeech(result, language);
+      if (!text) {
         const translation = await api.translateStudioText({
-          text, src_lang: 'en', target_lang: language, mode: 'translate', domain: 'medical', tone: 'neutral',
+          text: result.patient_voice_summary, src_lang: 'en', target_lang: language, mode: 'translate', domain: 'medical', tone: 'neutral',
         }, ctrl.signal);
         text = translation.output_text;
       }
+      if (ctrl.signal.aborted) return;
       const speech = await api.speakDocument({ text, target_lang: language }, ctrl.signal);
       const bytes = await speech.arrayBuffer();
       if (!ctrl.signal.aborted) await audio.playWavBuffer(bytes, () => setSpeaking(false));
@@ -142,11 +212,18 @@ export function OpdPrescriptionPage() {
 
   const fields = result ? Object.entries({ ...result.patient_details, ...result.doctor_clinic_details,
     diagnosis: result.diagnosis, follow_up_date: result.follow_up_date }) : [];
+  const transcript = original && result
+    ? ['Edited transcription', ...result.medicines.map(confirmedLine), '', 'Original scan', original.clean_text, '', result.clinical_safety_notice].join('\n')
+    : result?.clean_text;
   const shownText = !result ? '' : view === 'JSON' ? opdReportJson(result) : view === 'Clean Text'
-    ? result.clean_text : fields.map(([key, value]) => fieldLabel(key) + ' — ' + (value || 'Unreadable')).join('\n');
+    ? transcript ?? '' : fields.map(([key, value]) => fieldLabel(key) + ' — ' + (value || 'Unreadable')).join('\n');
   const enhancedPreview = result?.enhanced_preview_b64;
   const previewSource = showEnhanced && enhancedPreview ? 'data:image/jpeg;base64,' + enhancedPreview : uploaded?.url ?? sampleImage;
   const previewLabel = showEnhanced && enhancedPreview ? 'Enhanced full sheet' : uploaded ? 'Uploaded full sheet' : 'Synthetic low-resolution full-page OPD sample';
+  const headers = original ? ['Edited transcription', ...medicineHeaders.slice(1)] : medicineHeaders;
+  const missing = result ? missingSummary(result.medicines, result.missing_fields) : [];
+  const confirmed = result?.medicines.filter((med) => med.reviewer_confirmed).length ?? 0;
+  const uncertain = result?.medicines.filter((med) => med.match_status !== 'catalog_exact').length ?? 0;
 
   return (
     <div className="mx-auto max-w-6xl px-4 py-8 sm:px-6 sm:py-12 text-[var(--ink-primary)]">
@@ -154,14 +231,14 @@ export function OpdPrescriptionPage() {
         <section className="min-w-0 self-center" aria-labelledby="opd-title">
           <div className="mb-3 inline-flex max-w-full items-center gap-2 rounded-lg bg-[var(--brand-emerald-soft)] px-3 py-2 text-xs font-semibold">
             <ScanLine className="h-4 w-4 shrink-0" aria-hidden="true" />
-            <span>Full-Page Mode · No Cropping · 15–30 DPI Enhancement</span>
+            <span>Vaani-Rx™ Vision · Full-Page Mode · No Cropping</span>
           </div>
           <h1 id="opd-title" className="font-display text-4xl leading-tight sm:text-6xl">Handwritten OPD prescriptions</h1>
           <p className="my-4 max-w-lg text-sm leading-6 text-[var(--ink-secondary)]">
-            Upload the complete sheet to review extracted fields and compare handwritten medicine names with Indian catalog candidates.
+            Photograph the entire page in even light. Compare the scan with the handwriting and correct unclear lines before exporting.
           </p>
           <div className="flex flex-wrap gap-2">
-            <label className={primary + ' cursor-pointer'}>
+            <label className={primary + ' cursor-pointer focus-within:ring-2'}>
               <FileImage className="h-4 w-4" aria-hidden="true" /> Upload complete sheet
               <input className="sr-only" aria-label="Upload complete prescription sheet" type="file" accept={SUPPORTED_IMAGES.join(',')} onChange={(event) => {
                 const file = event.currentTarget.files?.[0];
@@ -180,12 +257,21 @@ export function OpdPrescriptionPage() {
               setSample(true);
             }}>Show sample results</button>
           </div>
-          <p className="mt-3 text-xs text-[var(--ink-muted)]">One JPEG, PNG or WebP image · up to 15 MiB</p>
-          {busy && <p className="mt-3 text-sm" role="status">Scanning the full sheet…</p>}
+          <p className="mt-3 text-xs text-[var(--ink-muted)]">One still JPEG, PNG, WebP, GIF or BMP · up to 15 MiB</p>
+          {busy && <div className="mt-3 flex flex-wrap items-center gap-3 text-sm">
+            <p role="status">Reading the full sheet and checking medicine names…</p>
+            <button className={secondary} onClick={() => { abortRef.current?.abort(); setBusy(false); }}>Cancel scan</button>
+          </div>}
           {error && <p className="mt-3 text-sm font-semibold" role="alert">{error}</p>}
         </section>
         <figure className="flex min-w-0 flex-col items-center justify-center rounded-2xl bg-[var(--bg-subtle)] p-4">
-          <img className="max-h-64 max-w-full rounded border border-[var(--border-hairline)] object-contain shadow-sm" src={previewSource} alt={previewLabel} />
+          <button aria-label="Enlarge sheet" className="max-w-full cursor-zoom-in" onClick={() => zoom.current?.showModal()}>
+            <img className="max-h-64 max-w-full rounded border border-[var(--border-hairline)] object-contain shadow-sm" src={previewSource} alt={previewLabel} />
+          </button>
+          <dialog ref={zoom} aria-label="Full sheet" className="m-auto max-h-[92dvh] max-w-[96vw] rounded-xl bg-[var(--bg-canvas)] p-3 text-[var(--ink-primary)] backdrop:bg-black/60">
+            <form method="dialog" className="sticky top-0 flex justify-end"><button className={primary}>Close</button></form>
+            <img src={previewSource} alt="" className="w-[clamp(720px,88vw,1080px)] max-w-none" />
+          </dialog>
           <figcaption className="mt-2 max-w-full break-all text-center text-xs text-[var(--ink-muted)]">
             {uploaded ? <><span>{uploaded.name}</span><span className="block">Full-Page · No Cropping</span></> : '20 DPI sample · fictional training sheet'}
           </figcaption>
@@ -201,25 +287,84 @@ export function OpdPrescriptionPage() {
           <ClipboardCheck className="h-5 w-5 shrink-0" aria-hidden="true" />{sample ? 'Sample results' : 'Prescription review'}
         </h2>
         <p className="my-3 rounded-lg border border-[var(--brand-saffron)] bg-[var(--bg-subtle)] p-3 text-sm font-semibold">{result.clinical_safety_notice}</p>
-        <div className="overflow-x-auto rounded-xl border border-[var(--border-hairline)]" tabIndex={0} role="region" aria-label="Medicine catalog candidates">
-          <table className="w-full min-w-[740px] text-left text-sm">
-            <thead className="bg-[var(--bg-subtle)]">
-              <tr>{medicineHeaders.map((heading) => <th scope="col" className="p-3" key={heading}>{heading}</th>)}</tr>
+        <div className="mb-4 flex flex-wrap items-center gap-3">
+          <p role="status" className="mr-auto text-sm font-semibold">
+            {!result.medicines.length ? 'No readable lines. Enter them below or upload a clearer photo.' :
+              confirmed ? String(confirmed) + ' of ' + result.medicines.length + ' lines confirmed by reviewer.' :
+              uncertain === result.medicines.length ? 'Compare suggestions with the photo. Percentages show spelling similarity.' :
+              String(result.medicines.length - uncertain) + ' of ' + result.medicines.length + ' lines match catalog names exactly.'}
+          </p>
+          {draft === null && !lineEdit && <button className={primary} onClick={() => {
+            stopSpeech();
+            setDraft(result.medicines.map((med) => med.raw_line).join('\n'));
+          }}>Edit medicine lines</button>}
+          {original && draft === null && !lineEdit && <button className={secondary} onClick={() => {
+            stopSpeech(); setResult(original); setOriginal(null);
+          }}>Restore scan</button>}
+        </div>
+        {draft !== null && <div className="mb-4 grid gap-3 rounded-xl bg-[var(--bg-subtle)] p-4 md:grid-cols-2">
+          <button aria-label="Enlarge reference" className="min-w-0 cursor-zoom-in" onClick={() => zoom.current?.showModal()}>
+            <img src={previewSource} alt="Reference sheet" className="mx-auto max-h-72 object-contain" />
+          </button>
+          <div className="min-w-0">
+            <label className="block text-sm font-bold">One medicine per line
+              <textarea className="vs-input mt-2 block w-full font-normal" rows={6} value={draft} disabled={checking}
+                onChange={(event) => setDraft(event.target.value)} />
+            </label>
+            <p className="my-2 text-xs">Keep only what you can read. Use [unreadable] for unclear text. The original scan stays available.</p>
+            <div className="flex flex-wrap gap-2">
+              <button className={primary} disabled={checking} onClick={() => void checkLines()}>{checking ? 'Checking…' : 'Check edited lines'}</button>
+              <button className={secondary} onClick={() => {
+                abortRef.current?.abort(); setChecking(false); setDraft(null); setReviewError('');
+              }}>Cancel edits</button>
+            </div>
+            {reviewError && <p role="alert" className="my-2 text-sm">{reviewError}</p>}
+          </div>
+        </div>}
+        {draft === null && <>
+        {result.medicines.length > 0 && <div className="overflow-x-auto rounded-xl border border-[var(--border-hairline)]" tabIndex={0} role="region" aria-label="Medicine catalog candidates">
+          <table className="block w-full text-left text-sm lg:table lg:table-fixed">
+            <colgroup className="hidden lg:table-column-group">
+              <col className="w-[16%]" /><col className="w-[20%]" /><col className="w-[15%]" />
+              <col /><col /><col /><col /><col className="w-[12%]" />
+            </colgroup>
+            <thead className="sr-only bg-[var(--bg-subtle)] lg:not-sr-only">
+              <tr>{headers.map((heading) => <th scope="col" className="break-words p-2" key={heading}>{heading}</th>)}</tr>
             </thead>
-            <tbody>{medicineRows(result).map((row, index) => (
-              <tr className="border-t border-[var(--border-hairline)]" key={index}>
-                {row.map((cell, cellIndex) => <td key={cellIndex} className="max-w-[14rem] break-words p-3 align-top">
-                  {cellIndex === 7 ? <span className="rounded-md bg-[var(--bg-subtle)] p-1 text-xs font-semibold">{cell}</span> : cell || '—'}
-                  {cellIndex === 1 && result.medicines[index].alternatives?.length ? <CatalogAlternatives items={result.medicines[index].alternatives ?? []} /> : null}
+            <tbody className="block lg:table-row-group">{medicineRows(result).map((row, index) => (
+              <tr className="grid grid-cols-2 border-t border-[var(--border-hairline)] p-2 lg:table-row" key={index}>
+                {row.map((cell, cellIndex) => <td key={cellIndex} className={'min-w-0 break-words p-2 align-top ' +
+                  (cellIndex < 3 ? 'col-span-2 ' : '') + (!cell && cellIndex > 1 ? 'hidden lg:table-cell' : '')}>
+                  <span aria-hidden="true" className="mb-1 block text-xs font-semibold text-[var(--ink-secondary)] lg:hidden">{headers[cellIndex]}</span>
+                  {cellIndex === 1 ? <fieldset disabled={Boolean(lineEdit)} className="min-w-0">
+                    <CatalogChoices med={result.medicines[index]} index={index} choose={(choice) => {
+                      stopSpeech();
+                      setOriginal(original ?? result);
+                      setResult(confirmMedicine(result, index, choice));
+                    }} />
+                  </fieldset> : cellIndex === 7 ? <span className="inline-block rounded-md bg-[var(--bg-subtle)] p-1 text-xs font-semibold">{cell}</span> : cell || '—'}
+                  {cellIndex === 0 && (lineEdit?.index === index ? <form className="mt-2 grid gap-2" onSubmit={(event) => {
+                    event.preventDefault(); void checkLines();
+                  }}>
+                    <input aria-label={'Edit line ' + (index + 1)} className="vs-input min-w-0 w-full" maxLength={500}
+                      disabled={checking} value={lineEdit.text} onChange={(event) => setLineEdit({ index, text: event.target.value })} />
+                    <button className={primary} disabled={checking || !lineEdit.text.trim()}>Check</button>
+                    <button type="button" className={secondary} onClick={() => {
+                      abortRef.current?.abort(); setChecking(false); setLineEdit(null); setReviewError('');
+                    }}>Cancel</button>
+                    {reviewError && <span role="alert">{reviewError}</span>}
+                  </form> : !lineEdit && <button className="mt-2 block min-h-9 text-xs font-bold underline" onClick={() => {
+                    stopSpeech(); setLineEdit({ index, text: cell });
+                  }}>Edit line {index + 1}</button>)}
                 </td>)}
               </tr>
             ))}</tbody>
           </table>
-        </div>
-        <div className="my-4 rounded-xl bg-[var(--bg-subtle)] p-4">
+        </div>}
+        {missing.length > 0 && <div className="my-4 rounded-xl bg-[var(--bg-subtle)] p-4">
           <h3 className="text-sm font-bold">Missing / Unreadable Information</h3>
-          <p className="mt-1 break-words text-sm text-[var(--ink-secondary)]">{result.missing_fields.length ? result.missing_fields.map(fieldLabel).join(' · ') : 'None flagged'}</p>
-        </div>
+          {missing.map((line) => <p key={line} className="mt-1 break-words text-sm text-[var(--ink-secondary)]">{line}</p>)}
+        </div>}
         <div className="flex flex-wrap items-end gap-2">
           <label className="min-w-0 text-sm font-bold">Audio language
             <select className="vs-input mt-1 block max-w-full" value={language} onChange={(event) => { stopSpeech(); setLanguage(event.target.value); }}>
@@ -230,7 +375,7 @@ export function OpdPrescriptionPage() {
             <Volume2 className="h-4 w-4 shrink-0" aria-hidden="true" />{speaking ? 'Stop audio' : 'Explain Prescription Aloud (24 kHz)'}
           </button>
         </div>
-        <p className="my-2 text-sm text-[var(--ink-secondary)]">{result.patient_voice_summary}</p>
+        <p className="my-2 text-sm text-[var(--ink-secondary)]">{prescriptionSpeech(result, language) ?? result.patient_voice_summary}</p>
         <div className="my-4 flex flex-wrap gap-2" aria-label="Output format">
           {VIEWS.map((option) => <button type="button" key={option} className={view === option ? primary : secondary} aria-pressed={view === option} onClick={() => setView(option)}>{option}</button>)}
           <button type="button" className={secondary} onClick={() => void navigator.clipboard.writeText(shownText).then(() => toast('Copied'), () => toast('Clipboard is unavailable'))}>Copy</button>
@@ -239,6 +384,7 @@ export function OpdPrescriptionPage() {
           <button type="button" className={secondary} onClick={() => download(new Blob([opdReportJson(result)], { type: 'application/json' }), 'json')}>.json</button>
         </div>
         <pre className="max-h-72 overflow-y-auto whitespace-pre-wrap break-words rounded-xl bg-[var(--bg-subtle)] p-4 text-xs">{shownText || 'No readable text.'}</pre>
+        </>}
       </section>}
     </div>
   );

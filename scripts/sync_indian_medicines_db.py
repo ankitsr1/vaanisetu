@@ -24,6 +24,7 @@ from backend.pipeline.indian_medicine_matcher import (  # noqa: E402
     CORE_PATH,
     DB_PATH,
     CatalogEntry,
+    brand_skeleton,
     catalog_lookup_key,
     normalize_catalog_entry,
     normalize_name,
@@ -131,6 +132,27 @@ def write_core(entries: Iterator[CatalogEntry]) -> int:
     return len(records)
 
 
+def index_skeletons(conn: sqlite3.Connection) -> None:
+    """Build the secondary index transactionally on new and pre-existing catalogs."""
+    conn.create_function("brand_skeleton", 1, brand_skeleton, deterministic=True)
+    conn.execute("CREATE TABLE IF NOT EXISTS medicine_skeleton (key TEXT, id INTEGER PRIMARY KEY)")
+    conn.execute(
+        "INSERT OR REPLACE INTO medicine_skeleton "
+        "SELECT brand_skeleton(normalized),rowid FROM medicines WHERE active=1"
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS skeleton_key ON medicine_skeleton(key)")
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS medicine_generic (key TEXT, name TEXT, form TEXT, "
+        "PRIMARY KEY (key,form)) WITHOUT ROWID"
+    )
+    conn.execute(
+        "INSERT OR IGNORE INTO medicine_generic "
+        "SELECT lower(trim(substr(salt,1,instr(salt,'(')-1))), "
+        "trim(substr(salt,1,instr(salt,'(')-1)), form FROM medicines "
+        "WHERE active=1 AND instr(salt,'(')>4 AND instr(salt,'+')=0"
+    )
+
+
 def write_database(entries: Iterator[CatalogEntry], output: Path) -> int:
     output.parent.mkdir(parents=True, exist_ok=True)
     staging = output.with_suffix(".building.sqlite")
@@ -172,6 +194,7 @@ def write_database(entries: Iterator[CatalogEntry], output: Path) -> int:
                 "INSERT INTO medicine_search(rowid, normalized) "
                 "SELECT rowid, normalized FROM medicines WHERE active=1"
             )
+            index_skeletons(conn)
         staging.replace(output)
         return count
     finally:

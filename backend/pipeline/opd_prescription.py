@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import io
 import re
-from functools import lru_cache
+import time
 from typing import Annotated, Literal
 
 from PIL import Image, UnidentifiedImageError
-from pydantic import BaseModel, ConfigDict, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from backend.pipeline.document_ai import (
     DocumentAIProcessor,
@@ -17,13 +17,16 @@ from backend.pipeline.document_ai import (
     compute_batch_vlm_deadline,
 )
 from backend.pipeline.indian_medicine_matcher import (
-    IndianMedicineCatalog,
     MatchedPrescriptionMedicine,
+    medicine_catalog,
 )
-from backend.pipeline.opd_handwriting import extract_candidate_prescription_lines
+from backend.pipeline.opd_handwriting import (
+    MAX_MEDICINE_LINES,
+    extract_candidate_prescription_lines,
+)
 
 SAFETY_NOTICE = "Verify matched medicines with a licensed doctor or pharmacist before dispensing."
-PHOTO_FORMATS = {"JPEG": "jpg", "PNG": "png", "WEBP": "webp"}
+PHOTO_FORMATS = {"JPEG": "jpg", "PNG": "png", "WEBP": "webp", "GIF": "gif", "BMP": "bmp"}
 FIELD_NAMES = {
     "patient": "patient_name",
     "patient name": "patient_name",
@@ -54,6 +57,8 @@ class OpdPrescriptionResult(BaseModel):
     diagnosis: str
     follow_up_date: str
     medicines: list[MatchedPrescriptionMedicine]
+    engine_label: Literal["Vaani-Rx™ Vision"] = "Vaani-Rx™ Vision"
+    missing_fields_summary: list[str]
     missing_fields: list[str]
     full_page_preserved: Literal[True] = True
     auto_crop_disabled: Literal[True] = True
@@ -68,9 +73,54 @@ class OpdPrescriptionResult(BaseModel):
     clinical_safety_notice: str = SAFETY_NOTICE
 
 
-@lru_cache(maxsize=1)
-def _catalog() -> IndianMedicineCatalog:
-    return IndianMedicineCatalog()
+class PrescriptionReviewRequest(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+    lines: list[Annotated[str, StringConstraints(
+        strip_whitespace=True, min_length=1, max_length=500, pattern=r"^[^\p{Cc}\p{Zl}\p{Zp}]+$",
+    )]] = Field(max_length=MAX_MEDICINE_LINES)
+
+
+class PrescriptionReview(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+    medicines: list[MatchedPrescriptionMedicine]
+    missing_fields: list[str]
+    missing_fields_summary: list[str]
+    patient_voice_summary: str
+
+
+def review_medicine_lines(lines: list[str]) -> PrescriptionReview:
+    catalog = medicine_catalog()
+    return _summarize([catalog.match_line(line) for line in lines])
+
+
+def _summarize(medicines: list[MatchedPrescriptionMedicine]) -> PrescriptionReview:
+    missing = [] if medicines else ["medicines"]
+    for index, medicine in enumerate(medicines, 1):
+        missing.extend(
+            f"medicine_{index}_{key}"
+            for key in ("matched_brand", "strength", "frequency", "duration")
+            if not getattr(medicine, key)
+        )
+    count = len(medicines)
+    exact = sum(med.match_status == "catalog_exact" for med in medicines)
+    incomplete = sum(not (m.strength and m.frequency and m.duration) for m in medicines)
+    grouped = []
+    if incomplete:
+        noun = "line" if incomplete == 1 else "lines"
+        grouped.append(f"Confirm dose, schedule or duration on {incomplete} medicine {noun}.")
+    if not medicines:
+        grouped.append("No readable medicine lines.")
+    summary = (
+        f"Review {count} {'line' if count == 1 else 'lines'} against the original sheet. "
+        f"Exact catalog matches: {exact}. "
+        if count else "No medicine lines could be read. Try a clearer photo or enter the lines. "
+    )
+    return PrescriptionReview(
+        medicines=medicines, missing_fields=missing, missing_fields_summary=grouped,
+        patient_voice_summary=summary + SAFETY_NOTICE,
+    )
 
 
 def process_opd_prescription(processor: DocumentAIProcessor, data: bytes) -> OpdPrescriptionResult:
@@ -78,9 +128,9 @@ def process_opd_prescription(processor: DocumentAIProcessor, data: bytes) -> Opd
         with Image.open(io.BytesIO(data)) as photo:
             _validate_pil_image_bounds(photo)
             extension = PHOTO_FORMATS.get(photo.format or "")
-            if not extension or getattr(photo, "n_frames", 1) != 1:
+            if not extension or getattr(photo, "is_animated", False):
                 raise DocumentValidationError(
-                    "Upload one still JPEG, PNG, or WebP image.", status_code=415
+                    "Upload one still JPEG, PNG, WebP, GIF or BMP image.", status_code=415
                 )
             dimensions = photo.size
     except Image.DecompressionBombError as exc:
@@ -98,7 +148,7 @@ def process_opd_prescription(processor: DocumentAIProcessor, data: bytes) -> Opd
         schema_mode="medical_prescription",
         force_auto_crop=False,
         handwritten_opd=True,
-        vlm_deadline=compute_batch_vlm_deadline(),
+        vlm_deadline=min(compute_batch_vlm_deadline(), time.monotonic() + 32.0),
     )
     text = analysis.raw_text[:32_000]
     fields: dict[str, str] = {}
@@ -119,23 +169,20 @@ def process_opd_prescription(processor: DocumentAIProcessor, data: bytes) -> Opd
                 "n/a",
             }:
                 fields.setdefault(key, value)
-    medicine_lines = extract_candidate_prescription_lines(text)
-    catalog = _catalog()
-    medicines = [catalog.match_line(line) for line in medicine_lines]
+    specialist_rows = analysis.image_quality.get("opd_medicines")
+    if specialist_rows:
+        review = _summarize([
+            MatchedPrescriptionMedicine.model_validate(row) for row in specialist_rows
+        ])
+    else:
+        review = review_medicine_lines(extract_candidate_prescription_lines(text))
     missing = [
         key
         for key in ("patient_name", "clinic_name", "doctor_name", "diagnosis", "follow_up_date")
         if key not in fields
     ]
-    if not medicines:
-        missing.append("medicines")
-    for index, medicine in enumerate(medicines, 1):
-        missing.extend(
-            f"medicine_{index}_{key}"
-            for key in ("matched_brand", "strength", "frequency", "duration")
-            if not getattr(medicine, key)
-        )
 
+    grouped = ["Missing sheet details — " + ", ".join(k.replace("_", " ") for k in missing)]
     return OpdPrescriptionResult(
         patient_details={
             key: fields[key]
@@ -149,17 +196,14 @@ def process_opd_prescription(processor: DocumentAIProcessor, data: bytes) -> Opd
         },
         diagnosis=fields.get("diagnosis", ""),
         follow_up_date=fields.get("follow_up_date", ""),
-        medicines=medicines,
-        missing_fields=missing,
+        medicines=review.medicines,
+        missing_fields=missing + review.missing_fields,
+        missing_fields_summary=(grouped if missing else []) + review.missing_fields_summary,
         original_dimensions=dimensions,
         low_dpi_enhanced=bool(analysis.image_quality.get("low_dpi_detected")),
         enhanced_preview_b64=(
             analysis.page_previews[0]["data_b64"] if analysis.page_previews else None
         ),
         clean_text=text,
-        patient_voice_summary=(
-            f"The prescription scan found {len(medicines)} possible medicine entries. "
-            f"{SAFETY_NOTICE} Ask them to confirm the dose, schedule and duration "
-            "from the original sheet."
-        ),
+        patient_voice_summary=review.patient_voice_summary,
     )

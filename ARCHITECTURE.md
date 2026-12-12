@@ -7,7 +7,7 @@ Timestamps are omitted intentionally so prompt prefix caches stay warm across tu
 
 | Plane | Modules | Directed Edges | Import Cycles | Status |
 | --- | ---: | ---: | ---: | --- |
-| Python (`backend/`, `harness/`, `scripts/`, `edge_export/`) | 96 | 264 | 0 | ACYCLIC |
+| Python (`backend/`, `harness/`, `scripts/`, `edge_export/`) | 97 | 269 | 0 | ACYCLIC |
 | Dart (`app_mobile_web/lib/`, frozen mobile baseline) | 46 | 118 | 0 | ACYCLIC |
 
 ## Unreferenced Backend Modules
@@ -20,11 +20,11 @@ Timestamps are omitted intentionally so prompt prefix caches stay warm across tu
 | --- | ---: | ---: |
 | `backend.core.hometown_resolver` | 21 | 0 |
 | `backend.pipeline.interfaces` | 21 | 0 |
-| `backend.security.guard` | 18 | 0 |
+| `backend.security.guard` | 19 | 0 |
 | `backend.pipeline.register_agent` | 12 | 0 |
 | `backend.security.ip_stealth` | 11 | 0 |
 | `backend.storage.sqlite_store` | 10 | 0 |
-| `backend.pipeline.document_ai` | 8 | 13 |
+| `backend.pipeline.document_ai` | 8 | 14 |
 | `backend.agents.compliance` | 7 | 2 |
 | `backend.agents.monitoring_and_workflows` | 6 | 1 |
 | `backend.core.model_gateway` | 6 | 2 |
@@ -42,7 +42,7 @@ Timestamps are omitted intentionally so prompt prefix caches stay warm across tu
 - **`backend.app` (1):** `backend.app`
 - **`backend.core` (4):** `backend.core`, `backend.core.daemon_health`, `backend.core.hometown_resolver`, `backend.core.model_gateway`
 - **`backend.edge` (2):** `backend.edge`, `backend.edge.hardware_router`
-- **`backend.pipeline` (26):** `backend.pipeline`, `backend.pipeline.asr_lid`, `backend.pipeline.audio_ingest`, `backend.pipeline.clause_chunker`, `backend.pipeline.doc_clean_extractor`, `backend.pipeline.doc_id_name_recovery`, `backend.pipeline.doc_spatial_verifier`, `backend.pipeline.document_ai`, `backend.pipeline.image_enhancer`, `backend.pipeline.indian_medicine_matcher`, `backend.pipeline.indian_validators`, `backend.pipeline.indic_roll_reconciler`, `backend.pipeline.interfaces`, `backend.pipeline.local_rtx_profile`, `backend.pipeline.ocr_decision_gate`, `backend.pipeline.opd_handwriting`, `backend.pipeline.opd_prescription`, `backend.pipeline.punctuator`, `backend.pipeline.register_agent`, `backend.pipeline.smart_frame`, `backend.pipeline.smart_frame_vision_bridge`, `backend.pipeline.tier2_tiling_recovery`, `backend.pipeline.translator`, `backend.pipeline.tts_stream`, `backend.pipeline.vad_endpointing`, `backend.pipeline.visual_retriever`
+- **`backend.pipeline` (27):** `backend.pipeline`, `backend.pipeline.asr_lid`, `backend.pipeline.audio_ingest`, `backend.pipeline.clause_chunker`, `backend.pipeline.doc_clean_extractor`, `backend.pipeline.doc_id_name_recovery`, `backend.pipeline.doc_spatial_verifier`, `backend.pipeline.document_ai`, `backend.pipeline.image_enhancer`, `backend.pipeline.indian_medicine_matcher`, `backend.pipeline.indian_validators`, `backend.pipeline.indic_roll_reconciler`, `backend.pipeline.interfaces`, `backend.pipeline.local_rtx_profile`, `backend.pipeline.ocr_decision_gate`, `backend.pipeline.opd_handwriting`, `backend.pipeline.opd_handwriting_engine`, `backend.pipeline.opd_prescription`, `backend.pipeline.punctuator`, `backend.pipeline.register_agent`, `backend.pipeline.smart_frame`, `backend.pipeline.smart_frame_vision_bridge`, `backend.pipeline.tier2_tiling_recovery`, `backend.pipeline.translator`, `backend.pipeline.tts_stream`, `backend.pipeline.vad_endpointing`, `backend.pipeline.visual_retriever`
 - **`backend.security` (3):** `backend.security`, `backend.security.guard`, `backend.security.ip_stealth`
 - **`backend.storage` (6):** `backend.storage`, `backend.storage.base`, `backend.storage.category_store`, `backend.storage.hf_store`, `backend.storage.r2_store`, `backend.storage.sqlite_store`
 - **`edge_export` (7):** `edge_export`, `edge_export.build_pack_manifest`, `edge_export.distill_vits_recipe`, `edge_export.export_mt_ct2`, `edge_export.run_phase3_suite`, `edge_export.verify_edge_asr`, `edge_export.verify_edge_tts`

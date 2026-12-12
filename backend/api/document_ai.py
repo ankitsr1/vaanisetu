@@ -45,7 +45,11 @@ from backend.pipeline.indic_roll_reconciler import (
     MAX_RECONCILE_SERIAL,
     reconcile_multi_page_serial_records,
 )
-from backend.pipeline.opd_prescription import process_opd_prescription
+from backend.pipeline.opd_prescription import (
+    PrescriptionReviewRequest,
+    process_opd_prescription,
+    review_medicine_lines,
+)
 from backend.pipeline.register_agent import RegisterToneAdapter
 from backend.security.guard import (
     AdaptiveTokenBucketRateLimiter,
@@ -261,9 +265,10 @@ def create_document_ai_router(
     async def opd_prescription(request: Request) -> Response:
         _guard_http(request)
         if request.headers.get('content-type', '').split(';', 1)[0].lower() not in {
-            'image/jpeg', 'image/png', 'image/webp', 'application/octet-stream',
+            'image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/bmp',
+            'image/x-ms-bmp', 'application/octet-stream',
         }:
-            raise HTTPException(415, 'Send one JPEG, PNG, or WebP image as the request body.')
+            raise HTTPException(415, 'Send one still JPEG, PNG, WebP, GIF or BMP image.')
         async with doc_sem:
             data = bytearray()
             async for chunk in request.stream():
@@ -284,6 +289,18 @@ def create_document_ai_router(
         return Response(
             json.dumps(payload, ensure_ascii=False),
             media_type='application/json', headers={'Cache-Control': 'no-store'},
+        )
+
+    @router.post("/opd-prescription/review")
+    async def review_opd_prescription(
+        request: Request, body: PrescriptionReviewRequest,
+    ) -> Response:
+        _guard_http(request, route_class="lightweight_qa")
+        async with doc_sem:
+            result = await asyncio.to_thread(review_medicine_lines, body.lines)
+        return Response(
+            json.dumps(sanitize_public_payload(result.model_dump(mode="json")), ensure_ascii=False),
+            media_type="application/json", headers={"Cache-Control": "no-store"},
         )
 
     @router.get("/capabilities")

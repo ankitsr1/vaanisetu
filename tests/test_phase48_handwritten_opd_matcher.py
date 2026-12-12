@@ -71,6 +71,24 @@ def test_complete_visual_medicine_lines_win_over_more_raster_fragments():
     assert merge_prescription_reads(visual, "", raster) == visual
 
 
+def test_flattened_visual_text_recovers_supported_raster_line_breaks():
+    raster = "Rx\nTabZerodlolSP\nCap Pawsec DSR\nInj Emeyet\nTab Doo65OBD\nPaw D OD"
+    rows = ["Tab Zerodol SP", "Cap Pansec DSR", "Inj Emeset", "Tab Dolo 650 BD", "Pan D OD"]
+    flat = "Rx " + " ".join(rows)
+    restored = merge_prescription_reads(flat, "", raster)
+    assert extract_candidate_prescription_lines(restored) == rows
+    assert restored.split() == flat.split()
+    assert merge_prescription_reads(flat, "", "A\nreceiver\nto\nder") == flat
+
+
+@given(st.permutations(("Tab Alpha 100", "Cap Beta SR", "Inj Gamma", "Delta OD")))
+def test_restoring_flattened_lists_preserves_all_visual_words(rows):
+    flat = "Rx " + " ".join(rows)
+    restored = merge_prescription_reads(flat, "", "Rx\n" + "\n".join(rows))
+    assert restored.split() == flat.split()
+    assert extract_candidate_prescription_lines(restored) == list(rows)
+
+
 def test_visual_read_is_retained_when_both_reads_are_uncertain():
     visual = "Rx\nRolodex SL\nPaven OSN\nMy own set"
     raster = "A\nreceiver\nto\nder\nDSN.\nits책"
@@ -230,3 +248,97 @@ def test_preview_base64_is_preserved_when_text_is_sanitized(monkeypatch):
     result = response.json()
     assert "Ollama" not in result["clean_text"]
     assert base64.b64decode(result["enhanced_preview_b64"], validate=True) == binary
+
+
+@given(st.integers(min_value=0, max_value=9999))
+def test_leading_ocr_numbers_are_never_written_strengths(number):
+    from backend.pipeline.indian_medicine_matcher import medicine_catalog
+
+    row = medicine_catalog().match_line(f"{number} Unknownword SL")
+    assert not row.strength and not row.matched_brand
+
+
+def test_partial_headers_and_damaged_prefixes_preserve_the_source(tmp_path):
+    catalog = IndianMedicineCatalog(sqlite_path=tmp_path / "missing.db")
+    for header in ("Ra", "R4", "Rx."):
+        lines = extract_candidate_prescription_lines(header + "\nor Passer DSN\nits' onset _")
+        assert lines == ["or Passer DSN", "its' onset _"]
+        row = catalog.match_line(lines[0])
+        assert not row.matched_brand and row.raw_line == lines[0]
+        assert "Pansec DSR" in {item.brand for item in row.alternatives}
+    assert extract_candidate_prescription_lines("Ra") == ["Ra"]
+    assert catalog.match_line("Tab.Zerodol SP").matched_brand == "Zerodol-SP"
+    assert catalog.match_line("Inj Emeset 2 mg/ml").strength == "2mg/ml"
+    assert not catalog.match_line("Tab Example 1-0-1 x 3 days").strength
+
+
+def test_recognizable_raster_beats_visual_fragments_and_skip_retry(monkeypatch):
+    import backend.pipeline.document_ai as document_ai
+
+    raster = "Rx\nTab Dolo 650 BD\nCap Pansec DSR"
+    assert merge_prescription_reads("R\nA\nto\nder", "", raster) == raster
+    calls = []
+    processor = DocumentAIProcessor(ocr_fn=lambda _: (raster, "test"))
+    monkeypatch.setenv("VAANISETU_VLM_MODE", "auto")
+    monkeypatch.setattr(document_ai, "_route_openai_vlm_endpoint", lambda **kw: calls.append(kw))
+    with Image.new("RGB", (300, 400)) as image:
+        assert processor._read_handwritten_opd(image, 1, None)[0] == raster
+    assert not calls
+
+
+@pytest.mark.parametrize("line", ["BP 120/80", "1/2 tab", "1-0-2", "Unknown 60", "R4"])
+def test_bare_counts_and_ratios_are_not_written_strengths(line):
+    from backend.pipeline.indian_medicine_matcher import medicine_catalog
+
+    assert not medicine_catalog().match_line(line).strength
+
+
+def test_written_schedule_and_strength_are_distinct(tmp_path):
+    catalog = IndianMedicineCatalog(sqlite_path=tmp_path / "absent.db")
+    med = catalog.match_line("Tab Dolo650 1-0-2")
+    assert med.strength == "650" and med.frequency == "1-0-2"
+    assert catalog.match_line("Unknown 0.5 mg").strength == "0.5mg"
+    assert not catalog.match_line("028 Rolodex SL").alternatives
+    assert catalog.match_line("Tab 25 mcg").strength == "25mcg"
+    assert catalog.match_line("Tab Unknown 5mg/5ml").strength == "5mg/5ml"
+
+
+def test_review_rechecks_lines_without_rescanning_and_limits_input():
+    app = FastAPI()
+    app.include_router(create_document_ai_router(runtime_getter=lambda: None))
+    client = TestClient(app)
+    path = "/v1/documents/opd-prescription/review"
+    lines = ["Tab Dolo 650 BD", "Cap Pansec DSR", "[unreadable]"]
+    response = client.post(path, json={"lines": lines})
+    assert response.status_code == 200 and "no-store" in response.headers["cache-control"]
+    result = response.json()
+    assert [m["raw_line"] for m in result["medicines"]] == lines
+    assert result["medicines"][0]["matched_brand"] == "Dolo 650"
+    assert "medicine_3_matched_brand" in result["missing_fields"]
+    assert not result["medicines"][2]["alternatives"]
+    assert "3 lines" in result["patient_voice_summary"]
+    for invalid in ([" "], ["a\nb"], ["a"] * 51, ["x" * 501], [2]):
+        assert client.post(path, json={"lines": invalid}).status_code == 422
+
+
+@pytest.mark.parametrize("fmt", ["GIF", "BMP"])
+def test_legacy_still_scans_with_wrong_jpeg_extension(monkeypatch, fmt):
+    monkeypatch.setenv("VAANISETU_VLM_MODE", "off")
+    processor = DocumentAIProcessor(ocr_fn=lambda _: ("Rx\nDolo 650", "test"))
+    app = FastAPI()
+    app.include_router(create_document_ai_router(runtime_getter=lambda: None, processor=processor))
+    client = TestClient(app)
+    path = "/v1/documents/opd-prescription"
+    with Image.new("RGB", (220, 300), "white") as image, io.BytesIO() as buf:
+        image.save(buf, format=fmt)
+        for mime in ("image/jpeg", "image/" + fmt.lower()):
+            response = client.post(path, headers={"Content-Type": mime}, content=buf.getvalue())
+            assert response.status_code == 200
+            assert response.json()["original_dimensions"] == [220, 300]
+        if fmt == "GIF":
+            with Image.new("RGB", image.size, "red") as frame, io.BytesIO() as animated:
+                image.save(animated, format=fmt, save_all=True, append_images=[frame])
+                response = client.post(
+                    path, headers={"Content-Type": mime}, content=animated.getvalue()
+                )
+                assert response.status_code == 415

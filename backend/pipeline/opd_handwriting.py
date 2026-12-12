@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping, Sequence
+from difflib import SequenceMatcher
 
-from backend.pipeline.indian_medicine_matcher import FORM, SCHEDULE
+from backend.pipeline.indian_medicine_matcher import FORM, SCHEDULE, medicine_catalog
 
 OPD_HANDWRITING_CATEGORY = "HANDWRITTEN_OPD"
 OPD_HANDWRITING_PROMPT = (
@@ -29,7 +30,23 @@ _HEADER = re.compile(
 )
 _LETTERHEAD = re.compile(r"^\s*(?:dr\.|clinic:|hospital:)|\b(?:clinic|hospital)\s*$", re.I | re.M)
 _PHARMA_SUFFIX = re.compile(r"\b(?:sp|sr|dsr|cv|lc|gp|duo|plus)\b", re.I)
-_GARBLED_SUFFIX = re.compile(r"\b(?:osn|osr|0sr|dsk|d5r|cdsr|5p|5r)\b", re.I)
+_GARBLED_SUFFIX = re.compile(r"\b(?:osn|osr|0sr|dsk|dsn|d5r|cdsr|5p|5r)\b", re.I)
+_NOISE = re.compile(
+    r"[\u0400-\u052f\u1100-\u11ff\u3000-\u318f\u3400-\u9fff\uac00-\ud7af"
+    r"\uf900-\ufaff\uff65-\uff9f\U00020000-\U000323af]+"
+)
+_CONTINUATION = re.compile(
+    r"^(?:fo[lu]{1,2}owed\s*by\b|followed\s+by\b|\(?days?\s*\d|"
+    r"\d+(?:\.\d+)?\s*(?:mg|mcg|ml|iu)\b)", re.I,
+)
+
+
+def sanitize_opd_latin_line(raw: str) -> str:
+    return " ".join(_NOISE.sub(" ", raw).split()).strip("|~ ")
+
+
+def clean_sheet_text(raw: str) -> str:
+    return "\n".join(filter(None, map(sanitize_opd_latin_line, raw[:32_000].splitlines())))
 
 
 def restore_ocr_lines(raw: str, boxes: Sequence[Mapping[str, object]]) -> str:
@@ -39,15 +56,18 @@ def restore_ocr_lines(raw: str, boxes: Sequence[Mapping[str, object]]) -> str:
     result: list[str] = []
     row: list[tuple[float, str]] = []
     top = bottom = 0.0
+    parsed: list[tuple[float, float, float, str]] = []
     for box in boxes:
         coords, text = box.get("bbox"), box.get("text")
-        if not isinstance(text, str) or not isinstance(coords, list) or len(coords) != 4:
+        if not isinstance(text, str) or not isinstance(coords, (list, tuple)) or len(coords) != 4:
             return raw
         left, y0, _, y1 = coords
         if not all(isinstance(value, (int, float)) for value in (left, y0, y1)) or y0 >= y1:
             return raw
+        parsed.append((y0, y1, left, text))
+    for y0, y1, left, text in sorted(parsed):
         overlap = min(y1, bottom) - max(y0, top)
-        same_baseline = overlap >= 0.45 * min(y1 - y0, bottom - top)
+        same_baseline = overlap + 1e-8 >= 0.42 * min(y1 - y0, bottom - top)
         separate_medicine = FORM.match(text) and any(FORM.match(piece) for _, piece in row)
         if row and (not same_baseline or separate_medicine or len(row) >= 16):
             result.append(" ".join(piece for _, piece in sorted(row)))
@@ -57,23 +77,49 @@ def restore_ocr_lines(raw: str, boxes: Sequence[Mapping[str, object]]) -> str:
         row.append((left, text))
     if row:
         result.append(" ".join(piece for _, piece in sorted(row)))
-    return "\n".join(result)
+    return clean_sheet_text("\n".join(result))
+
+
+def merge_ocr_boxes_into_horizontal_lines(boxes: Sequence[Mapping[str, object]]) -> list[str]:
+    raw = "\n".join(str(box.get("text", "")) for box in boxes)
+    return extract_candidate_prescription_lines(restore_ocr_lines(raw, boxes))
 
 
 def extract_candidate_prescription_lines(text: str) -> list[str]:
     lines: list[str] = []
     before_rx: list[str] | None = None
     for raw in text[:32_000].splitlines():
-        line = raw.strip().lstrip("# ")
+        line = sanitize_opd_latin_line(raw).lstrip("# ")
         if _HEADER.match(line) or _LETTERHEAD.fullmatch(line):
             continue
         if header := RX.match(line):
             if before_rx is None:
                 before_rx, lines = lines, []
             line = header[1]
-        if line := _LIST_PREFIX.sub("", line).strip():
+        line = _LIST_PREFIX.sub("", line).strip()
+        if not line or re.fullmatch(r"[a-z][.:]?|[\d ._-]+", line, re.I):
+            continue
+        if lines and _CONTINUATION.match(line) and len(lines[-1]) + len(line) < 500:
+            lines[-1] += " " + line
+        elif len(lines) < MAX_MEDICINE_LINES:
             lines.append(line)
-    return (lines or before_rx or [])[:MAX_MEDICINE_LINES]
+    lines = lines or before_rx or []
+    # Only suppress a damaged Rx mark in the heading position of a multi-line slip.
+    if before_rx is None and len(lines) >= 3 and re.fullmatch(r"R[a4][.:]?", lines[0], re.I):
+        lines.pop(0)
+    return lines[:MAX_MEDICINE_LINES]
+
+
+def clear_raster_prescription(text: str) -> bool:
+    lines = extract_candidate_prescription_lines(text)
+    return (
+        2 <= len(lines) < MAX_MEDICINE_LINES
+        and any(RX.match(line) for line in text.splitlines())
+        and all(
+            (FORM.match(line) or SCHEDULE.search(line)) and medicine_catalog().has_core_name(line)
+            for line in lines
+        )
+    )
 
 
 def needs_contrast_read(text: str, raster_ocr: str) -> bool:
@@ -92,7 +138,49 @@ def needs_contrast_read(text: str, raster_ocr: str) -> bool:
 
 
 def _line_quality(line: str) -> int:
-    return 2 * bool(FORM.search(line) or SCHEDULE.search(line)) + bool(_PHARMA_SUFFIX.search(line))
+    return (
+        5 * medicine_catalog().has_core_name(line)
+        + 2 * bool(FORM.search(line) or SCHEDULE.search(line))
+        + bool(_PHARMA_SUFFIX.search(line))
+    )
+
+
+def _restore_flat_list(visual: str, raster: str) -> str:
+    """Restore whitespace only if every raster row aligns with consecutive visual words."""
+    rows = extract_candidate_prescription_lines(raster)
+    lines = visual.splitlines()
+    if len(rows) < 2 or len(rows) >= MAX_MEDICINE_LINES or not lines:
+        return visual
+    last = lines[-1]
+    heading = RX.match(last)
+    body = heading[1] if heading else last
+    words = body.split()
+    if not len(rows) <= len(words) <= len(rows) * 16 or len(body) > 4000:
+        return visual
+    if len(extract_candidate_prescription_lines(visual)) != 1:
+        return visual
+    restored = lines[:-1]
+    if heading:
+        restored.append(last[:heading.start(1)].rstrip())
+    offset = 0
+    for row in rows:
+        target = re.sub(r"\W", "", row.casefold())
+        if not 4 <= len(target) <= 120:
+            return visual
+        best_score, end = 0.0, offset
+        candidate = ""
+        for index in range(offset, min(offset + 16, len(words))):
+            candidate += re.sub(r"\W", "", words[index].casefold())
+            if len(candidate) > len(target) * 1.5:
+                break
+            score = SequenceMatcher(None, candidate, target, autojunk=False).ratio()
+            if score > best_score:
+                best_score, end = score, index + 1
+        if best_score < 0.72:
+            return visual
+        restored.append(" ".join(words[offset:end]))
+        offset = end
+    return "\n".join(restored) if offset == len(words) else visual
 
 
 def merge_prescription_reads(*reads: str) -> str:
@@ -102,9 +190,12 @@ def merge_prescription_reads(*reads: str) -> str:
         lines = extract_candidate_prescription_lines(text)
         return sum(_line_quality(line) for line in lines), len(lines)
 
-    # Visual passes share the full-sheet context. Raster OCR is only a fallback.
+    # Prefer visual context on ambiguous slips, while retaining well-supported raster reads.
     visual_reads = [text for text in reads[:2] if text.strip()]
-    selected = max(visual_reads or reads, key=rank).strip()
+    supported = [text for text in reads[2:] if clear_raster_prescription(text)]
+    selected = max(visual_reads + supported or reads, key=rank).strip()
+    if len(reads) >= 3 and selected in visual_reads:
+        selected = _restore_flat_list(selected, reads[2])
     occupied = {line.split(":", 1)[0].casefold().strip() for line in selected.splitlines()}
     headers = []
     for text in reads:

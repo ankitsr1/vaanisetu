@@ -20,9 +20,15 @@ export interface OpdMedicine {
   match_status: 'catalog_exact' | 'fuzzy_corrected' | 'needs_review' | 'unverified_handwritten';
   catalog_source: 'full_254k_sqlite' | 'core_indian_pharma' | 'none';
   alternatives?: MedicineCandidate[];
+  top_candidate?: MedicineCandidate | null;
+  visual_rerank_verified?: boolean;
+  reviewer_confirmed?: boolean;
 }
 
 export interface OpdResult {
+  engine_label?: string;
+  missing_fields_summary?: string[];
+  original_medicine_lines?: string[];
   patient_details: Record<string, string>;
   doctor_clinic_details: Record<string, string>;
   diagnosis: string;
@@ -39,6 +45,8 @@ export interface OpdResult {
   patient_voice_summary: string;
   clinical_safety_notice: string;
 }
+
+export type OpdReview = Pick<OpdResult, 'medicines' | 'missing_fields' | 'missing_fields_summary' | 'patient_voice_summary'>;
 
 export const medicineHeaders = ['Raw OCR', 'Catalog candidate', 'Generic salt', 'Written strength', 'Written schedule', 'Written duration', 'Catalog similarity', 'Match status'];
 export const statusLabels: Record<OpdMedicine['match_status'], string> = {
@@ -75,23 +83,88 @@ export const sampleResult: OpdResult = {
   clinical_safety_notice: safety,
 };
 
+export function confirmedLine(med: OpdMedicine): string {
+  if (!med.reviewer_confirmed) return med.raw_line;
+  return med.matched_brand + ' · Original reading — ' + med.raw_line;
+}
+
+export function missingSummary(medicines: OpdMedicine[], missing: string[]): string[] {
+  const metadata = missing.filter((key) => !/^medicine(?:s$|_)/.test(key));
+  const incomplete = medicines.filter((med) => !med.strength || !med.frequency || !med.duration).length;
+  const summary: string[] = [];
+  if (metadata.length) summary.push('Missing sheet details — ' + metadata.join(', ').replace(/_/g, ' '));
+  if (incomplete) summary.push('Confirm dose, schedule or duration on ' + incomplete + (incomplete === 1 ? ' medicine line.' : ' medicine lines.'));
+  if (!medicines.length) summary.push('No readable medicine lines.');
+  return summary;
+}
+
+export function reviewerSummary(medicines: OpdMedicine[], notice: string, fallback: string): string {
+  const confirmed = medicines.filter((med) => med.reviewer_confirmed).map((med) => med.matched_brand);
+  if (!confirmed.length) return fallback;
+  const names = confirmed.join(', ');
+  const summary = names.length <= 850 ? 'Reviewer confirmed ' + names + '. ' :
+    'The reviewer confirmed ' + confirmed.length + ' medicine lines. See the full list on screen. ';
+  return summary + notice;
+}
+
+const speechLabels: Record<string, [string, string, string]> = {
+  hi: ['समीक्षक ने इन नामों की पुष्टि की है।', 'पर्चे पर लिखे नामों की जाँच करें।',
+    'दवा देने से पहले डॉक्टर या फ़ार्मासिस्ट से दवा का नाम, मात्रा और समय जाँच लें।'],
+  ta: ['மதிப்பாய்வாளர் உறுதி செய்த பெயர்கள்.', 'மருந்துச் சீட்டில் உள்ள பெயர்களைச் சரிபார்க்கவும்.',
+    'மருந்து வழங்கும் முன் மருத்துவர் அல்லது மருந்தாளரிடம் மருந்தின் பெயர், அளவு மற்றும் நேரத்தைச் சரிபார்க்கவும்.'],
+  te: ['సమీక్షకుడు నిర్ధారించిన పేర్లు.', 'చీటీలోని మందుల పేర్లను సరిచూడండి.',
+    'మందులు ఇచ్చే ముందు డాక్టర్ లేదా ఫార్మసిస్ట్‌తో మందు పేరు, మోతాదు మరియు సమయాన్ని నిర్ధారించుకోండి.'],
+};
+
+export function prescriptionSpeech(result: OpdResult, language: string): string | undefined {
+  if (language === 'en') return result.patient_voice_summary;
+  const labels = speechLabels[language];
+  if (!labels) return undefined;
+  const names = result.medicines.filter((med) => med.reviewer_confirmed).map((med) => med.matched_brand).join(', ');
+  const intro = names && names.length <= 850 ? labels[0] + ' ' + names + '.' : labels[1];
+  return intro + ' ' + labels[2];
+}
+
+export function confirmMedicine(result: OpdResult, index: number, choice: MedicineCandidate): OpdResult {
+  const medicines = result.medicines.map((med, i) => i !== index ? med : {
+    ...med, reviewer_confirmed: true, matched_brand: choice.brand, generic_salt: choice.generic_salt,
+    visual_rerank_verified: med.visual_rerank_verified && med.top_candidate?.brand === choice.brand,
+    top_candidate: choice, confidence: choice.similarity,
+  });
+  const missing = result.missing_fields.filter((key) => key !== 'medicine_' + (index + 1) + '_matched_brand');
+  return {
+    ...result, medicines, missing_fields: missing, missing_fields_summary: missingSummary(medicines, missing),
+    original_medicine_lines: result.original_medicine_lines ?? result.medicines.map((med) => med.raw_line),
+    patient_voice_summary: reviewerSummary(medicines, result.clinical_safety_notice, result.patient_voice_summary),
+  };
+}
+
 export function medicineRows(result: OpdResult): string[][] {
-  return result.medicines.map((med) => [med.raw_line, med.matched_brand, med.generic_salt, med.strength,
-    med.frequency, med.duration, med.confidence > 0 ? Math.round(med.confidence * 100) + '%' : '',
-    statusLabels[med.match_status]]);
+  return result.medicines.map((med) => {
+    const lead = med.top_candidate ?? med.alternatives?.[0];
+    const status = med.reviewer_confirmed ? 'Reviewer confirmed' :
+      med.visual_rerank_verified ? 'Visual match · Needs review' : statusLabels[med.match_status];
+    return [med.raw_line, med.matched_brand || lead?.brand || '', med.generic_salt || lead?.generic_salt || '',
+      med.strength, med.frequency, med.duration, med.confidence > 0 ? Math.round(med.confidence * 100) + '%' : '', status];
+  });
 }
 
 export function opdExportRows(result: OpdResult): string[][] {
   const rows = medicineRows(result).map((row, index) => [...row, (result.medicines[index].alternatives || [])
     .map((item) => [item.brand, item.dosage_form, item.generic_salt].filter(Boolean).join(' · ')).join(' / ')]);
-  return [[...medicineHeaders, 'Catalog alternatives for review'], ...rows, [], ['Clinical safety notice', result.clinical_safety_notice],
-    ['Missing / unreadable information', result.missing_fields.join(', ')]];
+  const originals = result.original_medicine_lines;
+  const headers = originals ? ['Edited transcription', ...medicineHeaders.slice(1)] : medicineHeaders;
+  const source = originals ? [['Original scan'], ...originals.map((line) => [line])] : [];
+  return [[...headers, 'Catalog alternatives for review'], ...rows, [], ...source, ['Clinical safety notice', result.clinical_safety_notice],
+    ['Missing / unreadable information', missingSummary(result.medicines, result.missing_fields).join(' ')]];
 }
 
 export function opdReportJson(result: OpdResult): string {
   const report = { ...result };
   delete report.enhanced_preview_b64;
-  return JSON.stringify(report, null, 2);
+  return JSON.stringify(result.original_medicine_lines ? {
+    ...report, original_scan: result.clean_text, clean_text: result.medicines.map(confirmedLine).join('\n'),
+  } : report, null, 2);
 }
 
 export function exportOpdCsv(result: OpdResult): Blob {

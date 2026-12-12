@@ -72,10 +72,13 @@ from backend.pipeline.ocr_decision_gate import (
 from backend.pipeline.opd_handwriting import (
     OPD_HANDWRITING_CATEGORY,
     OPD_HANDWRITING_PROMPT,
+    clean_sheet_text,
+    clear_raster_prescription,
     merge_prescription_reads,
     needs_contrast_read,
     restore_ocr_lines,
 )
+from backend.pipeline.opd_handwriting_engine import run_specialist_opd_read_and_rerank
 from backend.pipeline.register_agent import RegisterToneAdapter
 from backend.pipeline.tier2_tiling_recovery import run_tier2_tile_recovery
 from backend.security.guard import is_safe_outbound_http_url
@@ -1765,7 +1768,7 @@ def _route_openai_vlm_endpoint(
         if is_mock_client:
             with httpx.Client(timeout=effective_timeout) as client:
                 resp = client.post(api_url, json=json_payload)
-                if resp.status_code in {400, 422}:
+                if resp.status_code in {400, 422} and json_payload is not base_payload:
                     resp = client.post(api_url, json=base_payload)
         else:
             client = _get_vlm_http_client()
@@ -1782,7 +1785,7 @@ def _route_openai_vlm_endpoint(
                     else timeout_s
                 )
                 resp = client.post(api_url, json=json_payload, timeout=retry_timeout)
-            if resp.status_code in {400, 422}:
+            if resp.status_code in {400, 422} and json_payload is not base_payload:
                 # Graceful fallback for endpoints that reject structured response_format
                 resp = client.post(api_url, json=base_payload, timeout=effective_timeout)
         if resp.status_code != 200:
@@ -2116,6 +2119,14 @@ class DocumentAIProcessor:
     ]:
         """Run Vaani-Verify triage, OCR, noise filtering, consensus VLM & loop verification."""
         if quality.get("handwritten_opd"):
+            if original_sheet is not None and not self._custom_ocr_fn and not self._vlm_caller:
+                specialist = run_specialist_opd_read_and_rerank(
+                    original_sheet, vlm_deadline or time.monotonic() + 28.0,
+                )
+                if specialist is not None:
+                    text, medicines = specialist
+                    quality["opd_medicines"] = [row.model_dump() for row in medicines]
+                    return text, "Vaani-Rx™ Vision", [], {}, {}, True
             return self._read_handwritten_opd(
                 enhanced, page_num, vlm_deadline, original_sheet=original_sheet,
             )
@@ -2555,8 +2566,12 @@ class DocumentAIProcessor:
         *, original_sheet: Image.Image | None = None,
     ) -> tuple[str, str, list[dict[str, Any]], dict[str, Any], dict[str, Any], bool]:
         raw, engine, boxes = self._run_ocr_with_boxes(image, page=page, already_enhanced=True)
-        raw = "" if engine.startswith("pillow_fallback") else restore_ocr_lines(raw, boxes)
-        if self._vlm_caller is None and os.getenv("VAANISETU_VLM_MODE", "auto").lower() == "off":
+        raw = "" if engine.startswith("pillow_fallback") else clean_sheet_text(
+            restore_ocr_lines(raw, boxes)
+        )
+        if clear_raster_prescription(raw) or (
+            self._vlm_caller is None and os.getenv("VAANISETU_VLM_MODE", "auto").lower() == "off"
+        ):
             return raw, engine, boxes, {}, {}, False
 
         def read(sheet: Image.Image, cutoff: float | None) -> str:
@@ -2566,15 +2581,20 @@ class DocumentAIProcessor:
                     image=sheet, category=OPD_HANDWRITING_CATEGORY, deadline=cutoff,
                 )
             ) or {}
-            return str(output.get("text") or "")[:32_000]
+            return clean_sheet_text(str(output.get("text") or ""))
 
         now = time.monotonic()
+        deadline = min(deadline, now + 10) if deadline is not None else None
         first_deadline = now + 0.7 * (deadline - now) if deadline is not None else None
         first = read(original_sheet if original_sheet is not None else image, first_deadline)
         second = ""
         enough_time = deadline is None or deadline - time.monotonic() > 2.5
-        if enough_time and needs_contrast_read(first or raw, raw):
+        if enough_time and first and needs_contrast_read(first, raw):
             with ImageOps.grayscale(image) as gray:
+                # Avoid paying to encode millions of interpolated pixels on a short slip.
+                if original_sheet is not None:
+                    edge = max(640, max(original_sheet.size))
+                    gray.thumbnail((edge, edge), Image.Resampling.LANCZOS)
                 with ImageOps.autocontrast(gray, cutoff=0.5) as contrast:
                     second = read(contrast, deadline)
         text = merge_prescription_reads(first, second, raw)
