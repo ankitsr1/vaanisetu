@@ -49,7 +49,7 @@ export const SovereignHeroExperience: React.FC<SovereignHeroProps> = ({
   const fftBars = useMemo(() => [0.35, 0.72, 1.0, 0.65, 0.88, 0.48], []);
 
   return (
-    <section className="relative overflow-x-clip pt-12 pb-16 sm:pt-16 lg:pt-20">
+    <section className="home-ambient relative overflow-x-clip pt-12 pb-16 sm:pt-16 lg:pt-20">
       {/* Full-bleed Luminous Skylight Mesh Aura */}
       <div
         aria-hidden="true"

@@ -46,6 +46,7 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.2.0-web)', () => {
     renderAt('/products/opd-prescription');
     expect(await screen.findByText(/Full-Page Mode.*No Cropping/i)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /sample results/i }));
+    expect(screen.getByRole('button', { name: 'Rotate clockwise' })).toBeVisible();
     expect(screen.getByRole('columnheader', { name: 'Generic salt' })).toBeInTheDocument();
     expect(screen.getByText(/Missing \/ Unreadable Information/i)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Explain Prescription Aloud/i })).toBeInTheDocument();
@@ -66,7 +67,7 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.2.0-web)', () => {
       enhanced_preview_b64: 'YWJj',
       medicines: [{ ...sampleResult.medicines[0], raw_line: 'its\' onset', matched_brand: '', generic_salt: '',
         match_status: 'needs_review', alternatives: [
-          { brand: 'Emeset Injection', generic_salt: 'Ondansetron (2mg/ml)', dosage_form: 'Injection', similarity: 0.45 },
+          { brand: 'Emeset Injection', generic_salt: 'Ondansetron (2mg/ml)', dosage_form: 'Injection', similarity: 0.85 },
         ] }],
     });
     const { unmount } = renderAt('/products/opd-prescription');

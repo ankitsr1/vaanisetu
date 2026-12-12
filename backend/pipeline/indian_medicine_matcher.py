@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import gzip
 import json
+import logging
 import os
 import re
 import sqlite3
@@ -19,6 +20,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+logger = logging.getLogger(__name__)
 ROOT = Path(__file__).resolve().parents[2]
 CORE_PATH = ROOT / "backend/data/indian_medicines_core.json.gz"
 DB_PATH = ROOT / "data_local/indian_medicines_254k.sqlite"
@@ -224,6 +226,41 @@ class IndianMedicineCatalog:
         except sqlite3.Error:
             return ""  # Older installations lack the optional ingredient index.
 
+    def search(self, query: str, form: str = "") -> list[MedicineCandidate]:
+        """Explicit reviewer lookup by brand or ingredient prefix. No inferred confidence."""
+        key = normalize_name(query)
+        if len(key) < 2 or len(key) > 80:
+            return []
+        family = _form_family(form)
+        entries = [entry for entry in self._core if normalize_name(entry.brand).startswith(key)
+                   or entry.salt.casefold().startswith(key)]
+        if self._db.is_file():
+            try:
+                with closing(
+                    sqlite3.connect(self._db.resolve().as_uri() + "?mode=ro", uri=True)
+                ) as conn:
+                    for column in ("normalized", "salt COLLATE NOCASE"):
+                        rows = conn.execute(
+                            f"SELECT brand,salt,form FROM medicines WHERE {column} >= ? "
+                            f"AND {column} < ? AND active=1 ORDER BY {column} LIMIT 48",
+                            (key, key + chr(0x10ffff)),
+                        )
+                        entries.extend(normalize_catalog_entry(CatalogEntry(*row)) for row in rows)
+            except sqlite3.Error:
+                logger.debug("Optional prescription search index unavailable")
+        seen = set()
+        results = []
+        for entry in entries:
+            identity = (entry.brand, entry.salt, entry.form)
+            if identity in seen or (family and family != _form_family(entry.form)):
+                continue
+            seen.add(identity)
+            results.append(MedicineCandidate(brand=entry.brand, generic_salt=entry.salt,
+                                             dosage_form=entry.form, similarity=0))
+            if len(results) == 6:
+                break
+        return results
+
     def has_core_name(self, line: str) -> bool:
         body = SCHEDULE.sub(" ", DURATION.sub(" ", FORM.sub("", line[:500])))
         return normalize_name(body) in self._exact
@@ -312,6 +349,11 @@ class IndianMedicineCatalog:
         prefix = form or blurred_injection
         body = raw[prefix.end() :] if prefix else raw
         written_form = _form_family(form[1]) if form else ""
+        dose_form = re.search(
+            r"\b(tabs?|tablets?|caps?|capsules?|drops?|injections?|gel|cream)\b", body, re.I
+        )
+        if dose_form and not written_form:
+            written_form = _form_family(dose_form[1])
         wanted_form = "injection" if blurred_injection else written_form
         # A second dose belongs to the course, not to a second product or a compound.
         first_step = re.split(r"\bfollowed\s*by\b", body, maxsplit=1, flags=re.I)[0]
@@ -320,13 +362,22 @@ class IndianMedicineCatalog:
         schedules = list(dict.fromkeys(schedule_tokens))
         cleaned = SCHEDULE.sub(" ", DURATION.sub(" ", first_step)).strip(" .,:;-_\t")
         cleaned = re.sub(r"\s+(?:i\.?\s*[vm]\b|day\s*\d).*", "", cleaned, flags=re.I)
+        if dose_form:
+            cleaned = re.split(
+                r"\s*[-=,]\s*(?=[\dZ]|(?:one|two)\b)|\s+\d+\s+(?=tabs?\b|caps?\b)",
+                cleaned,
+                maxsplit=1,
+                flags=re.I,
+            )[0]
         first, separator, last = cleaned.rpartition(" ")
         repaired = _SUFFIX_REPAIR.get(last.casefold()) if separator else None
         if repaired:
             cleaned = first + " " + repaired
         # A stray number or short fragment before a damaged brand is not a dose.
         # Use the remaining text for review suggestions only.
-        uncertain_prefix = re.match(r"^\d+\s+(?!mcg\b)(?=[a-z]{3})", cleaned, re.I)
+        uncertain_prefix = re.match(
+            r"^\d{1,3}[\"'′″]?\s+(?!(?:mcg|mg|ml|iu|gm)\b)(?=[a-z]{3})", cleaned, re.I
+        )
         if repaired and not prefix:
             fragment = re.match(r"^\w{1,3}\s+(?=[a-z]{3})", cleaned, re.I)
             uncertain_prefix = fragment or uncertain_prefix
@@ -365,7 +416,9 @@ class IndianMedicineCatalog:
             catalog_form = _form_family(entry.form)
             same_form = not wanted_form or wanted_form == catalog_form
             oral_forms = {"tablet", "capsule"}
-            if not same_form and not {wanted_form, catalog_form} <= oral_forms:
+            if (dose_form and not same_form) or (
+                not same_form and not {wanted_form, catalog_form} <= oral_forms
+            ):
                 continue
             target_stem, target_suffix = _brand_parts(target)
             if catalog_form == "injection" and wanted_form == "injection":

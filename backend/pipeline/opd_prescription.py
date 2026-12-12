@@ -32,6 +32,8 @@ FIELD_NAMES = {
     "patient name": "patient_name",
     "name": "patient_name",
     "age": "age",
+    "visit date": "visit_date",
+    "date": "visit_date",
     "bp": "blood_pressure",
     "pulse": "pulse",
     "temperature": "temperature",
@@ -73,6 +75,13 @@ class OpdPrescriptionResult(BaseModel):
     clinical_safety_notice: str = SAFETY_NOTICE
 
 
+class CatalogSearchRequest(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+    query: Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=80)]
+    form: str = Field(default="", max_length=30)
+
+
 class PrescriptionReviewRequest(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
 
@@ -96,6 +105,16 @@ def review_medicine_lines(lines: list[str]) -> PrescriptionReview:
 
 
 def _summarize(medicines: list[MatchedPrescriptionMedicine]) -> PrescriptionReview:
+    for row in medicines:
+        candidates = [c for c in row.alternatives if c.similarity >= 0.78]
+        row.alternatives = candidates
+        if row.top_candidate and row.top_candidate.similarity < 0.78:
+            row.top_candidate = None
+            row.visual_rerank_verified = False
+            row.confidence = 0
+        if row.match_status == "fuzzy_corrected" and row.confidence < 0.9:
+            row.matched_brand = row.generic_salt = ""
+            row.match_status = "needs_review"
     missing = [] if medicines else ["medicines"]
     for index, medicine in enumerate(medicines, 1):
         missing.extend(
@@ -121,6 +140,32 @@ def _summarize(medicines: list[MatchedPrescriptionMedicine]) -> PrescriptionRevi
         medicines=medicines, missing_fields=missing, missing_fields_summary=grouped,
         patient_voice_summary=summary + SAFETY_NOTICE,
     )
+
+
+def printed_fields(text: str) -> dict[str, str]:
+    """Keep literal OCR readings, including uncertain spelling and date order."""
+    fields: dict[str, str] = {}
+    for line in text.splitlines():
+        line = line.strip()
+        if len(line) > 300:
+            continue
+        for key, pattern in (
+            ("clinic_name", r"^(.+(?:medical\s*cent(?:re|er)|hospital|clinic))$"),
+            ("doctor_name", r"^(Dr[.]?\s+[\w][\w .'-]{1,80})$"),
+            (
+                "patient_name",
+                r"^(?:patient\s+)?name\s*[: ]\s*([\w][\w .'-]*?)(?=\s+(?:age|sex|date)\b|$)",
+            ),
+            ("age", r"\bage\s*[: ]\s*(\d{1,3})\b"),
+            (
+                "visit_date",
+                r"(?:^|\s)date\s*[: ]\s*([0-9O]{1,4}[-/.][0-9O]{1,2}[-/.][0-9O]{2,4})\b",
+            ),
+        ):
+            match = re.search(pattern, line, re.I)
+            if match and match[1].strip().casefold() not in {"unknown", "unreadable"}:
+                fields.setdefault(key, match[1].strip())
+    return fields
 
 
 def process_opd_prescription(processor: DocumentAIProcessor, data: bytes) -> OpdPrescriptionResult:
@@ -151,7 +196,7 @@ def process_opd_prescription(processor: DocumentAIProcessor, data: bytes) -> Opd
         vlm_deadline=min(compute_batch_vlm_deadline(), time.monotonic() + 32.0),
     )
     text = analysis.raw_text[:32_000]
-    fields: dict[str, str] = {}
+    fields = printed_fields(text)
     for line in text.splitlines():
         line = line.strip().lstrip("# ").strip()
         if not line:
@@ -186,7 +231,14 @@ def process_opd_prescription(processor: DocumentAIProcessor, data: bytes) -> Opd
     return OpdPrescriptionResult(
         patient_details={
             key: fields[key]
-            for key in ("patient_name", "age", "blood_pressure", "pulse", "temperature")
+            for key in (
+                "patient_name",
+                "age",
+                "visit_date",
+                "blood_pressure",
+                "pulse",
+                "temperature",
+            )
             if key in fields
         },
         doctor_clinic_details={

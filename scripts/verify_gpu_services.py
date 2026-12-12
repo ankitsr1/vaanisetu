@@ -90,6 +90,7 @@ def wait_for_services_ready(
     launcher_pid: int | None = None,
 ) -> dict[str, Any]:
     """Poll local FastAPI /health, /warmup, and live Cloudflare KV until ready."""
+    wait_started_utc = datetime.now(tz=UTC) - timedelta(seconds=15)
     deadline = time.monotonic() + timeout_sec
     last_err = ""
     local_base = base_url.rstrip("/")
@@ -117,8 +118,8 @@ def wait_for_services_ready(
 
     kv_body: dict[str, Any] = {}
     if check_kv:
-        wait_started_utc = datetime.now(tz=UTC) - timedelta(seconds=15)
-        kv_deadline = max(time.monotonic() + 30.0, deadline)
+        propagation_budget = 90.0 if launcher_pid is not None else min(30.0, timeout_sec)
+        kv_deadline = max(time.monotonic() + propagation_budget, deadline)
         kv_delay = 1.0
         kv_converged = False
         while time.monotonic() < kv_deadline:

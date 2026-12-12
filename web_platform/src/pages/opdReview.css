@@ -1,0 +1,45 @@
+.opd-layout {
+  background: radial-gradient(ellipse at 12% 4%,#ee702011,transparent 47%),radial-gradient(ellipse at 95% 32%,#119e8910,transparent 55%);
+  font-variant-numeric: tabular-nums;
+}
+.opd-sheet { position:relative; overflow:hidden; }
+.opd-viewport { width:100%; overflow:auto; max-height:55vh; overscroll-behavior:contain; }
+.opd-viewport button,.opd-viewport img {display:block; margin:auto; width:100%;}
+.opd-viewport img {height:auto;max-height:none;object-fit:contain;}
+.opd-controls,.opd-metadata {display:flex;flex-wrap:wrap;gap:.5rem;margin:.75rem 0;}
+.opd-controls button,.opd-metadata div {border:1px solid var(--border-hairline);padding:.5rem .8rem;border-radius:.75rem;}
+.opd-controls button {min-height:44px;background:var(--bg-canvas);}
+.opd-metadata dt {font-size:.72rem;color:var(--ink-muted);}
+.opd-metadata dd {font-weight:600;overflow-wrap:anywhere;}
+.opd-sheet[data-scanning=true]::after {content:"";pointer-events:none;position:absolute;left:5%;right:5%;top:25%;height:2px;background:var(--brand-emerald);box-shadow:0 0 12px #0d9488;}
+@media(prefers-reduced-motion:no-preference){.opd-sheet[data-scanning=true]::after {animation:opd-scan 2.6s ease-in-out infinite alternate;}@keyframes opd-scan {to {top:72%;}}}
+.has-result table,.has-result tbody {display:block;}
+.has-result colgroup {display:none;}
+.has-result thead {position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);}
+.has-result tbody tr {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));margin:.75rem 0;padding:.75rem;border:1px solid var(--border-hairline);border-radius:1rem;background:var(--bg-canvas);}
+.has-result tbody td {display:block;}
+.has-result tbody td.hidden {display:none;}
+.has-result tbody td > span[aria-hidden] {display:block;}
+.has-result [aria-label="Medicine catalog candidates"] {border:0;}
+@media(min-width:960px){
+  .has-result .opd-shell {display:grid;grid-template-columns:minmax(280px,.72fr) minmax(0,1.28fr);align-items:start;gap:1.5rem;max-width:83rem;}
+  .has-result .opd-shell > div:first-child {position:sticky;top:5.7rem;display:flex;flex-direction:column;padding:1.15rem;max-height:calc(100dvh - 6.4rem);overflow:auto;}
+  .has-result h1 {font-size:2.25rem;}
+  .has-result .opd-shell > section {margin:0;}
+  .has-result .opd-sheet {flex-shrink:0;}
+}
+
+@media print {
+  body:has(.opd-layout) :is(header,footer,nav) {display:none !important;}
+  .has-result .opd-shell {display:block;padding:0;max-width:none;}
+  .has-result .opd-shell > div:first-child, .has-result :is(button,input,select,dialog,textarea,pre,.opd-audio,[aria-label="Output format"]), .has-result fieldset label {display:none;}
+  .has-result .vs-card {box-shadow:none;overflow:visible;border:0;padding:0;}
+  .has-result tbody tr,.opd-metadata div {break-inside:avoid;}
+  .has-result [aria-label="Medicine catalog candidates"] {overflow:visible;}
+  .has-result tbody td:first-child, .has-result tbody td:nth-child(2) {grid-column:span 2;}
+}
+
+@media print {
+  .has-result [data-print-candidate]::before {content:attr(data-print-candidate);display:block;}
+  .has-result fieldset > * {display:none;}
+}

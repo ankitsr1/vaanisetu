@@ -39,13 +39,16 @@ from backend.pipeline.document_ai import (
     split_document_bundle,
     translate_document_batch,
 )
+from backend.pipeline.indian_medicine_matcher import medicine_catalog
 from backend.pipeline.indic_roll_reconciler import (
     MAX_CARDS_PER_PAGE,
     MAX_RECONCILE_RECORDS,
     MAX_RECONCILE_SERIAL,
     reconcile_multi_page_serial_records,
 )
+from backend.pipeline.opd_handwriting_engine import deep_review
 from backend.pipeline.opd_prescription import (
+    CatalogSearchRequest,
     PrescriptionReviewRequest,
     process_opd_prescription,
     review_medicine_lines,
@@ -262,7 +265,7 @@ def create_document_ai_router(
         )
 
     @router.post('/opd-prescription')
-    async def opd_prescription(request: Request) -> Response:
+    async def opd_prescription(request: Request, deep_read: bool = False) -> Response:
         _guard_http(request)
         if request.headers.get('content-type', '').split(';', 1)[0].lower() not in {
             'image/jpeg', 'image/png', 'image/webp', 'image/gif', 'image/bmp',
@@ -277,9 +280,13 @@ def create_document_ai_router(
                 data.extend(chunk)
             try:
                 async with shared_sem:
-                    result = await asyncio.to_thread(
-                        process_opd_prescription, shared_proc, bytes(data)
-                    )
+                    token = deep_review.set(deep_read)
+                    try:
+                        result = await asyncio.to_thread(
+                            process_opd_prescription, shared_proc, bytes(data)
+                        )
+                    finally:
+                        deep_review.reset(token)
             except DocumentValidationError as exc:
                 raise HTTPException(exc.status_code, sanitize_public_error(exc)) from exc
         text_fields = result.model_dump(mode='json', exclude={'enhanced_preview_b64'})
@@ -289,6 +296,17 @@ def create_document_ai_router(
         return Response(
             json.dumps(payload, ensure_ascii=False),
             media_type='application/json', headers={'Cache-Control': 'no-store'},
+        )
+
+    @router.post("/opd-prescription/catalog")
+    async def search_opd_catalog(request: Request, body: CatalogSearchRequest) -> Response:
+        _guard_http(request, route_class="lightweight_qa")
+        async with doc_sem:
+            entries = await asyncio.to_thread(medicine_catalog().search, body.query, body.form)
+        return Response(
+            json.dumps(sanitize_public_payload([item.model_dump() for item in entries])),
+            media_type="application/json",
+            headers={"Cache-Control": "no-store"},
         )
 
     @router.post("/opd-prescription/review")

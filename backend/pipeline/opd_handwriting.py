@@ -42,6 +42,8 @@ _CONTINUATION = re.compile(
 
 
 def sanitize_opd_latin_line(raw: str) -> str:
+    raw = re.sub(r"\$([^\n$]{1,120})\$", r"\1", raw)
+    raw = re.sub(r"\^\{((?:\\prime){1,2})\}", lambda m: "'" * m[1].count("prime"), raw)
     return " ".join(_NOISE.sub(" ", raw).split()).strip("|~ ")
 
 
@@ -96,6 +98,12 @@ def extract_candidate_prescription_lines(text: str) -> list[str]:
             if before_rx is None:
                 before_rx, lines = lines, []
             line = header[1]
+        if re.match(
+            r"^(?:[☐□O0]?\s*LABEL\b|(?:NO\s*)?REFILL(?:\b|[0-9O])|GENERIC\s+SUBSTITUTION\b|SIGNATURE\b|(?:PATIENT\s+)?NAME\s|ADDRESS\s|AGE\s+\d)",
+            line,
+            re.I,
+        ):
+            continue
         line = _LIST_PREFIX.sub("", line).strip()
         if not line or re.fullmatch(r"[a-z][.:]?|[\d ._-]+", line, re.I):
             continue

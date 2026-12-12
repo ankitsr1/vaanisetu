@@ -204,3 +204,7 @@ section[id],
 h2[id] {
   scroll-margin-top: 96px;
 }
+
+.home-ambient {background-image: radial-gradient(ellipse at 8% 24%, #f2641913, transparent 48%),radial-gradient(ellipse at 90% 64%, #0d948815,transparent 50%);}
+.home-task {border-top:3px solid var(--brand-emerald);background:linear-gradient(145deg,transparent 60%,#0d948809),var(--bg-canvas);}
+.home-task:focus-within {outline:2px solid var(--brand-emerald);outline-offset:3px;}

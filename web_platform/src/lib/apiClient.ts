@@ -1,5 +1,5 @@
 import { consumeSseStreamCleanly } from './sseCleanReader';
-import type { OpdResult, OpdReview } from './opdPrescription';
+import type { MedicineCandidate, OpdResult, OpdReview } from './opdPrescription';
 
 export interface SmartFrameAnchor {
   anchor_id: string;
@@ -759,8 +759,14 @@ export class VaaniApiClient {
     );
   }
 
-  async scanOpdPrescription(photo: Blob, signal: AbortSignal): Promise<OpdResult> {
-    return this.requestJson('/v1/documents/opd-prescription', {
+  async searchOpdCatalog(q: string, form: string, signal: AbortSignal): Promise<MedicineCandidate[]> {
+    return this.requestJson('/v1/documents/opd-prescription/catalog', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ query: q, form }), signal,
+    }, 8000);
+  }
+
+  async scanOpdPrescription(photo: Blob, signal: AbortSignal, deepRead = false): Promise<OpdResult> {
+    return this.requestJson('/v1/documents/opd-prescription' + (deepRead ? '?deep_read=true' : ''), {
       method: 'POST',
       headers: { 'Content-Type': photo.type || 'application/octet-stream' },
       body: photo,

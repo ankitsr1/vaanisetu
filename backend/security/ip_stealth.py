@@ -9,7 +9,10 @@ from typing import Any
 
 from fastapi import Request
 
-_RX_MODELS = r"(?:qwen(?:3(?:\.5)?|2\.5)(?:[-_]?vl)?|gemma\d*)(?::[\w.-]+)?"
+_RX_MODELS = (
+    r"(?:qwen(?:3(?:\.5)?|2\.5)(?:[-_]?vl)?|gemma\d*|deepseek-r1[\w.-]*"
+    r"|xtragpt|[a-z]:[\\/]ai[\\/]models(?:[\\/][\w.\\/-]*)?)(?::[\w.-]+)?"
+)
 FORBIDDEN_PUBLIC_LEAK_RE = re.compile(
     _RX_MODELS + r"|"
     r"rtx\s*4060|\brtx\b|rtx_cuda|local_rtx_8gb|glm[-_]?ocr|q8_0|rapidocr|indicconformer|"

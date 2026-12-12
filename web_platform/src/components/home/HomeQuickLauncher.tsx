@@ -20,6 +20,7 @@ const QUICK_TASKS = [
   {
     to: '/products/document-ai',
     step: 'Docs & Photos',
+    shortcuts: [{ label: 'Review a handwritten prescription', to: '/products/opd-prescription' }],
     title: 'Scan & Read a Document',
     desc: 'Upload IDs, bills, or PDFs — extract fields, translate, and hear 24 kHz audio.',
     cta: 'Open Document AI',
@@ -52,9 +53,6 @@ export const HomeQuickLauncher: React.FC = () => {
       className="mx-auto max-w-[1260px] px-4 pb-8 pt-2 sm:px-6"
     >
       <div className="mb-5 text-center">
-        <span className="text-xs font-extrabold uppercase tracking-[0.12em]" style={{ color: 'var(--brand-saffron)' }}>
-          Start Here · Pick a Task
-        </span>
         <h2 className="font-display mt-1 text-2xl sm:text-3xl" style={{ color: 'var(--ink-primary)' }}>
           What Would You Like To Do?
         </h2>
@@ -64,7 +62,7 @@ export const HomeQuickLauncher: React.FC = () => {
         {QUICK_TASKS.map(({ to, step, title, desc, cta, Icon, shortcuts }) => (
           <div
             key={title}
-            className="vs-card flex flex-col justify-between p-5"
+            className="vs-card home-task flex flex-col justify-between p-5"
           >
             <div>
               <div className="mb-3 flex items-center justify-between gap-2">

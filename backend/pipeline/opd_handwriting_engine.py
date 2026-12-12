@@ -9,6 +9,7 @@ import logging
 import os
 import re
 import time
+from contextvars import ContextVar
 from urllib.parse import urlsplit
 
 import httpx
@@ -37,11 +38,14 @@ __all__ = [
     "sanitize_opd_latin_line",
 ]
 logger = logging.getLogger(__name__)
+deep_review: ContextVar[bool] = ContextVar("deep_review", default=False)
 DEFAULT_MODELS = "qwen3-vl:4b-instruct,qwen3-vl:8b-instruct,qwen3.5:9b"
 READ_PROMPT = (
     "Read this entire Indian prescription. Transcribe the handwriting in Latin letters. "
-    "Return plain text only. First copy clearly labelled Patient, Doctor, Clinic, Diagnosis "
-    "or Follow up fields as Label: value if present. Then write Rx on its own line. Then "
+    "Return plain text only. First copy clearly labelled Patient, Age, Visit date, "
+    "Doctor, Clinic, Diagnosis "
+    "or Follow up. Copy each field with its own name, e.g. Patient: followed by the name. "
+    "Then write Rx on its own line. Then "
     "one line per handwritten medicine, in order. Keep each medicine together with all its "
     "written instructions, including continuation days. Preserve Tab, Cap, Inj, Syp, suffixes "
     "like SP, SR, DSR and exact written numbers. Ignore page furniture, signatures, registration "
@@ -98,14 +102,9 @@ def enhance_full_page_handwriting_no_crop(image_bgr: NDArray[np.uint8]) -> NDArr
 
 def _sheet(image: Image.Image) -> str:
     with ImageOps.exif_transpose(image) as upright, upright.convert("RGB") as rgb:
-        rgb.thumbnail((1120, 1120), Image.Resampling.LANCZOS)
+        rgb.thumbnail((1024, 1024), Image.Resampling.LANCZOS)
         with io.BytesIO() as buf:
-            if max(rgb.size) <= 600:
-                bgr = enhance_full_page_handwriting_no_crop(np.asarray(rgb)[:, :, ::-1])
-                with Image.fromarray(bgr[:, :, ::-1]) as enhanced:
-                    enhanced.save(buf, "PNG")
-            else:
-                rgb.save(buf, "PNG")
+            rgb.save(buf, "PNG")
             return base64.b64encode(buf.getvalue()).decode("ascii")
 
 
@@ -197,7 +196,7 @@ def run_specialist_opd_read_and_rerank(
             logger.debug("Prescription read unavailable (%s)", type(exc).__name__)
             return None
         lines = extract_candidate_prescription_lines(text)
-        if _all_names_unreadable(lines) and deadline - time.monotonic() > 3:
+        if deep_review.get() and _all_names_unreadable(lines) and deadline - time.monotonic() > 3:
             try:
                 literal = clean_sheet_text(_chat(
                     client, chat, model, encoded,
@@ -229,7 +228,7 @@ def run_specialist_opd_read_and_rerank(
                 "line_no": number, "read": line[:140],
                 "options": [[c.brand, c.dosage_form] for c in pool],
             })
-        if bundles:
+        if bundles and deep_review.get():
             prompt = COMPARE_PROMPT + json.dumps(bundles, ensure_ascii=False, separators=(",", ":"))
             try:
                 answer = _chat(client, chat, model, encoded, prompt, deadline, compare=True)

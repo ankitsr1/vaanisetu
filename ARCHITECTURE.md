@@ -7,7 +7,7 @@ Timestamps are omitted intentionally so prompt prefix caches stay warm across tu
 
 | Plane | Modules | Directed Edges | Import Cycles | Status |
 | --- | ---: | ---: | ---: | --- |
-| Python (`backend/`, `harness/`, `scripts/`, `edge_export/`) | 97 | 269 | 0 | ACYCLIC |
+| Python (`backend/`, `harness/`, `scripts/`, `edge_export/`) | 98 | 271 | 0 | ACYCLIC |
 | Dart (`app_mobile_web/lib/`, frozen mobile baseline) | 46 | 118 | 0 | ACYCLIC |
 
 ## Unreferenced Backend Modules
@@ -47,7 +47,7 @@ Timestamps are omitted intentionally so prompt prefix caches stay warm across tu
 - **`backend.storage` (6):** `backend.storage`, `backend.storage.base`, `backend.storage.category_store`, `backend.storage.hf_store`, `backend.storage.r2_store`, `backend.storage.sqlite_store`
 - **`edge_export` (7):** `edge_export`, `edge_export.build_pack_manifest`, `edge_export.distill_vits_recipe`, `edge_export.export_mt_ct2`, `edge_export.run_phase3_suite`, `edge_export.verify_edge_asr`, `edge_export.verify_edge_tts`
 - **`harness` (2):** `harness`, `harness.vaanisetu_eval_harness`
-- **`scripts` (23):** `scripts`, `scripts.audit_ocr_packages`, `scripts.backup_to_gdrive`, `scripts.benchmark_phase2`, `scripts.colab_t4_serve`, `scripts.deploy_hf_zerogpu_space`, `scripts.export_rl_preferences`, `scripts.generate_brand_assets`, `scripts.generate_code_graph`, `scripts.mirror_hf_packs_to_vaanisetu`, `scripts.mt_worker`, `scripts.prepare_demo_audio`, `scripts.publish_packs_to_hf`, `scripts.qr_terminal`, `scripts.run_full_accuracy_benchmarks`, `scripts.run_s2s_benchmark`, `scripts.seed_gcs_models`, `scripts.sync_indian_medicines_db`, `scripts.validate_ocr_decision_indic`, `scripts.verify_all`, `scripts.verify_cloudrun_l4`, `scripts.verify_gpu_services`, `scripts.verify_live_site`
+- **`scripts` (24):** `scripts`, `scripts.audit_ocr_packages`, `scripts.backup_to_gdrive`, `scripts.benchmark_opd_review`, `scripts.benchmark_phase2`, `scripts.colab_t4_serve`, `scripts.deploy_hf_zerogpu_space`, `scripts.export_rl_preferences`, `scripts.generate_brand_assets`, `scripts.generate_code_graph`, `scripts.mirror_hf_packs_to_vaanisetu`, `scripts.mt_worker`, `scripts.prepare_demo_audio`, `scripts.publish_packs_to_hf`, `scripts.qr_terminal`, `scripts.run_full_accuracy_benchmarks`, `scripts.run_s2s_benchmark`, `scripts.seed_gcs_models`, `scripts.sync_indian_medicines_db`, `scripts.validate_ocr_decision_indic`, `scripts.verify_all`, `scripts.verify_cloudrun_l4`, `scripts.verify_gpu_services`, `scripts.verify_live_site`
 
 ## Web 3D & Blender `.glb` Optimization Policy
 

@@ -145,6 +145,28 @@ def test_verify_gpu_services_checks_all_endpoints(monkeypatch) -> None:
         assert report["tunnel_health"]["status"] == "ok"
 
 
+def test_accepts_route_published_while_backend_is_warming(monkeypatch) -> None:
+    started = datetime.now(tz=UTC)
+    current = started
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return current
+
+    def fetch(url, **kwargs):
+        nonlocal current
+        if url.endswith("/warmup"):
+            current += timedelta(seconds=45)
+        if "runtime-config" in url:
+            return 200, {"backend_ws_url": "wss://example.test", "updated_at": started.isoformat()}
+        return 200, {"status": "ok"}
+
+    monkeypatch.setattr(verify_gpu_services, "datetime", Clock)
+    monkeypatch.setattr(verify_gpu_services, "_fetch_json", fetch)
+    assert verify_gpu_services.wait_for_services_ready()["health"]["status"] == "ok"
+
+
 def test_wait_for_services_rejects_stale_kv_timestamp(monkeypatch) -> None:
     stale_ts = (datetime.now(tz=UTC) - timedelta(hours=2)).isoformat()
 

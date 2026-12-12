@@ -176,7 +176,7 @@ def test_specialist_endpoint_reranks_one_sheet_without_inventing_answers(monkeyp
     with io.BytesIO() as buf, Image.new("RGB", (300, 400), "white") as page:
         page.save(buf, format="PNG")
         response = TestClient(app).post(
-            "/v1/documents/opd-prescription", content=buf.getvalue(),
+            "/v1/documents/opd-prescription?deep_read=true", content=buf.getvalue(),
             headers={"Content-Type": "image/png"},
         )
     assert response.status_code == 200 and len(calls) == 2
@@ -188,9 +188,9 @@ def test_specialist_endpoint_reranks_one_sheet_without_inventing_answers(monkeyp
     assert result["full_page_preserved"] and result["auto_crop_disabled"]
     assert not FORBIDDEN_PUBLIC_LEAK_RE.search(response.text)
     rows = result["medicines"]
-    assert [m["top_candidate"]["brand"] for m in rows[:3]] == [
-        "Zerodol-SP", "Pansec DSR", "Emeset Injection",
+    assert [m["top_candidate"]["brand"] if m["top_candidate"] else None for m in rows[:3]] == [
+        "Zerodol-SP", None, "Emeset Injection",
     ]
-    assert [m["visual_rerank_verified"] for m in rows] == [True, True, True, False]
+    assert [m["visual_rerank_verified"] for m in rows] == [True, False, True, False]
     assert not rows[-1]["matched_brand"] and not rows[-1]["top_candidate"]
     assert all(not m["strength"] and not m["frequency"] for m in rows)

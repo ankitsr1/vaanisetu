@@ -135,6 +135,9 @@ def write_core(entries: Iterator[CatalogEntry]) -> int:
 def index_skeletons(conn: sqlite3.Connection) -> None:
     """Build the secondary index transactionally on new and pre-existing catalogs."""
     conn.create_function("brand_skeleton", 1, brand_skeleton, deterministic=True)
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS medicine_salt_prefix ON medicines(salt COLLATE NOCASE, active)"
+    )
     conn.execute("CREATE TABLE IF NOT EXISTS medicine_skeleton (key TEXT, id INTEGER PRIMARY KEY)")
     conn.execute(
         "INSERT OR REPLACE INTO medicine_skeleton "
