@@ -5,6 +5,7 @@ from __future__ import annotations
 import base64
 import hmac
 import os
+import time
 from urllib.parse import parse_qsl
 
 from fastapi import HTTPException, Request, WebSocket
@@ -23,12 +24,28 @@ def verify_plivo_signature(
     connection: Request | WebSocket,
     origin: str,
     fields: dict[str, str] | None = None,
+    *,
+    max_skew_s: int = 300,
 ) -> str:
     key = os.environ.get("VAANISETU_PLIVO_AUTH_TOKEN", "").encode()
     nonce = connection.headers.get("X-Plivo-Signature-V3-Nonce", "")
+    ts_raw = connection.headers.get("X-Plivo-Signature-V3-Timestamp", "").strip()
     signatures = connection.headers.get("X-Plivo-Signature-V3", "")
     if not key or not 1 <= len(nonce) <= 128 or not 1 <= len(signatures) <= 512:
         return ""
+    if ts_raw:
+        try:
+            ts_val = float(ts_raw)
+        except ValueError:
+            return ""
+        if ts_val > 1e12:
+            ts_val /= 1000.0
+        if abs(time.time() - ts_val) > max_skew_s:
+            return ""
+    elif nonce.isdigit() and len(nonce) in (10, 13):
+        nonce_ts = float(nonce) / (1000.0 if len(nonce) == 13 else 1.0)
+        if abs(time.time() - nonce_ts) > max_skew_s:
+            return ""
     canonical = origin + connection.url.path
     query = sorted(connection.query_params.items())
     if query or fields:

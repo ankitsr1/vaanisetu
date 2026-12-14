@@ -9,10 +9,13 @@
     [string]$TunnelConfig = $env:CLOUDFLARED_TUNNEL_CONFIG,
     [string]$TunnelToken = $env:CLOUDFLARED_TUNNEL_TOKEN,
     [string]$CacheDir = "",
-    [string]$RestorePermanentUrl = ""
+    [string]$RestorePermanentUrl = "",
+    [switch]$SkipTunnel
 )
 
 $ErrorActionPreference = "Stop"
+$env:NO_PROXY = "127.0.0.1,localhost,::1"
+$env:no_proxy = "127.0.0.1,localhost,::1"
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
 $RepoRoot = Split-Path $PSScriptRoot -Parent
@@ -226,14 +229,16 @@ try {
     }
 
     $PublicHttpsUrl = ""
-    $TunnelModeLabel = "Quick Tunnel (ephemeral)"
+    $TunnelModeLabel = "Local Only (No Tunnel)"
     $UseNamedToken = (-not [string]::IsNullOrWhiteSpace($TunnelToken)) -and (-not [string]::IsNullOrWhiteSpace($TunnelPublicUrl))
     $HasLocalNamedConfig = (-not [string]::IsNullOrWhiteSpace($TunnelName)) -and (
         ((-not [string]::IsNullOrWhiteSpace($TunnelConfig)) -and (Test-Path $TunnelConfig)) -or
         (Test-Path (Join-Path (Join-Path $env:USERPROFILE ".cloudflared") "cert.pem"))
     )
 
-    if ($UseNamedToken) {
+    if ($SkipTunnel) {
+        Write-Host "[VaaniSetu VC Demo] SkipTunnel active — RTX FastAPI + Ollama running locally on http://127.0.0.1:$Port"
+    } elseif ($UseNamedToken) {
         $PublicHttpsUrl = $TunnelPublicUrl.TrimEnd("/")
         $TunnelModeLabel = "Named Tunnel Token -> $PublicHttpsUrl"
         Write-Host "[VaaniSetu VC Demo] Launching Cloudflare Named Tunnel via Token -> $PublicHttpsUrl"
@@ -271,7 +276,9 @@ try {
 
         for ($i = 0; $i -lt 60; $i++) {
             if ($cfProc.HasExited) {
-                throw "cloudflared exited unexpectedly with code $($cfProc.ExitCode)."
+                $errTail = ""
+                if (Test-Path $cfErrLog) { $errTail = (Get-Content $cfErrLog -Raw -ErrorAction SilentlyContinue) }
+                throw "cloudflared exited unexpectedly with code $($cfProc.ExitCode). Details: $errTail"
             }
             $combined = ""
             if (Test-Path $cfOutLog) { $combined += (Get-Content $cfOutLog -Raw -ErrorAction SilentlyContinue) }
@@ -291,9 +298,16 @@ try {
         }
     }
 
-    $WsUrl = $PublicHttpsUrl -replace "^https://", "wss://"
-    $CanonicalInvestorUrl = "https://vaanisetu.pages.dev/"
-    $FallbackInvestorUrl = "https://vaanisetu.pages.dev/?backend=$WsUrl"
+    if (-not $SkipTunnel) {
+        $WsUrl = $PublicHttpsUrl -replace "^https://", "wss://"
+        $CanonicalInvestorUrl = "https://vaanisetu.pages.dev/"
+        $FallbackInvestorUrl = "https://vaanisetu.pages.dev/?backend=$WsUrl"
+    } else {
+        $PublicHttpsUrl = "http://127.0.0.1:$Port"
+        $WsUrl = "ws://127.0.0.1:$Port"
+        $CanonicalInvestorUrl = "https://vaanisetu.pages.dev/"
+        $FallbackInvestorUrl = "http://localhost:8080"
+    }
     $KvNamespaceId = "3221229a1b084f6eb2fe9ca437fc77d3"
 
     function Publish-VaaniSetuKvBackend {
@@ -325,7 +339,7 @@ try {
     }
 
     Write-Host "[VaaniSetu VC Demo] Publishing live backend URL to Cloudflare KV..."
-    $KvSynced = Publish-VaaniSetuKvBackend -TargetWsUrl $WsUrl
+    $KvSynced = if ($SkipTunnel) { $false } else { Publish-VaaniSetuKvBackend -TargetWsUrl $WsUrl }
 
     $PrimaryUrl = if ($KvSynced) { $CanonicalInvestorUrl } else { $FallbackInvestorUrl }
 

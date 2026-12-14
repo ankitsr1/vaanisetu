@@ -2082,7 +2082,7 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.2.0-web)', () => {
     unmountVoice();
   });
 
-  it('Phase 54: renders VC Interactive Phone Simulator, 8 kHz PSTN chain, DTMF 0/9 routing & RBI HUD cleanly', async () => {
+  it('Phase 55: renders VaaniSetu Live Telephony Desk, strips URL PII, masks DPDP phone digits, toggles modes & handles DTMF 0/9 + Handoff cleanly', async () => {
     const errSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
 
     // 1. Unit test Web Audio PSTN bandpass chain + ITU-T Q.23 DTMF synthesizer + muted guard
@@ -2154,68 +2154,64 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.2.0-web)', () => {
     await closeAudioContextSafely(mockAudioCtx, 'close');
     expect(closeMock).toHaveBeenCalledTimes(1);
 
-    // 2. Render /products/voice-agents and exercise VC Interactive Phone Simulator
-    const { unmount } = renderAt('/products/voice-agents');
-    const sim = await screen.findByTestId('vc-phone-simulator');
-    expect(sim).toBeInTheDocument();
-    expect(screen.getByTestId('vc-call-timer').textContent).toBe('00:00');
-    expect(screen.getByTestId('vc-compliance-hud').textContent).toContain('RBI 08:00–19:00 IST Window');
-    expect(screen.getByTestId('vc-hud-ttfa-ms').textContent).toBe('--');
-    expect(screen.getByTestId('vc-hud-turn-ms').textContent).toBe('--');
+    // 2. Render /products/voice-agents with query PII -> verify stripped from URL immediately & rebranded UI
+    const { unmount } = renderAt('/products/voice-agents?prefill_name=Rajesh%20Sharma&vertical=bfsi');
+    const desk = await screen.findByTestId('live-telephony-desk');
+    expect(desk).toBeInTheDocument();
+    expect(window.location.search).toBe('');
+    expect(desk.textContent).toContain('VaaniSetu Live Telephony Desk');
+    expect(desk.textContent).not.toMatch(/VC Interactive|Phone Simulator/i);
+    expect(screen.getByTestId('desk-call-timer').textContent).toBe('00:00');
+    expect(screen.getByTestId('desk-compliance-hud').textContent).toContain('RBI 08:00–19:00 IST Window');
+    expect(screen.getByTestId('desk-hud-ttfa-ms').textContent).toBe('--');
+    expect(screen.getByTestId('desk-hud-turn-ms').textContent).toBe('--');
+    expect(screen.getByTestId('desk-inbound-card').textContent).toContain('+91 80 6434 2356');
+    expect(screen.getByTestId('desk-outbound-form')).toBeInTheDocument();
     expect(document.body.textContent).not.toContain(String.fromCharCode(96));
 
-    // Toggle 8 kHz Phone <-> 24 kHz HD filter
-    const pstnBtn = screen.getByTestId('vc-pstn-toggle-btn');
+    // Switch to Tab 2: Instant Browser Call -> test 8 kHz PSTN toggle & DPDP masked dialing
+    fireEvent.click(screen.getByTestId('desk-mode-browser'));
+    const pstnBtn = screen.getByTestId('desk-pstn-toggle-btn');
     expect(pstnBtn.textContent).toContain('8 kHz Phone');
     fireEvent.click(pstnBtn);
-    expect(screen.getByTestId('vc-pstn-toggle-btn').textContent).toContain('24 kHz HD');
+    expect(screen.getByTestId('desk-pstn-toggle-btn').textContent).toContain('24 kHz HD');
     fireEvent.click(pstnBtn);
-    expect(screen.getByTestId('vc-pstn-toggle-btn').textContent).toContain('8 kHz Phone');
+    expect(screen.getByTestId('desk-pstn-toggle-btn').textContent).toContain('8 kHz Phone');
 
-    // Dialing keypad digits while Idle updates handset dial display without premature DTMF hangup
-    fireEvent.click(screen.getByTestId('vc-dtmf-key-1'));
-    fireEvent.click(screen.getByTestId('vc-dtmf-key-9'));
-    fireEvent.click(screen.getByTestId('vc-dtmf-key-0'));
-    fireEvent.click(screen.getByTestId('vc-dtmf-key-#'));
-    const dialInput = screen.getByTestId('vc-dialed-number-display') as HTMLInputElement;
-    expect(dialInput.value).toBe('190#');
-    expect(screen.getByTestId('vc-call-status-pill').textContent).toBe('Idle');
-    fireEvent.click(screen.getByTestId('vc-dialed-backspace-btn'));
-    expect(dialInput.value).toBe('190');
-    fireEvent.click(screen.getByTestId('vc-dialed-clear-btn'));
+    // Dialing 10-digit phone displays DPDP masked +91 ••••••6183 (never full raw number in dial display)
+    for (const d of ['9', '8', '9', '9', '3', '4', '6', '1', '8', '3']) {
+      fireEvent.click(screen.getByTestId(`desk-dtmf-key-${d}`));
+    }
+    const dialInput = screen.getByTestId('desk-dialed-number-display') as HTMLInputElement;
+    expect(dialInput.value).toContain('6183');
+    expect(dialInput.value).not.toContain('9899346183');
+    expect(screen.getByTestId('desk-call-status-pill').textContent).toBe('Idle');
+    fireEvent.click(screen.getByTestId('desk-dialed-clear-btn'));
     expect(dialInput.value).toBe('');
 
-    // Switch scenario preset -> handset label, compliance badge & simulator preset update cleanly
-    fireEvent.click(screen.getByTestId('vc-preset-ecommerce_cod_ndr'));
-    expect(sim.textContent).toContain('E-Commerce 2-Hr COD/NDR');
-    expect(screen.getByTestId('vc-compliance-hud').textContent).toContain('TRAI 09:00–21:00');
-    fireEvent.click(screen.getByTestId('vc-call-toggle-btn'));
+    // Switch scenario preset -> handset label & compliance badge update cleanly
+    fireEvent.click(screen.getByTestId('desk-preset-ecommerce_cod_ndr'));
+    expect(desk.textContent).toContain('E-Commerce 2-Hr COD/NDR');
+    expect(screen.getByTestId('desk-compliance-hud').textContent).toContain('TRAI 09:00–21:00');
+    fireEvent.click(screen.getByTestId('desk-call-toggle-btn'));
     await waitFor(() => {
-      expect(screen.getByTestId('vc-call-status-pill').textContent).toContain('Connected');
+      expect(screen.getByTestId('desk-call-status-pill').textContent).toContain('Connected');
     });
 
-    // Pressing keypad in-call displays dialed DTMF digit AND triggers human transfer on 0
-    fireEvent.click(screen.getByTestId('vc-dtmf-key-1'));
-    expect(dialInput.value).toContain('1');
-
-    // DTMF 0 triggers Human Escalation state
-    fireEvent.click(screen.getByTestId('vc-dtmf-key-0'));
-    expect(dialInput.value).toContain('0');
-    expect(screen.getByTestId('vc-call-status-pill').textContent).toContain('Escalated to Human');
-    expect(screen.getByTestId('vc-dtmf-outcome-banner').textContent).toContain('Transferred to Human Agent Queue');
+    // DTMF 0 triggers Human Escalation & Handoff Summary Card
+    fireEvent.click(screen.getByTestId('desk-dtmf-key-0'));
+    expect(screen.getByTestId('desk-call-status-pill').textContent).toContain('Escalated to Human');
+    expect(screen.getByTestId('desk-outcome-banner').textContent).toContain('Transferred to Human Agent Queue');
+    expect(screen.getByTestId('desk-handoff-card')).toBeInTheDocument();
 
     // Start again and press DTMF 9 -> Instant TRAI DND Opt-Out Recorded
-    fireEvent.click(screen.getByTestId('vc-call-toggle-btn'));
+    fireEvent.click(screen.getByTestId('desk-call-toggle-btn'));
     await waitFor(() => {
-      expect(screen.getByTestId('vc-call-status-pill').textContent).toContain('Connected');
+      expect(screen.getByTestId('desk-call-status-pill').textContent).toContain('Connected');
     });
-    fireEvent.click(screen.getByTestId('vc-dtmf-key-9'));
-    expect(screen.getByTestId('vc-call-status-pill').textContent).toContain('DND Opted Out');
-    expect(screen.getByTestId('vc-dtmf-outcome-banner').textContent).toContain('Instant TRAI DND Opt-Out Recorded');
-
-    // Carrier Sandbox Test (PIN) modal opens cleanly
-    fireEvent.click(screen.getByTestId('open-demo-ring-modal-btn'));
-    expect(screen.getByTestId('demo-ring-sandbox-modal')).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId('desk-dtmf-key-9'));
+    expect(screen.getByTestId('desk-call-status-pill').textContent).toContain('DND Opted Out');
+    expect(screen.getByTestId('desk-outcome-banner').textContent).toContain('Instant TRAI DND Opt-Out Recorded');
 
     unmount();
     expect(errSpy).not.toHaveBeenCalled();

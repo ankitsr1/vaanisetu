@@ -4,7 +4,7 @@ import { PhoneCall, PhoneOff, Plus, ShieldCheck, Sparkles, Trash2 } from 'lucide
 import { LANGUAGES_23, formatDropdownLanguageLabel } from '../data/languages';
 import { usePlatform } from '../context/usePlatform';
 import { VoiceAnalyticsAndMonitoring } from '../components/voice/VoiceAnalyticsAndMonitoring';
-import { VcPhoneSimulator } from '../components/voice/VcPhoneSimulator';
+import { LiveTelephonyDesk } from '../components/voice/LiveTelephonyDesk';
 
 type AgentTab = 'builder' | 'graph' | 'calls' | 'insights';
 
@@ -110,10 +110,24 @@ const DEFAULT_TEMPLATES: AgentItem[] = [
 
 export const VoiceAgentsPage: React.FC = () => {
   const [searchParams] = useSearchParams();
-  const prefillName = (searchParams.get('prefill_name') || '').trim();
-  const verticalParam = (searchParams.get('vertical') || '').trim().toLowerCase();
+  const [prefillName] = useState<string>(() => (searchParams.get('prefill_name') || '').trim());
+  const [verticalParam] = useState<string>(() => (searchParams.get('vertical') || '').trim().toLowerCase());
   const isBfsiKyc = Boolean(prefillName) || verticalParam === 'bfsi';
   const { backendStatus, backendWs, api, audio, toast } = usePlatform();
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.location.search) return;
+    const params = new URLSearchParams(window.location.search);
+    if (params.has('prefill_name') || params.has('vertical')) {
+      params.delete('prefill_name');
+      params.delete('vertical');
+      const remaining = params.toString();
+      const nextUrl = remaining
+        ? `${window.location.pathname}?${remaining}${window.location.hash}`
+        : `${window.location.pathname}${window.location.hash}`;
+      window.history.replaceState(null, '', nextUrl);
+    }
+  }, []);
   const [tab, setTab] = useState<AgentTab>('builder');
   const [agents, setAgents] = useState<AgentItem[]>(DEFAULT_TEMPLATES);
   const [selectedId, setSelectedId] = useState<string>(isBfsiKyc ? 'agent_bfsi_trai' : 'agent_hospital_opd');
@@ -147,18 +161,18 @@ export const VoiceAgentsPage: React.FC = () => {
     violations: string;
   }>({ totalExecutions: '1,248', goalRate: '94.6%', avgTtfaMs: '648 ms', violations: '0' });
   const callWsRef = useRef<WebSocket | null>(null);
-  const startSimulatorCallRef = useRef<(() => void) | null>(null);
+  const startDeskCallRef = useRef<(() => void) | null>(null);
 
-  const registerSimulatorStarter = useCallback((starter: () => void) => {
-    startSimulatorCallRef.current = starter;
+  const registerDeskStarter = useCallback((starter: () => void) => {
+    startDeskCallRef.current = starter;
   }, []);
 
-  const focusAndStartSimulator = useCallback(() => {
-    const el = document.getElementById('vc-phone-simulator');
+  const focusAndStartCall = useCallback(() => {
+    const el = document.getElementById('live-telephony-desk');
     if (el && typeof el.scrollIntoView === 'function') {
       el.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
-    startSimulatorCallRef.current?.();
+    startDeskCallRef.current?.();
   }, []);
 
   const selectedAgent = agents.find((a) => a.agent_id === selectedId) ?? agents[0];
@@ -441,7 +455,7 @@ export const VoiceAgentsPage: React.FC = () => {
           <span>BFSI KYC Voice Bridge Active · Holder: {prefillName} · TRAI 09–21 IST Guard Enforced</span>
           <button
             type="button"
-            onClick={focusAndStartSimulator}
+            onClick={focusAndStartCall}
             className="rounded-full px-3 py-1 text-[11px] font-bold text-white"
             style={{ background: 'var(--brand-saffron)' }}
           >
@@ -450,10 +464,10 @@ export const VoiceAgentsPage: React.FC = () => {
         </div>
       )}
 
-      <VcPhoneSimulator
+      <LiveTelephonyDesk
         selectedAgent={selectedAgent}
         prefillName={prefillName}
-        onStartCallBridgeReady={registerSimulatorStarter}
+        onStartCallBridgeReady={registerDeskStarter}
         onSelectPresetAgent={(agentId) => {
           setSelectedId(agentId);
           setActiveNodeIdx(0);
@@ -567,7 +581,7 @@ export const VoiceAgentsPage: React.FC = () => {
                     </span>
                     <button
                       type="button"
-                      onClick={focusAndStartSimulator}
+                      onClick={focusAndStartCall}
                       className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-bold"
                       style={{ backgroundColor: 'var(--ink-primary)', color: 'var(--bg-canvas)' }}
                     >

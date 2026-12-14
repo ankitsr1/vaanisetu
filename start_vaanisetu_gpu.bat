@@ -2,6 +2,8 @@
 setlocal EnableExtensions EnableDelayedExpansion
 cd /d "%~dp0"
 chcp 65001 >nul
+set "NO_PROXY=127.0.0.1,localhost,::1"
+set "no_proxy=127.0.0.1,localhost,::1"
 
 REM ============================================================================
 REM  VaaniSetu (वाणीसेतु) — Sovereign RTX GPU & Website Services Launcher
@@ -10,6 +12,7 @@ REM          (3) Cloudflare Tunnel + KV Sync for https://vaanisetu.pages.dev/
 REM  Usage:
 REM    start_vaanisetu_gpu.bat           Interactive foreground launcher (Ctrl+C stops cleanly)
 REM    start_vaanisetu_gpu.bat --bg      Background launch + wait until all GPU endpoints pass
+REM    start_vaanisetu_gpu.bat --local   Background launch Ollama + RTX FastAPI locally (no tunnel)
 REM    start_vaanisetu_gpu.bat --restart Stop all running GPU/tunnel/Ollama services, then restart (--bg)
 REM    start_vaanisetu_gpu.bat --stop    Stop port 8000 backend, Cloudflare tunnel & Ollama cleanly
 REM    start_vaanisetu_gpu.bat --check   Verify running GPU, Ollama, KV & WebSocket endpoints
@@ -25,6 +28,7 @@ if "%~1"=="" set "ACTION=interactive"
 if /I "%~1"=="--start" set "ACTION=interactive"
 if /I "%~1"=="--bg" set "ACTION=bg"
 if /I "%~1"=="-bg" set "ACTION=bg"
+if /I "%~1"=="--local" set "ACTION=local"
 if /I "%~1"=="--restart" set "ACTION=restart"
 if /I "%~1"=="-r" set "ACTION=restart"
 if /I "%~1"=="--stop" set "ACTION=stop"
@@ -205,7 +209,35 @@ set "OLLAMA_KEEP_ALIVE=30m"
 set "VAANISETU_ENABLE_OLLAMA_KEEPALIVE=1"
 call :stop_backend_only
 if /I "!ACTION!"=="bg" goto :launch_bg
+if /I "!ACTION!"=="local" goto :launch_local
 goto :launch_interactive
+
+:launch_local
+echo [VaaniSetu GPU] Launching RTX 4060 FastAPI + Ollama in background (Local Mode)...
+if not exist "!VC_LOG_DIR!" mkdir "!VC_LOG_DIR!"
+set "VS_REPO_ROOT=!REPO_ROOT!"
+powershell -NoProfile -Command "$script = Join-Path $env:VS_REPO_ROOT 'scripts\start_vc_demo.ps1'; $outLog = Join-Path $env:VC_LOG_DIR 'vc_demo_out.log'; $errLog = Join-Path $env:VC_LOG_DIR 'vc_demo_err.log'; $pidFile = Join-Path $env:VC_LOG_DIR 'vc_demo.pid'; $p = Start-Process -FilePath 'powershell' -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File',([char]34 + $script + [char]34),'-Profile','local_rtx_8gb','-LicenseMode','commercial_clean','-SkipTunnel') -WorkingDirectory $env:VS_REPO_ROOT -RedirectStandardOutput $outLog -RedirectStandardError $errLog -WindowStyle Hidden -PassThru; [System.IO.File]::WriteAllText($pidFile, [string]$p.Id)"
+if !ERRORLEVEL! NEQ 0 (
+    echo [ERROR] Failed to start local background PowerShell launcher.
+    exit /b 1
+)
+set "VC_BG_PID="
+if exist "!VC_LOG_DIR!\vc_demo.pid" set /p VC_BG_PID=<"!VC_LOG_DIR!\vc_demo.pid"
+echo [VaaniSetu GPU] Waiting for RTX GPU warmup and local endpoint checks...
+if defined VC_BG_PID (
+    "!PYTHON_EXE!" -m scripts.verify_gpu_services --wait-ready --skip-kv --timeout 150 --launcher-pid !VC_BG_PID! --require-cuda
+) else (
+    "!PYTHON_EXE!" -m scripts.verify_gpu_services --wait-ready --skip-kv --timeout 150 --require-cuda
+)
+set "V_CODE=!ERRORLEVEL!"
+if !V_CODE! NEQ 0 (
+    echo [ERROR] Local GPU verification failed with exit code !V_CODE!.
+    if exist "!VC_LOG_DIR!\vc_demo_out.log" type "!VC_LOG_DIR!\vc_demo_out.log"
+    if exist "!VC_LOG_DIR!\vc_demo_err.log" type "!VC_LOG_DIR!\vc_demo_err.log"
+    exit /b !V_CODE!
+)
+echo [VaaniSetu GPU] LOCAL RTX GPU + OLLAMA SERVICES ONLINE AT http://127.0.0.1:8000
+exit /b 0
 
 :launch_bg
 echo [VaaniSetu GPU] Launching RTX 4060 FastAPI + Cloudflare Tunnel in background...

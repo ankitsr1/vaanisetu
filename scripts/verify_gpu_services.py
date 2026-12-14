@@ -13,6 +13,7 @@ import urllib.error
 import urllib.request
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from urllib.parse import urlsplit
 
 import websockets
 
@@ -44,6 +45,11 @@ def _is_pid_running(pid: int) -> bool:
     return True
 
 
+def _is_loopback_url(url: str) -> bool:
+    host = (urlsplit(url).hostname or "").strip().lower()
+    return host in {"127.0.0.1", "localhost", "::1"}
+
+
 def _fetch_json(
     url: str,
     *,
@@ -57,18 +63,25 @@ def _fetch_json(
     if headers:
         req_headers.update(headers)
     req = urllib.request.Request(url, headers=req_headers, method="GET")
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    opener = (
+        urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        if _is_loopback_url(url)
+        else urllib.request.build_opener()
+    )
+    with opener.open(req, timeout=timeout) as resp:
         return int(resp.status), json.loads(resp.read().decode("utf-8"))
 
 
 async def _check_s2s_websocket(ws_base_url: str) -> dict[str, Any]:
     uri = f"{ws_base_url.rstrip('/')}/v1/s2s/stream?target_lang=ta&asr_mode=translate"
-    async with websockets.connect(
-        uri,
-        additional_headers={"Origin": TRUSTED_ORIGIN},
-        open_timeout=15.0,
-        close_timeout=5.0,
-    ) as ws:
+    ws_kwargs: dict[str, Any] = {
+        "additional_headers": {"Origin": TRUSTED_ORIGIN},
+        "open_timeout": 15.0,
+        "close_timeout": 5.0,
+    }
+    if _is_loopback_url(ws_base_url):
+        ws_kwargs["proxy"] = None
+    async with websockets.connect(uri, **ws_kwargs) as ws:
         raw = await asyncio.wait_for(ws.recv(), timeout=15.0)
         ready = json.loads(raw)
         if ready.get("type") != "ready":

@@ -25,6 +25,10 @@ from backend.agents.compliance import (
     validate_agent_publish,
 )
 from backend.agents.graph_engine import AgentGraphRunner, validate_agent_graph
+from backend.agents.live_call_orchestrator import (
+    get_domain_kb_for_agent,
+    resolve_customer_query,
+)
 from backend.agents.monitoring_and_workflows import AgentMonitoringService, classify_short_reply
 from backend.agents.telephony import CampaignManager, list_telephony_providers
 from backend.api.telephony_ws import create_telephony_ws_router
@@ -150,6 +154,7 @@ def create_voice_agents_router(
     router.include_router(create_telephony_ws_router(
         runtime_getter=gateway.runtime_getter, agents=shared_store, campaigns=shared_campaigns,
         monitoring=monitoring_service, semaphore=shared_sem, security=shared_sec, resolver=resolver,
+        state_store=getattr(shared_store, "_state_store", None),
     ))
 
     def _guard(request: Request) -> None:
@@ -335,6 +340,8 @@ def create_voice_agents_router(
         active_cancel: threading.Event | None = None
         active_tts_task: asyncio.Task[None] | None = None
         call_completed = False
+        unresolved_turns = 0
+        domain_kb = get_domain_kb_for_agent(agent_id)
         logger = logging.getLogger(__name__)
 
         def _trigger_call_barge_in() -> None:
@@ -380,8 +387,8 @@ def create_voice_agents_router(
             except Exception as exc:  # noqa: BLE001
                 logger.debug("Voice agent WS background audio closed: %s", exc)
 
-        async def _send_agent_step(user_text: str) -> None:
-            nonlocal active_cancel, active_tts_task, call_completed
+        async def _send_agent_step(user_text: str, *, asr_ms: float = 0.0) -> None:
+            nonlocal active_cancel, active_tts_task, call_completed, unresolved_turns
             bounded_user = (user_text or "").strip()[:MAX_CALL_USER_TEXT_CHARS]
             cancel_ev = threading.Event()
             with cancel_lock:
@@ -391,18 +398,55 @@ def create_voice_agents_router(
             if active_tts_task is not None and not active_tts_task.done():
                 active_tts_task.cancel()
             t0 = time.perf_counter()
-            step = runner.step(bounded_user)
-            call_completed = bool(step.should_end)
             short_info = classify_short_reply(bounded_user) if bounded_user else None
+
+            handoff_summary: dict[str, Any] | None = None
+            if not bounded_user:
+                step = runner.step("")
+                raw_reply = step.reply_text
+                node_id = step.node_id
+                node_kind = step.node_kind
+                tool_result = step.tool_result
+                should_end = bool(step.should_end)
+                turn_count = step.turn_count
+                action_tag = "disclosure"
+                conf_score = 1.0
+                source_tag = "graph_entry"
+            else:
+                decision = await asyncio.to_thread(
+                    resolve_customer_query,
+                    bounded_user,
+                    domain_kb,
+                    language_hint=tgt.code,
+                    unresolved_turns=unresolved_turns,
+                )
+                unresolved_turns = unresolved_turns + 1 if decision.action == "clarify" else 0
+                raw_reply = decision.reply_text
+                action_tag = decision.action
+                conf_score = decision.confidence
+                source_tag = decision.source
+                node_id = decision.action if decision.action != "answer" else "kb_solver"
+                node_kind = "transfer" if decision.action == "transfer_human" else "prompt"
+                tool_result = None
+                should_end = decision.action in {"transfer_human", "dnd_opt_out"}
+                turn_count = len(transcript_log) + 1
+                if decision.action == "transfer_human":
+                    handoff_summary = {
+                        "reason": decision.transfer_reason or "auto_transfer",
+                        "last_caller_query": bounded_user[:160],
+                        "unresolved_turns": unresolved_turns,
+                    }
+
+            call_completed = should_end
             safe_reply, violations = evaluate_turn_guardrails(
-                step.reply_text, guardrails, turn_index=step.turn_count
+                raw_reply, guardrails, turn_index=turn_count
             )
-            planner_ms = round((time.perf_counter() - t0) * 1000.0, 2)
-            gateway.registry.record_call("agent_llm_local_ollama", planner_ms)
+            orchestrator_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+            gateway.registry.record_call("agent_llm_local_ollama", orchestrator_ms)
 
             mt_ms = 0.0
             final_reply = safe_reply
-            if tgt.code != "en":
+            if tgt.code != "en" and source_tag == "graph_entry":
                 en_lang = resolver.get_language("en")
                 final_reply, mt_ms = await asyncio.to_thread(
                     gateway.translate_text,
@@ -410,32 +454,39 @@ def create_voice_agents_router(
                     src_flores=en_lang.flores_code,
                     tgt_flores=tgt.flores_code,
                 )
-            tts_ttfa_est = round(max(1.0, mt_ms + planner_ms), 2)
+            tts_ttfa_est = round(max(1.0, mt_ms + orchestrator_ms * 0.4), 2)
+            total_turn_est = round(asr_ms + orchestrator_ms + mt_ms + tts_ttfa_est, 2)
             waterfall = {
                 "vad_ms": 12.0,
-                "asr_ms": 0.0,
-                "planner_ms": planner_ms,
+                "asr_ms": round(asr_ms, 2),
+                "planner_ms": orchestrator_ms,
+                "orchestrator_ms": orchestrator_ms,
                 "mt_ms": mt_ms,
                 "tts_ttfa_ms": tts_ttfa_est,
-                "e2e_ttfa_ms": round(12.0 + planner_ms + mt_ms, 2),
+                "total_turn_ms": total_turn_est,
+                "e2e_ttfa_ms": round(12.0 + asr_ms + orchestrator_ms + mt_ms, 2),
             }
             if bounded_user:
                 transcript_log.append({"role": "user", "text": bounded_user})
-            transcript_log.append({"role": "agent", "node_id": step.node_id, "text": final_reply})
+            transcript_log.append({"role": "agent", "node_id": node_id, "text": final_reply})
             default_sr = int(getattr(gateway.runtime_getter().tts, "sample_rate", 24_000))
             await websocket.send_text(
                 json.dumps(
                     {
                         "type": "agent_turn",
                         "execution_id": execution_id,
-                        "node_id": step.node_id,
-                        "node_kind": step.node_kind,
+                        "node_id": node_id,
+                        "node_kind": node_kind,
                         "user_text": bounded_user,
                         "short_reply_intent": short_info["intent"] if short_info else None,
                         "text": final_reply,
-                        "tool_result": step.tool_result,
+                        "action": action_tag,
+                        "confidence": conf_score,
+                        "source": source_tag,
+                        "handoff_summary": handoff_summary,
+                        "tool_result": tool_result,
                         "guardrail_violations": violations,
-                        "should_end": step.should_end,
+                        "should_end": should_end,
                         "sample_rate": default_sr,
                         "waterfall_ms": waterfall,
                     },
@@ -448,9 +499,9 @@ def create_voice_agents_router(
                     "execution_id": execution_id,
                     "source": "live_call",
                     "language": tgt.code,
-                    "status": "completed" if step.should_end else "in-progress",
-                    "task_completed": step.should_end,
-                    "turns": step.turn_count,
+                    "status": "completed" if should_end else "in-progress",
+                    "task_completed": should_end,
+                    "turns": turn_count,
                     "guardrail_violations": violations,
                     "waterfall_ms": waterfall,
                     "transcript": list(transcript_log),
@@ -460,7 +511,7 @@ def create_voice_agents_router(
                 monitoring_service.record_call_anomaly(
                     agent_id=agent_id,
                     agent_name=str(agent.get("name", agent_id)),
-                    root_cause=f"Guardrail flagged turn {step.turn_count}: {', '.join(violations)}",
+                    root_cause=f"Guardrail flagged turn {turn_count}: {', '.join(violations)}",
                     suggested_fix="Apply Vaani-Agent™ TRAI/DPDP disclosure guardrail patch.",
                     severity="high",
                     csat_impact="-0.5 CSAT",
@@ -627,36 +678,20 @@ def create_voice_agents_router(
                     )
                     gateway.registry.record_call("asr_indicconformer", asr_res.asr_ms)
                     asr_text = asr_res.text.strip()
-                    if not asr_text:
-                        if (
-                            monitoring_service is not None
-                            and mean_amp >= 350.0
-                            and even_len >= 12_800
-                        ):
-                            monitoring_service.record_call_anomaly(
-                                agent_id=agent_id,
-                                agent_name=str(agent.get("name", agent_id)),
-                                root_cause=(
-                                    f"Low-confidence live audio turn ({asr_res.confidence:.2f}) "
-                                    "triggered clarification fallback."
-                                ),
-                                suggested_fix=(
-                                    "Enable Vaani-Pulse™ short-reply + noise shield retry."
-                                ),
-                                severity="medium",
-                                csat_impact="-0.3 CSAT",
-                            )
+                    asr_conf = float(asr_res.confidence)
+                    if not asr_text or asr_conf < 0.35:
+                        ignore_reason = "no_speech_detected" if not asr_text else "low_confidence"
                         await websocket.send_text(
                             json.dumps(
                                 {
                                     "type": "asr_ignored",
-                                    "reason": "no_speech_detected",
+                                    "reason": ignore_reason,
                                     "execution_id": execution_id,
                                 }
                             )
                         )
                         continue
-                    await _send_agent_step(asr_text)
+                    await _send_agent_step(asr_text, asr_ms=float(asr_res.asr_ms))
         except (TimeoutError, WebSocketDisconnect):
             logger.debug("Voice agent call WebSocket disconnected or timed out")
         finally:

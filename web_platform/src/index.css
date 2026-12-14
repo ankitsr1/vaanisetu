@@ -261,3 +261,10 @@ h2[id] {
   .home-intro * {transition: none !important; animation: none !important;}
   .home-intro .home-copy > *, .home-voice > div:last-child {opacity: 1 !important; transform:none !important;}
 }
+
+@media print {
+  header,
+  .sticky {
+    position: static !important;
+  }
+}

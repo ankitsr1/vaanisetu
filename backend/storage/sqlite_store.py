@@ -166,6 +166,11 @@ class VaaniStateStore:
                         meta_json TEXT NOT NULL,
                         updated_at REAL NOT NULL
                     );
+                    CREATE TABLE IF NOT EXISTS telephony_rate_limits (
+                        bucket TEXT PRIMARY KEY,
+                        window_start REAL NOT NULL,
+                        count INTEGER NOT NULL
+                    );
                     """
                 )
                 conn.commit()
@@ -632,6 +637,56 @@ class VaaniStateStore:
                     "meta": json.loads(row["meta_json"]),
                     "updated_at": float(row["updated_at"]),
                 }
+            finally:
+                self._close_if_disk(conn)
+
+    def consume_rate_limit(
+        self,
+        bucket: str,
+        *,
+        max_requests: int,
+        window_seconds: float,
+        now: float | None = None,
+    ) -> bool:
+        """Atomically consume one slot in a SQLite WAL sliding bucket (CWE-770 guard)."""
+        key = str(bucket or "").strip()[:128]
+        if not key or max_requests <= 0 or window_seconds <= 0:
+            return False
+        ts = time.time() if now is None else float(now)
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute(
+                    "DELETE FROM telephony_rate_limits WHERE (? - window_start) >= ?",
+                    (ts, float(window_seconds) * 2.0),
+                )
+                row = conn.execute(
+                    "SELECT window_start, count FROM telephony_rate_limits WHERE bucket = ?",
+                    (key,),
+                ).fetchone()
+                if row is None or (ts - float(row["window_start"])) >= window_seconds:
+                    conn.execute(
+                        """
+                        INSERT INTO telephony_rate_limits (bucket, window_start, count)
+                        VALUES (?, ?, 1)
+                        ON CONFLICT(bucket) DO UPDATE SET
+                            window_start = excluded.window_start,
+                            count = 1
+                        """,
+                        (key, ts),
+                    )
+                    conn.commit()
+                    return True
+                cur_count = int(row["count"])
+                if cur_count >= max_requests:
+                    conn.commit()
+                    return False
+                conn.execute(
+                    "UPDATE telephony_rate_limits SET count = ? WHERE bucket = ?",
+                    (cur_count + 1, key),
+                )
+                conn.commit()
+                return True
             finally:
                 self._close_if_disk(conn)
 

@@ -1,5 +1,6 @@
-export type SimulatorCallStatus =
+export type TelephonyCallStatus =
   | 'Idle'
+  | 'Dialing'
   | 'Ringing'
   | 'Connected'
   | 'Escalated to Human'
@@ -38,30 +39,30 @@ export const VOICE_SCENARIO_PRESETS: ReadonlyArray<VoiceScenarioPreset> = [
     complianceMode: 'rbi_recovery_2027',
     complianceLabel: 'RBI Recovery 2027',
     grievanceContact: 'grievance@vaanisetu-bfsi.in · 1800-103-2027',
-    callerLabel: '+91 98XXX XX412 · EMI Concierge',
+    callerLabel: '+91 80 ••••••2356 · EMI & KYC Desk',
     openingDisclosure:
-      'Namaskar. Main VaaniSetu AI assistant hoon. Yeh call audit aur quality ke liye recorded hai. Recovery grievance ke liye 1800-103-2027 par sampark karein. Human agent ke liye 0 ya DND opt-out ke liye 9 dabayein.',
+      'Namaskar. Main VaaniSetu Banking AI assistant hoon. Yeh call quality ke liye recorded hai aur bank kabhi OTP ya PIN nahi poochta. Grievance ke liye 1800-103-2027 par sampark karein. Live agent ke liye 0 ya DND ke liye 9 dabayein.',
     quickReplies: [
       {
-        text: 'Haan ji, kal baat karna',
-        intent: 'reschedule',
+        text: 'Mera EMI due date kya hai?',
+        intent: 'confirm',
         agentReply:
-          'Ji bilkul — kal subah 11:00 AM IST RBI window ke liye callback schedule kar diya gaya hai. Dhanyawad!',
-        badge: 'Short-Reply <250ms · Callback Logged',
+          'Aapka verified monthly EMI Rs. 4,250 har mahine ki 10 tarikh ko due hota hai. Aap UPI autopay se bina extra fee pay kar sakte hain.',
+        badge: 'KB Grounded · EMI Schedule',
       },
       {
-        text: 'Main abhi busy hoon',
-        intent: 'reschedule',
+        text: 'Foreclosure charges kitne hain?',
+        intent: 'confirm',
         agentReply:
-          'Samajh gayi, aapka samay note kar liya hai. Hum 4 ghante baad RBI calling window mein hi contact karenge.',
-        badge: 'Auto-Fix Guard · Attempt 1/3',
+          'Floating-rate retail loans par zero foreclosure charge lagta hai, aur fixed-rate par 2% plus GST schedule applicable hota hai.',
+        badge: 'KB Grounded · Policy',
       },
       {
-        text: 'Transfer to human',
+        text: 'I want to speak to a human agent',
         intent: 'escalate',
         agentReply:
-          'Aapko abhi senior grievance officer queue mein warm-transfer kiya ja raha hai. Kripaya line par rahein.',
-        badge: 'Warm Human Escalation',
+          'Main aapko abhi hamare live specialist agent se jod rahi hoon, kripaya line par rahein.',
+        badge: 'Live Specialist Handoff',
       },
     ],
   },
@@ -75,30 +76,30 @@ export const VOICE_SCENARIO_PRESETS: ReadonlyArray<VoiceScenarioPreset> = [
     complianceMode: 'trai_standard',
     complianceLabel: 'TRAI 09:00–21:00',
     grievanceContact: 'desk@vaanisetu-commerce.in · 1800-204-8820',
-    callerLabel: '+91 94XXX XX809 · COD Dispatch',
+    callerLabel: '+91 80 ••••••2356 · COD Dispatch',
     openingDisclosure:
-      'Namaste / Vanakkam! Main VaaniSetu Delivery AI assistant hoon (call recorded). Aapka ₹1,490 COD parcel 2 ghante mein dispatch hoga — kya address confirm karein?',
+      'Namaste / Vanakkam! Main VaaniSetu Delivery AI assistant hoon (call recorded). Aapka Rs. 1,490 COD parcel 2 ghante mein dispatch hoga — kya slot confirm karein?',
     quickReplies: [
+      {
+        text: 'Mera COD parcel kab deliver hoga?',
+        intent: 'confirm',
+        agentReply:
+          'Aapka COD parcel Rs. 1,490 agle 2 ghante mein dispatch scheduled hai; aap kal 10 AM–12 PM slot bhi choose kar sakte hain.',
+        badge: 'KB Grounded · COD Status',
+      },
       {
         text: 'Haan ji, kal baat karna',
         intent: 'reschedule',
         agentReply:
-          'Noted! Delivery tomorrow 10 AM–12 PM slot ke liye reschedule kar di gayi hai. SMS receipt bhej di gayi hai.',
-        badge: 'NDR Rescheduled · RTO Saved',
-      },
-      {
-        text: 'Main abhi busy hoon',
-        intent: 'reschedule',
-        agentReply:
-          'No problem! Hum 2 ghante mein WhatsApp confirmation ping aur TRAI-safe callback bhej denge.',
-        badge: 'TRAI Window Respected',
+          'Noted — callback aur delivery reminder kal ke permitted TRAI window ke liye scheduled ho gaya hai.',
+        badge: 'TRAI Callback Scheduled',
       },
       {
         text: 'Transfer to human',
         intent: 'escalate',
         agentReply:
-          'Connecting you straight to our hub dispatch coordinator now. Context summary shared with zero raw audio stored.',
-        badge: 'Hub Escalation Ready',
+          'Connecting you straight to our hub dispatch coordinator now with transcript context.',
+        badge: 'Live Hub Handoff',
       },
     ],
   },
@@ -112,29 +113,29 @@ export const VOICE_SCENARIO_PRESETS: ReadonlyArray<VoiceScenarioPreset> = [
     complianceMode: 'trai_standard',
     complianceLabel: 'TRAI 09:00–21:00',
     grievanceContact: 'opd-care@vaanisetu-health.in · 1800-112-4090',
-    callerLabel: '+91 97XXX XX315 · OPD & Rx Desk',
+    callerLabel: '+91 80 ••••••2356 · OPD & Rx Desk',
     openingDisclosure:
       'Namaste! Main VaaniSetu Hospital OPD AI assistant hoon (call recorded for quality). Kal subah 10:30 AM Cardiology OPD aur Rx follow-up slot confirm karein?',
     quickReplies: [
       {
+        text: 'Cardiology OPD timings kya hain?',
+        intent: 'confirm',
+        agentReply:
+          'OPD desk 9:00 AM se 6:00 PM tak khula rehta hai. Kal subah 10:30 AM Cardiology OPD slot available hai (Token OPD-42).',
+        badge: 'KB Grounded · OPD Desk',
+      },
+      {
         text: 'Haan ji, kal baat karna',
         intent: 'reschedule',
         agentReply:
-          'Ji zaroor — OPD desk kal subah 09:30 AM par aapko call karke slot aur Rx summary confirm karega.',
+          'Ji zaroor — OPD desk kal subah 09:30 AM par aapko call karke slot confirm karega.',
         badge: 'OPD Callback Queued',
-      },
-      {
-        text: 'Main abhi busy hoon',
-        intent: 'reschedule',
-        agentReply:
-          'Theek hai, humne aapki booking hold par rakhi hai aur shaam 5:00 PM IST ke liye reminder set kar diya hai.',
-        badge: 'DPDP Masked Summary',
       },
       {
         text: 'Transfer to human',
         intent: 'escalate',
         agentReply:
-          'Transferring you to the OPD nurse coordinator immediately with your patient token context.',
+          'Transferring you to the OPD nurse coordinator right away with your token context.',
         badge: 'Clinical Handoff',
       },
     ],
@@ -163,6 +164,12 @@ export const DTMF_KEYPAD_ROWS: ReadonlyArray<ReadonlyArray<{ digit: string; sub:
     { digit: '#', sub: 'End' },
   ],
 ];
+
+export function maskPhoneDpdp(raw: string): string {
+  const digits = (raw || '').replace(/\D/g, '');
+  if (digits.length < 4) return raw;
+  return `+91 ${'•'.repeat(6)}${digits.slice(-4)}`;
+}
 
 export function formatMmSs(totalSec: number): string {
   const safe = Math.max(0, Math.floor(totalSec));
@@ -199,9 +206,7 @@ export function getIstClockSnapshot(now = new Date()): {
   }
 }
 
-export function mapShortReplyIntent(
-  rawTextOrIntent: string,
-): ShortReplyCategory {
+export function mapShortReplyIntent(rawTextOrIntent: string): ShortReplyCategory {
   const low = rawTextOrIntent.trim().toLowerCase();
   if (/opt_out|dnd|stop|mat call|unsubscribe|\b9\b/.test(low)) {
     return 'opt_out';

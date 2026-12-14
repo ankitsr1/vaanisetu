@@ -980,27 +980,33 @@ export class VaaniApiClient {
     plivo_configured: boolean;
     exotel_configured: boolean;
     carrier_recording_ready: boolean;
+    human_transfer_ready?: boolean;
     plivo_from_masked: string;
+    live_did_masked?: string;
     ready: boolean;
   }> {
     return this.requestJson('/api/v1/telephony/demo-ring/status');
   }
 
-  async triggerDemoRing(payload: {
+  async triggerLiveCall(payload: {
     phone: string;
     pin: string;
     provider: 'plivo' | 'exotel';
     agent_id?: string;
+    self_requested_consent?: boolean;
   }): Promise<{
     status: string;
     provider: string;
     call_id: string;
     recipient_masked: string;
+    masked_to?: string;
+    transcript_token?: string;
     agent_id: string;
     compliance_mode: string;
+    consent_logged?: boolean;
     bytes_stored_on_disk: number;
   }> {
-    return this.requestJson('/api/v1/telephony/demo-ring', {
+    return this.requestJson('/api/v1/telephony/live-call', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -1010,8 +1016,53 @@ export class VaaniApiClient {
         phone: payload.phone,
         provider: payload.provider,
         ...(payload.agent_id ? { agent_id: payload.agent_id } : {}),
+        ...(typeof payload.self_requested_consent === 'boolean'
+          ? { self_requested_consent: payload.self_requested_consent }
+          : {}),
       }),
     });
+  }
+
+  async listRecentCarrierCalls(pin: string): Promise<{
+    count: number;
+    calls: Array<{
+      call_id: string;
+      provider: string;
+      direction: string;
+      masked_phone: string;
+      agent_id: string;
+      status: string;
+      transcript_token: string;
+    }>;
+  }> {
+    return this.requestJson('/api/v1/telephony/calls/recent', {
+      headers: { 'X-Demo-Pin': pin },
+    });
+  }
+
+  getCallEventsStreamUrl(callId: string, token: string): string {
+    return `${this.httpBase}/api/v1/telephony/calls/${encodeURIComponent(callId)}/events?token=${encodeURIComponent(token)}`;
+  }
+
+  async triggerDemoRing(payload: {
+    phone: string;
+    pin: string;
+    provider: 'plivo' | 'exotel';
+    agent_id?: string;
+    self_requested_consent?: boolean;
+  }): Promise<{
+    status: string;
+    provider: string;
+    call_id: string;
+    recipient_masked: string;
+    masked_to?: string;
+    transcript_token?: string;
+    agent_id: string;
+    compliance_mode: string;
+    consent_logged?: boolean;
+    bytes_stored_on_disk: number;
+  }> {
+    return this.triggerLiveCall(payload);
   }
 
   async synthesizeStudioPreview(payload: {
