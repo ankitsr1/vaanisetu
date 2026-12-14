@@ -164,7 +164,7 @@ export const Navbar: React.FC = () => {
                   openedByHoverRef.current = 'products';
                   setOpenMenu('products');
                 }}
-                className="flex items-center gap-1 rounded-lg px-3 py-2 text-sm font-semibold transition"
+                className="flex items-center gap-1 whitespace-nowrap rounded-lg px-2 py-2 text-[13px] font-semibold transition xl:px-3 xl:text-sm"
                 style={{
                   color: location.pathname.startsWith('/products') ? 'var(--brand-saffron)' : 'var(--ink-secondary)',
                 }}
@@ -214,7 +214,7 @@ export const Navbar: React.FC = () => {
                   openedByHoverRef.current = 'usecases';
                   setOpenMenu('usecases');
                 }}
-                className="flex items-center gap-1 rounded-lg px-3 py-2 text-sm font-semibold transition"
+                className="flex items-center gap-1 whitespace-nowrap rounded-lg px-2 py-2 text-[13px] font-semibold transition xl:px-3 xl:text-sm"
                 style={{
                   color: location.pathname.startsWith('/use-cases') ? 'var(--brand-saffron)' : 'var(--ink-secondary)',
                 }}
@@ -259,7 +259,7 @@ export const Navbar: React.FC = () => {
 
             <NavLink
               to="/pricing"
-              className="shrink-0 whitespace-nowrap rounded-lg px-2.5 py-2 text-sm font-semibold no-underline outline-none focus-visible:ring-2 focus-visible:ring-[#F26419]/60 focus-visible:ring-offset-1 xl:px-3"
+              className="shrink-0 whitespace-nowrap rounded-lg px-2 py-2 text-[13px] font-semibold no-underline outline-none focus-visible:ring-2 focus-visible:ring-[#F26419]/60 focus-visible:ring-offset-1 xl:px-3 xl:text-sm"
               style={({ isActive }) => ({
                 color: isActive ? 'var(--brand-saffron)' : 'var(--ink-secondary)',
               })}
@@ -268,7 +268,7 @@ export const Navbar: React.FC = () => {
             </NavLink>
             <NavLink
               to="/partners"
-              className="shrink-0 whitespace-nowrap rounded-lg px-2.5 py-2 text-sm font-semibold no-underline outline-none focus-visible:ring-2 focus-visible:ring-[#F26419]/60 focus-visible:ring-offset-1 xl:px-3"
+              className="shrink-0 whitespace-nowrap rounded-lg px-2 py-2 text-[13px] font-semibold no-underline outline-none focus-visible:ring-2 focus-visible:ring-[#F26419]/60 focus-visible:ring-offset-1 xl:px-3 xl:text-sm"
               style={({ isActive }) => ({
                 color: isActive ? 'var(--brand-saffron)' : 'var(--ink-secondary)',
               })}
@@ -277,7 +277,7 @@ export const Navbar: React.FC = () => {
             </NavLink>
             <NavLink
               to="/developers"
-              className="shrink-0 whitespace-nowrap rounded-lg px-2.5 py-2 text-sm font-semibold no-underline outline-none focus-visible:ring-2 focus-visible:ring-[#F26419]/60 focus-visible:ring-offset-1 xl:px-3"
+              className="shrink-0 whitespace-nowrap rounded-lg px-2 py-2 text-[13px] font-semibold no-underline outline-none focus-visible:ring-2 focus-visible:ring-[#F26419]/60 focus-visible:ring-offset-1 xl:px-3 xl:text-sm"
               style={({ isActive }) => ({
                 color: isActive ? 'var(--brand-saffron)' : 'var(--ink-secondary)',
               })}
@@ -286,7 +286,7 @@ export const Navbar: React.FC = () => {
             </NavLink>
             <NavLink
               to="/security"
-              className="shrink-0 whitespace-nowrap rounded-lg px-2.5 py-2 text-sm font-semibold no-underline outline-none focus-visible:ring-2 focus-visible:ring-[#F26419]/60 focus-visible:ring-offset-1 xl:px-3"
+              className="shrink-0 whitespace-nowrap rounded-lg px-2 py-2 text-[13px] font-semibold no-underline outline-none focus-visible:ring-2 focus-visible:ring-[#F26419]/60 focus-visible:ring-offset-1 xl:px-3 xl:text-sm"
               style={({ isActive }) => ({
                 color: isActive ? 'var(--brand-saffron)' : 'var(--ink-secondary)',
               })}
@@ -310,8 +310,8 @@ export const Navbar: React.FC = () => {
               title="Click to refresh Cloudflare KV live server route"
             >
               <span className="h-2 w-2 shrink-0 rounded-full bg-current" />
-              <span className="font-mono-tabular hidden sm:inline">{statusText}</span>
-              <span className="font-mono-tabular sm:hidden">
+              <span className="font-mono-tabular hidden xl:inline">{statusText}</span>
+              <span className="font-mono-tabular xl:hidden">
                 {backendStatus === 'live' ? `${rttMs} ms` : backendStatus === 'connecting' ? 'Sync...' : 'Preview'}
               </span>
             </button>
@@ -320,7 +320,7 @@ export const Navbar: React.FC = () => {
               type="button"
               onClick={toggle3D}
               data-testid="toggle-3d-btn"
-              className="inline-flex h-9 items-center gap-1 rounded-xl border px-2.5 text-xs font-semibold"
+              className="inline-flex h-9 items-center gap-1 rounded-xl border px-2 text-xs font-semibold xl:px-2.5"
               style={{
                 background: 'var(--bg-surface-solid)',
                 borderColor: 'var(--border-hairline)',
@@ -328,7 +328,7 @@ export const Navbar: React.FC = () => {
               }}
               title="Toggle 3D WebGL / Lite 2D"
             >
-              ✦ <span className="hidden md:inline">{use3D ? '3D: On' : '3D: Lite'}</span>
+              ✦ <span className="hidden xl:inline">{use3D ? '3D: On' : '3D: Lite'}</span>
             </button>
 
             <button

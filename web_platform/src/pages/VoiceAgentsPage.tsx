@@ -454,6 +454,10 @@ export const VoiceAgentsPage: React.FC = () => {
         selectedAgent={selectedAgent}
         prefillName={prefillName}
         onStartCallBridgeReady={registerSimulatorStarter}
+        onSelectPresetAgent={(agentId) => {
+          setSelectedId(agentId);
+          setActiveNodeIdx(0);
+        }}
       />
 
       <div className="mb-6 flex flex-wrap gap-2">
@@ -482,6 +486,7 @@ export const VoiceAgentsPage: React.FC = () => {
       </div>
 
       {tab === 'builder' && (
+        <div className="space-y-6">
         <div className="grid gap-6 lg:grid-cols-2">
           <div className="vs-card p-6">
             <h2 className="text-lg font-extrabold" style={{ color: 'var(--ink-primary)' }}>
@@ -562,10 +567,7 @@ export const VoiceAgentsPage: React.FC = () => {
                     </span>
                     <button
                       type="button"
-                      onClick={() => {
-                        setTab('calls');
-                        if (!callActive) toggleLiveCall();
-                      }}
+                      onClick={focusAndStartSimulator}
                       className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-bold"
                       style={{ backgroundColor: 'var(--ink-primary)', color: 'var(--bg-canvas)' }}
                     >
@@ -693,8 +695,9 @@ export const VoiceAgentsPage: React.FC = () => {
               })}
             </div>
           </div>
+        </div>
 
-          <VoiceAnalyticsAndMonitoring />
+        <VoiceAnalyticsAndMonitoring />
         </div>
       )}
 

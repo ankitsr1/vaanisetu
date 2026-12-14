@@ -5,6 +5,7 @@ import {
   ChevronDown,
   ChevronUp,
   Clock,
+  Delete,
   Grid3X3,
   Mic,
   MicOff,
@@ -59,23 +60,59 @@ interface VcPhoneSimulatorProps {
   };
   prefillName?: string;
   onStartCallBridgeReady?: (starter: () => void) => void;
+  onSelectPresetAgent?: (agentId: string) => void;
 }
 
 const WAVEFORM_HEIGHTS = [24, 42, 68, 90, 56, 78, 96, 64, 84, 52, 74, 92, 60, 44, 70, 32];
-const monotonicMs = (): number =>
+const MONOTONIC_DEFAULT_MS = (): number =>
   typeof performance !== 'undefined' ? performance.now() : Date.now();
+const PRESET_AGENT_IDS = new Set<string>(VOICE_SCENARIO_PRESETS.map((p) => p.agentId));
+const workletLoadedContexts = new WeakSet<AudioContext>();
+
+function concatAndResampleTo16kPcm(chunks: Float32Array[], inputSampleRate: number): Int16Array {
+  let total = 0;
+  for (const chunk of chunks) {
+    total += chunk.length;
+  }
+  const merged = new Float32Array(total);
+  let pos = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, pos);
+    pos += chunk.length;
+  }
+  const ratio = Math.max(1, inputSampleRate / 16000);
+  const outLen = Math.max(1, Math.floor(merged.length / ratio));
+  const pcm = new Int16Array(outLen);
+  for (let i = 0; i < outLen; i++) {
+    const idx = Math.min(merged.length - 1, Math.floor(i * ratio));
+    const sample = Math.max(-1, Math.min(1, merged[idx]));
+    pcm[i] = sample < 0 ? sample * 0x8000 : sample * 0x7fff;
+  }
+  return pcm;
+}
 
 export const VcPhoneSimulator: React.FC<VcPhoneSimulatorProps> = ({
   selectedAgent,
   prefillName,
   onStartCallBridgeReady,
+  onSelectPresetAgent,
 }) => {
   const { backendStatus, backendWs, api, toast } = usePlatform();
 
   const [presetId, setPresetId] = useState<VoiceScenarioPreset['id']>('bfsi_rbi_2027');
+  const externalPresetMatch = useMemo(
+    () =>
+      selectedAgent
+        ? VOICE_SCENARIO_PRESETS.find((p) => p.agentId === selectedAgent.agent_id)
+        : undefined,
+    [selectedAgent],
+  );
   const activePreset = useMemo(
-    () => VOICE_SCENARIO_PRESETS.find((p) => p.id === presetId) ?? VOICE_SCENARIO_PRESETS[0],
-    [presetId],
+    () =>
+      externalPresetMatch ??
+      VOICE_SCENARIO_PRESETS.find((p) => p.id === presetId) ??
+      VOICE_SCENARIO_PRESETS[0],
+    [externalPresetMatch, presetId],
   );
 
   const [callStatus, setCallStatus] = useState<SimulatorCallStatus>('Idle');
@@ -86,6 +123,7 @@ export const VcPhoneSimulator: React.FC<VcPhoneSimulatorProps> = ({
   const [keypadOpen, setKeypadOpen] = useState(true);
   const [botSpeaking, setBotSpeaking] = useState(false);
   const [disclosureTicked, setDisclosureTicked] = useState(false);
+  const [dialedDigits, setDialedDigits] = useState('');
   const [outcomeBanner, setOutcomeBanner] = useState<{
     kind: 'escalated' | 'opt_out';
     title: string;
@@ -120,7 +158,8 @@ export const VcPhoneSimulator: React.FC<VcPhoneSimulatorProps> = ({
   });
   const wsRef = useRef<WebSocket | null>(null);
   const micStreamRef = useRef<MediaStream | null>(null);
-  const micProcessorRef = useRef<ScriptProcessorNode | null>(null);
+  const micWorkletRef = useRef<AudioWorkletNode | null>(null);
+  const micSilenceGainRef = useRef<GainNode | null>(null);
   const micSourceRef = useRef<MediaStreamAudioSourceNode | null>(null);
   const stopRingRef = useRef<(() => void) | null>(null);
   const ringTimerRef = useRef<number | null>(null);
@@ -131,13 +170,27 @@ export const VcPhoneSimulator: React.FC<VcPhoneSimulatorProps> = ({
   const sampleRateRef = useRef<number>(24000);
   const micMutedRef = useRef<boolean>(false);
   const speakerMutedRef = useRef<boolean>(false);
+  const botSpeakingRef = useRef<boolean>(false);
+  const speechChunksRef = useRef<Float32Array[]>([]);
+  const speechSamplesRef = useRef<number>(0);
+  const inSpeechRef = useRef<boolean>(false);
+  const lastSpeechAtRef = useRef<number>(0);
+  const lastSentCallerTextRef = useRef<string>('');
+  const pendingNaturalEndRef = useRef<boolean>(false);
 
   useEffect(() => {
     micMutedRef.current = micMuted;
     speakerMutedRef.current = speakerMuted;
-  }, [micMuted, speakerMuted]);
+    botSpeakingRef.current = botSpeaking;
+  }, [botSpeaking, micMuted, speakerMuted]);
 
-  const activeAgentId = selectedAgent?.agent_id || activePreset.agentId;
+  const usingCustomSelectedAgent = Boolean(
+    selectedAgent && !PRESET_AGENT_IDS.has(selectedAgent.agent_id),
+  );
+  const activeAgentId = usingCustomSelectedAgent && selectedAgent ? selectedAgent.agent_id : activePreset.agentId;
+  const activeAgentTitle = usingCustomSelectedAgent && selectedAgent
+    ? selectedAgent.name
+    : activePreset.label;
 
   useEffect(() => {
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
@@ -171,14 +224,26 @@ export const VcPhoneSimulator: React.FC<VcPhoneSimulatorProps> = ({
   }, [botSpeaking, callStatus, reducedMotion]);
 
   const stopMicStream = useCallback(() => {
-    if (micProcessorRef.current) {
+    speechChunksRef.current = [];
+    speechSamplesRef.current = 0;
+    inSpeechRef.current = false;
+    lastSpeechAtRef.current = 0;
+    if (micWorkletRef.current) {
       try {
-        micProcessorRef.current.disconnect();
-        micProcessorRef.current.onaudioprocess = null;
+        micWorkletRef.current.port.onmessage = null;
+        micWorkletRef.current.disconnect();
       } catch {
         // Ignore cleanup errors
       }
-      micProcessorRef.current = null;
+      micWorkletRef.current = null;
+    }
+    if (micSilenceGainRef.current) {
+      try {
+        micSilenceGainRef.current.disconnect();
+      } catch {
+        // Ignore cleanup errors
+      }
+      micSilenceGainRef.current = null;
     }
     if (micSourceRef.current) {
       try {
@@ -302,13 +367,13 @@ export const VcPhoneSimulator: React.FC<VcPhoneSimulatorProps> = ({
   };
 
   const executeBargeIn = useCallback((): number => {
-    const t0 = monotonicMs();
+    const t0 = MONOTONIC_DEFAULT_MS();
     stopAllQueuedSources(audioCtxRef.current, playbackStateRef.current);
     setBotSpeaking(false);
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
       wsRef.current.send(JSON.stringify({ type: 'barge_in' }));
     }
-    const elapsed = monotonicMs() - t0;
+    const elapsed = MONOTONIC_DEFAULT_MS() - t0;
     const cutMs = Math.max(0.4, Math.round(elapsed * 10) / 10);
     setBargeInCutMs(cutMs);
     return cutMs;
@@ -319,7 +384,10 @@ export const VcPhoneSimulator: React.FC<VcPhoneSimulatorProps> = ({
       if (
         typeof navigator === 'undefined' ||
         !navigator.mediaDevices ||
-        typeof navigator.mediaDevices.getUserMedia !== 'function'
+        typeof navigator.mediaDevices.getUserMedia !== 'function' ||
+        !ctx.audioWorklet ||
+        typeof ctx.audioWorklet.addModule !== 'function' ||
+        typeof AudioWorkletNode === 'undefined'
       ) {
         return;
       }
@@ -327,40 +395,86 @@ export const VcPhoneSimulator: React.FC<VcPhoneSimulatorProps> = ({
         const stream = await navigator.mediaDevices.getUserMedia({
           audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
         });
-        if (ws.readyState !== WebSocket.OPEN) {
+        if (ws.readyState !== WebSocket.OPEN || ctx.state === 'closed') {
+          stream.getTracks().forEach((t) => t.stop());
+          return;
+        }
+        if (!workletLoadedContexts.has(ctx)) {
+          await ctx.audioWorklet.addModule('/worklets/pstn-mic-worklet.js');
+          workletLoadedContexts.add(ctx);
+        }
+        const postLoadState: string = ctx.state;
+        if (ws.readyState !== WebSocket.OPEN || postLoadState === 'closed') {
           stream.getTracks().forEach((t) => t.stop());
           return;
         }
         micStreamRef.current = stream;
         const source = ctx.createMediaStreamSource(stream);
-        const proc = ctx.createScriptProcessor(4096, 1, 1);
-        micSourceRef.current = source;
-        micProcessorRef.current = proc;
-        source.connect(proc);
+        const worklet = new AudioWorkletNode(ctx, 'vaanisetu-mic-capture');
         const silenceSink = ctx.createGain();
         silenceSink.gain.value = 0;
-        proc.connect(silenceSink);
+        micSourceRef.current = source;
+        micWorkletRef.current = worklet;
+        micSilenceGainRef.current = silenceSink;
+        source.connect(worklet);
+        worklet.connect(silenceSink);
         silenceSink.connect(ctx.destination);
-        proc.onaudioprocess = (ev) => {
-          if (micMutedRef.current || ws.readyState !== WebSocket.OPEN) return;
-          const input = ev.inputBuffer.getChannelData(0);
-          const ratio = ctx.sampleRate / 16000;
-          const outLen = Math.max(1, Math.floor(input.length / Math.max(1, ratio)));
-          const pcm = new Int16Array(outLen);
-          let energy = 0;
-          for (let i = 0; i < outLen; i++) {
-            const idx = Math.min(input.length - 1, Math.floor(i * ratio));
-            const s = Math.max(-1, Math.min(1, input[idx]));
-            energy += Math.abs(s);
-            pcm[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+
+        const maxSamples = Math.floor(ctx.sampleRate * 8);
+        const minVoicedSamples = Math.floor(ctx.sampleRate * 0.32);
+
+        worklet.port.onmessage = (ev: MessageEvent<ArrayBuffer>) => {
+          if (micMutedRef.current || ws.readyState !== WebSocket.OPEN) {
+            speechChunksRef.current = [];
+            speechSamplesRef.current = 0;
+            inSpeechRef.current = false;
+            return;
           }
-          if (energy / outLen > 0.045) {
-            if (playbackStateRef.current.activeSources.size > 0) {
-              executeBargeIn();
+          const chunk = new Float32Array(ev.data);
+          if (chunk.length === 0) return;
+
+          let sumSq = 0;
+          for (let i = 0; i < chunk.length; i++) {
+            const v = chunk[i];
+            sumSq += v * v;
+          }
+          const rms = Math.sqrt(sumSq / chunk.length);
+          const now = MONOTONIC_DEFAULT_MS();
+          const speechThresh = botSpeakingRef.current ? 0.055 : 0.022;
+
+          if (rms >= speechThresh) {
+            if (!inSpeechRef.current) {
+              inSpeechRef.current = true;
+              if (playbackStateRef.current.activeSources.size > 0) {
+                executeBargeIn();
+              }
             }
-            turnStartRef.current = performance.now();
-            firstAudioMeasuredRef.current = false;
-            ws.send(pcm.buffer);
+            if (speechSamplesRef.current < maxSamples) {
+              speechChunksRef.current.push(chunk);
+              speechSamplesRef.current += chunk.length;
+            }
+            lastSpeechAtRef.current = now;
+            return;
+          }
+
+          if (!inSpeechRef.current) return;
+
+          if (speechSamplesRef.current < maxSamples) {
+            speechChunksRef.current.push(chunk);
+            speechSamplesRef.current += chunk.length;
+          }
+          if (now - lastSpeechAtRef.current >= 450 || speechSamplesRef.current >= maxSamples) {
+            const collected = speechChunksRef.current;
+            const totalSamples = speechSamplesRef.current;
+            speechChunksRef.current = [];
+            speechSamplesRef.current = 0;
+            inSpeechRef.current = false;
+            if (totalSamples >= minVoicedSamples) {
+              const pcm = concatAndResampleTo16kPcm(collected, ctx.sampleRate);
+              turnStartRef.current = MONOTONIC_DEFAULT_MS();
+              firstAudioMeasuredRef.current = false;
+              ws.send(pcm.buffer);
+            }
           }
         };
       } catch {
@@ -380,6 +494,8 @@ export const VcPhoneSimulator: React.FC<VcPhoneSimulatorProps> = ({
     setShortReplyIntent(null);
     setTtsFirstAudioMs(null);
     setTotalTurnLatencyMs(null);
+    pendingNaturalEndRef.current = false;
+    lastSentCallerTextRef.current = '';
     setCallStatus('Ringing');
 
     const { ctx, chain } = ensureAudioChain();
@@ -395,7 +511,7 @@ export const VcPhoneSimulator: React.FC<VcPhoneSimulatorProps> = ({
         const ws = new WebSocket(`${backendWs}/api/v1/agents/${encodeURIComponent(activeAgentId)}/call`);
         ws.binaryType = 'arraybuffer';
         wsRef.current = ws;
-        turnStartRef.current = performance.now();
+        turnStartRef.current = MONOTONIC_DEFAULT_MS();
         firstAudioMeasuredRef.current = false;
 
         ws.onmessage = (ev) => {
@@ -411,22 +527,39 @@ export const VcPhoneSimulator: React.FC<VcPhoneSimulatorProps> = ({
                 if (ctx) {
                   void attemptMicCapture(ctx, ws);
                 }
+              } else if (msg.type === 'asr_ignored') {
+                return;
               } else if (msg.type === 'agent_turn') {
                 setCallStatus('Connected');
                 setDisclosureTicked(true);
                 if (typeof msg.sample_rate === 'number' && msg.sample_rate >= 8000) {
                   sampleRateRef.current = msg.sample_rate;
                 }
+                const userSpoken = typeof msg.user_text === 'string' ? msg.user_text.trim() : '';
+                if (userSpoken && userSpoken !== lastSentCallerTextRef.current) {
+                  const intentRaw = String(msg.short_reply_intent || userSpoken);
+                  const intentTag = mapShortReplyIntent(intentRaw);
+                  setShortReplyIntent(intentTag);
+                  appendTurn('caller', userSpoken, `Mic · Intent: ${intentTag}`);
+                }
+                lastSentCallerTextRef.current = '';
+
                 if (turnStartRef.current > 0) {
                   const measuredTurn = Math.max(
                     1,
-                    Math.round((performance.now() - turnStartRef.current) * 10) / 10,
+                    Math.round((MONOTONIC_DEFAULT_MS() - turnStartRef.current) * 10) / 10,
                   );
-                  setTotalTurnLatencyMs(measuredTurn);
+                  setTotalTurnLatencyMs((prev) =>
+                    prev !== null && firstAudioMeasuredRef.current
+                      ? Math.max(prev, measuredTurn)
+                      : measuredTurn,
+                  );
                 }
                 const wf = msg.waterfall_ms as Record<string, unknown> | undefined;
                 if (!firstAudioMeasuredRef.current && wf && typeof wf.tts_ttfa_ms === 'number') {
-                  setTtsFirstAudioMs(Math.round(wf.tts_ttfa_ms * 10) / 10);
+                  const est = Math.round(wf.tts_ttfa_ms * 10) / 10;
+                  setTtsFirstAudioMs(est);
+                  setTotalTurnLatencyMs((prev) => Math.max(prev ?? 0, est));
                 }
                 const violations = Array.isArray(msg.guardrail_violations)
                   ? msg.guardrail_violations
@@ -436,6 +569,19 @@ export const VcPhoneSimulator: React.FC<VcPhoneSimulatorProps> = ({
                   String(msg.text || ''),
                   violations.length > 0 ? 'Guardrail Patched' : 'AI & Recording Disclosure ✓',
                 );
+                if (msg.should_end === true) {
+                  pendingNaturalEndRef.current = true;
+                }
+              } else if (msg.type === 'tts_complete') {
+                if (msg.should_end === true || pendingNaturalEndRef.current) {
+                  pendingNaturalEndRef.current = true;
+                  if (playbackStateRef.current.activeSources.size === 0) {
+                    pendingNaturalEndRef.current = false;
+                    appendTurn('system', 'Call completed naturally · 0 bytes audio retained.', 'Call Ended ✓');
+                    teardownMediaAndSocket(250);
+                    setCallStatus('Idle');
+                  }
+                }
               } else if (msg.type === 'barge_in_ack') {
                 stopAllQueuedSources(audioCtxRef.current, playbackStateRef.current);
                 setBotSpeaking(false);
@@ -457,9 +603,10 @@ export const VcPhoneSimulator: React.FC<VcPhoneSimulatorProps> = ({
               firstAudioMeasuredRef.current = true;
               const firstMs = Math.max(
                 1,
-                Math.round((performance.now() - turnStartRef.current) * 10) / 10,
+                Math.round((MONOTONIC_DEFAULT_MS() - turnStartRef.current) * 10) / 10,
               );
               setTtsFirstAudioMs(firstMs);
+              setTotalTurnLatencyMs((prev) => Math.max(prev ?? 0, firstMs));
             }
             if (!speakerMutedRef.current) {
               const session = ensureAudioChain();
@@ -471,7 +618,15 @@ export const VcPhoneSimulator: React.FC<VcPhoneSimulatorProps> = ({
                   sampleRateRef.current,
                   session.chain.input,
                   playbackStateRef.current,
-                  () => setBotSpeaking(false),
+                  () => {
+                    setBotSpeaking(false);
+                    if (pendingNaturalEndRef.current) {
+                      pendingNaturalEndRef.current = false;
+                      appendTurn('system', 'Call completed naturally · 0 bytes audio retained.', 'Call Ended ✓');
+                      teardownMediaAndSocket(250);
+                      setCallStatus('Idle');
+                    }
+                  },
                 );
               }
             }
@@ -539,6 +694,10 @@ export const VcPhoneSimulator: React.FC<VcPhoneSimulatorProps> = ({
       teardownMediaAndSocket(0);
     }
     setPresetId(id);
+    const chosen = VOICE_SCENARIO_PRESETS.find((p) => p.id === id);
+    if (chosen) {
+      onSelectPresetAgent?.(chosen.agentId);
+    }
     setCallStatus('Idle');
     setElapsedSec(0);
     setTranscript([]);
@@ -563,10 +722,11 @@ export const VcPhoneSimulator: React.FC<VcPhoneSimulatorProps> = ({
       appendTurn('caller', clean, `Intent: ${mappedIntent}`);
       setCallerDraft('');
 
-      turnStartRef.current = monotonicMs();
+      turnStartRef.current = MONOTONIC_DEFAULT_MS();
       firstAudioMeasuredRef.current = false;
 
       if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+        lastSentCallerTextRef.current = clean;
         wsRef.current.send(JSON.stringify({ type: 'user_text', text: clean }));
         if (backendStatus === 'live') {
           void api
@@ -629,6 +789,12 @@ export const VcPhoneSimulator: React.FC<VcPhoneSimulatorProps> = ({
       muted: speakerMuted,
       destination: chain?.input,
     });
+    setDialedDigits((prev) => (prev + digit).slice(-20));
+
+    const activeCallNow = callStatus === 'Ringing' || callStatus === 'Connected';
+    if (!activeCallNow) {
+      return;
+    }
 
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
       wsRef.current.send(JSON.stringify({ event: 'dtmf', digit }));
@@ -674,6 +840,11 @@ export const VcPhoneSimulator: React.FC<VcPhoneSimulatorProps> = ({
       });
       teardownMediaAndSocket(180);
       toast('Instant TRAI DND Opt-Out Recorded');
+      return;
+    }
+
+    if (digit === '#') {
+      hangUpCall();
       return;
     }
 
@@ -723,7 +894,7 @@ export const VcPhoneSimulator: React.FC<VcPhoneSimulatorProps> = ({
 
         <div className="flex flex-wrap gap-2" role="group" aria-label="1-Click Scenario Presets">
           {VOICE_SCENARIO_PRESETS.map((preset) => {
-            const active = preset.id === presetId;
+            const active = preset.id === activePreset.id;
             return (
               <button
                 key={preset.id}
@@ -783,7 +954,7 @@ export const VcPhoneSimulator: React.FC<VcPhoneSimulatorProps> = ({
             <div className="flex items-start justify-between gap-2">
               <div className="min-w-0">
                 <div className="truncate text-sm font-extrabold" style={{ color: 'var(--ink-primary)' }}>
-                  {selectedAgent?.name || activePreset.label}
+                  {activeAgentTitle}
                 </div>
                 <div className="font-mono-tabular mt-0.5 truncate text-[11px]" style={{ color: 'var(--ink-muted)' }}>
                   {activePreset.callerLabel}
@@ -798,7 +969,58 @@ export const VcPhoneSimulator: React.FC<VcPhoneSimulatorProps> = ({
             </div>
 
             <div
-              className="mt-2.5 rounded-lg border px-2.5 py-1.5 text-[10px] font-bold leading-snug"
+              className="mt-2.5 flex items-center justify-between gap-2 rounded-xl border px-2.5 py-1.5"
+              style={{
+                background: 'var(--bg-surface-solid)',
+                borderColor: 'var(--border-hairline)',
+              }}
+            >
+              <div className="min-w-0 flex-1">
+                <div className="text-[9px] font-extrabold uppercase tracking-wider" style={{ color: 'var(--ink-muted)' }}>
+                  {isCallLiveOrRinging ? 'Dialled DTMF Digits' : 'Dialled Number'}
+                </div>
+                <input
+                  type="tel"
+                  data-testid="vc-dialed-number-display"
+                  aria-label="Dialled phone or DTMF digits"
+                  value={dialedDigits}
+                  onChange={(e) => {
+                    const sanitized = e.target.value.replace(/[^0-9*#+]/g, '').slice(0, 20);
+                    setDialedDigits(sanitized);
+                  }}
+                  placeholder="+91 98XXX XXXXX or tap keypad"
+                  className="font-mono-tabular w-full bg-transparent text-sm font-extrabold outline-none"
+                  style={{ color: 'var(--ink-primary)' }}
+                />
+              </div>
+              {dialedDigits.length > 0 && (
+                <div className="flex shrink-0 items-center gap-1">
+                  <button
+                    type="button"
+                    data-testid="vc-dialed-backspace-btn"
+                    aria-label="Backspace dialled digit"
+                    onClick={() => setDialedDigits((prev) => prev.slice(0, -1))}
+                    className="rounded-lg border px-1.5 py-1 text-[10px] font-bold"
+                    style={{ borderColor: 'var(--border-hairline)', color: 'var(--ink-secondary)' }}
+                  >
+                    <Delete className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="vc-dialed-clear-btn"
+                    aria-label="Clear dialled digits"
+                    onClick={() => setDialedDigits('')}
+                    className="rounded-lg border px-2 py-1 text-[10px] font-bold"
+                    style={{ borderColor: 'var(--border-hairline)', color: 'var(--ink-muted)' }}
+                  >
+                    Clear
+                  </button>
+                </div>
+              )}
+            </div>
+
+            <div
+              className="mt-2 rounded-lg border px-2.5 py-1.5 text-[10px] font-bold leading-snug"
               style={{
                 background: 'var(--bg-surface-solid)',
                 borderColor: 'var(--border-hairline)',
@@ -1289,11 +1511,22 @@ export const VcPhoneSimulator: React.FC<VcPhoneSimulatorProps> = ({
         </div>
       </div>
 
-      <DemoRingSandboxModal
-        open={sandboxModalOpen}
-        onClose={() => setSandboxModalOpen(false)}
-        agentId={activeAgentId}
-      />
+      {sandboxModalOpen && (
+        <DemoRingSandboxModal
+          open={sandboxModalOpen}
+          onClose={() => setSandboxModalOpen(false)}
+          agentId={activeAgentId}
+          initialPhone={
+            dialedDigits.startsWith('+')
+              ? dialedDigits
+              : dialedDigits.length === 10
+                ? `+91${dialedDigits}`
+                : dialedDigits.length >= 11
+                  ? `+${dialedDigits}`
+                  : undefined
+          }
+        />
+      )}
     </section>
   );
 };

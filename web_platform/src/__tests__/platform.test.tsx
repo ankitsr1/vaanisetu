@@ -2172,15 +2172,35 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.2.0-web)', () => {
     fireEvent.click(pstnBtn);
     expect(screen.getByTestId('vc-pstn-toggle-btn').textContent).toContain('8 kHz Phone');
 
-    // Switch scenario preset & start simulated call
+    // Dialing keypad digits while Idle updates handset dial display without premature DTMF hangup
+    fireEvent.click(screen.getByTestId('vc-dtmf-key-1'));
+    fireEvent.click(screen.getByTestId('vc-dtmf-key-9'));
+    fireEvent.click(screen.getByTestId('vc-dtmf-key-0'));
+    fireEvent.click(screen.getByTestId('vc-dtmf-key-#'));
+    const dialInput = screen.getByTestId('vc-dialed-number-display') as HTMLInputElement;
+    expect(dialInput.value).toBe('190#');
+    expect(screen.getByTestId('vc-call-status-pill').textContent).toBe('Idle');
+    fireEvent.click(screen.getByTestId('vc-dialed-backspace-btn'));
+    expect(dialInput.value).toBe('190');
+    fireEvent.click(screen.getByTestId('vc-dialed-clear-btn'));
+    expect(dialInput.value).toBe('');
+
+    // Switch scenario preset -> handset label, compliance badge & simulator preset update cleanly
     fireEvent.click(screen.getByTestId('vc-preset-ecommerce_cod_ndr'));
+    expect(sim.textContent).toContain('E-Commerce 2-Hr COD/NDR');
+    expect(screen.getByTestId('vc-compliance-hud').textContent).toContain('TRAI 09:00–21:00');
     fireEvent.click(screen.getByTestId('vc-call-toggle-btn'));
     await waitFor(() => {
       expect(screen.getByTestId('vc-call-status-pill').textContent).toContain('Connected');
     });
 
+    // Pressing keypad in-call displays dialed DTMF digit AND triggers human transfer on 0
+    fireEvent.click(screen.getByTestId('vc-dtmf-key-1'));
+    expect(dialInput.value).toContain('1');
+
     // DTMF 0 triggers Human Escalation state
     fireEvent.click(screen.getByTestId('vc-dtmf-key-0'));
+    expect(dialInput.value).toContain('0');
     expect(screen.getByTestId('vc-call-status-pill').textContent).toContain('Escalated to Human');
     expect(screen.getByTestId('vc-dtmf-outcome-banner').textContent).toContain('Transferred to Human Agent Queue');
 

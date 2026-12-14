@@ -24,11 +24,19 @@ try {
 
     foreach ($project in $Projects) {
         Write-Host "[VaaniSetu Deploy] Deploying dist + functions/ to Cloudflare Pages project '$project'..." -ForegroundColor Cyan
-        $deployOut = npx wrangler pages deploy dist --project-name=$project --branch=main --commit-dirty=true 2>&1
+        $prevErrorPref = $ErrorActionPreference
+        $ErrorActionPreference = "Continue"
+        try {
+            $deployOut = npx wrangler pages deploy dist --project-name=$project --branch=main --commit-dirty=true 2>&1
+            $wranglerExit = $LASTEXITCODE
+        }
+        finally {
+            $ErrorActionPreference = $prevErrorPref
+        }
         $deployText = ($deployOut | Out-String)
         Write-Host $deployText
-        if ($LASTEXITCODE -ne 0) {
-            throw "wrangler pages deploy failed for project '$project'"
+        if ($wranglerExit -ne 0) {
+            throw "wrangler pages deploy failed for project '$project' (exit $wranglerExit)"
         }
         if ($deployText -notmatch "Compiled Worker|worker bundle|Uploading") {
             Write-Warning "Verify functions/runtime-config.json.js compiled in output above for '$project'."

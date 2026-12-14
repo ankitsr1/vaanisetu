@@ -9,6 +9,7 @@ import re
 import threading
 import time
 import uuid
+from array import array
 from collections import deque
 from datetime import datetime
 from typing import Any, Literal
@@ -24,7 +25,7 @@ from backend.agents.compliance import (
     validate_agent_publish,
 )
 from backend.agents.graph_engine import AgentGraphRunner, validate_agent_graph
-from backend.agents.monitoring_and_workflows import AgentMonitoringService
+from backend.agents.monitoring_and_workflows import AgentMonitoringService, classify_short_reply
 from backend.agents.telephony import CampaignManager, list_telephony_providers
 from backend.api.telephony_ws import create_telephony_ws_router
 from backend.core.hometown_resolver import HometownResolver
@@ -333,6 +334,7 @@ def create_voice_agents_router(
         cancel_lock = threading.Lock()
         active_cancel: threading.Event | None = None
         active_tts_task: asyncio.Task[None] | None = None
+        call_completed = False
         logger = logging.getLogger(__name__)
 
         def _trigger_call_barge_in() -> None:
@@ -379,7 +381,7 @@ def create_voice_agents_router(
                 logger.debug("Voice agent WS background audio closed: %s", exc)
 
         async def _send_agent_step(user_text: str) -> None:
-            nonlocal active_cancel, active_tts_task
+            nonlocal active_cancel, active_tts_task, call_completed
             bounded_user = (user_text or "").strip()[:MAX_CALL_USER_TEXT_CHARS]
             cancel_ev = threading.Event()
             with cancel_lock:
@@ -390,6 +392,8 @@ def create_voice_agents_router(
                 active_tts_task.cancel()
             t0 = time.perf_counter()
             step = runner.step(bounded_user)
+            call_completed = bool(step.should_end)
+            short_info = classify_short_reply(bounded_user) if bounded_user else None
             safe_reply, violations = evaluate_turn_guardrails(
                 step.reply_text, guardrails, turn_index=step.turn_count
             )
@@ -426,6 +430,8 @@ def create_voice_agents_router(
                         "execution_id": execution_id,
                         "node_id": step.node_id,
                         "node_kind": step.node_kind,
+                        "user_text": bounded_user,
+                        "short_reply_intent": short_info["intent"] if short_info else None,
                         "text": final_reply,
                         "tool_result": step.tool_result,
                         "guardrail_violations": violations,
@@ -581,6 +587,37 @@ def create_voice_agents_router(
                         )
                         await websocket.close(code=1009, reason="Frame too large")
                         break
+                    if call_completed:
+                        await websocket.send_text(
+                            json.dumps(
+                                {
+                                    "type": "asr_ignored",
+                                    "reason": "call_completed",
+                                    "execution_id": execution_id,
+                                }
+                            )
+                        )
+                        continue
+                    even_len = len(audio_bytes) - (len(audio_bytes) % 2)
+                    pcm_samples = array("h")
+                    if even_len > 0:
+                        pcm_samples.frombytes(audio_bytes[:even_len])
+                    mean_amp = (
+                        sum(abs(sample) for sample in pcm_samples) / len(pcm_samples)
+                        if pcm_samples
+                        else 0.0
+                    )
+                    if even_len < 3200 or mean_amp < 80.0:
+                        await websocket.send_text(
+                            json.dumps(
+                                {
+                                    "type": "asr_ignored",
+                                    "reason": "silence",
+                                    "execution_id": execution_id,
+                                }
+                            )
+                        )
+                        continue
                     rt = gateway.runtime_getter()
                     asr_res = await asyncio.to_thread(
                         rt.asr.transcribe_pcm16,
@@ -589,22 +626,37 @@ def create_voice_agents_router(
                         voiced_duration_sec=max(0.4, len(audio_bytes) / 32_000.0),
                     )
                     gateway.registry.record_call("asr_indicconformer", asr_res.asr_ms)
-                    if (
-                        monitoring_service is not None
-                        and (not asr_res.text.strip() or float(asr_res.confidence) < 0.45)
-                    ):
-                        monitoring_service.record_call_anomaly(
-                            agent_id=agent_id,
-                            agent_name=str(agent.get("name", agent_id)),
-                            root_cause=(
-                                f"Low-confidence live audio turn ({asr_res.confidence:.2f}) "
-                                "triggered clarification fallback."
-                            ),
-                            suggested_fix="Enable Vaani-Pulse™ short-reply + noise shield retry.",
-                            severity="medium",
-                            csat_impact="-0.3 CSAT",
+                    asr_text = asr_res.text.strip()
+                    if not asr_text:
+                        if (
+                            monitoring_service is not None
+                            and mean_amp >= 350.0
+                            and even_len >= 12_800
+                        ):
+                            monitoring_service.record_call_anomaly(
+                                agent_id=agent_id,
+                                agent_name=str(agent.get("name", agent_id)),
+                                root_cause=(
+                                    f"Low-confidence live audio turn ({asr_res.confidence:.2f}) "
+                                    "triggered clarification fallback."
+                                ),
+                                suggested_fix=(
+                                    "Enable Vaani-Pulse™ short-reply + noise shield retry."
+                                ),
+                                severity="medium",
+                                csat_impact="-0.3 CSAT",
+                            )
+                        await websocket.send_text(
+                            json.dumps(
+                                {
+                                    "type": "asr_ignored",
+                                    "reason": "no_speech_detected",
+                                    "execution_id": execution_id,
+                                }
+                            )
                         )
-                    await _send_agent_step(asr_res.text)
+                        continue
+                    await _send_agent_step(asr_text)
         except (TimeoutError, WebSocketDisconnect):
             logger.debug("Voice agent call WebSocket disconnected or timed out")
         finally:

@@ -204,6 +204,32 @@ class GraphStepResult:
         }
 
 
+_TOOL_LABEL_MAP: dict[str, str] = {
+    "due_amount_inr": "Due amount (INR)",
+    "due_date": "Due date",
+    "awb_status": "Delivery status",
+    "verified": "OTP verified",
+    "department": "Department",
+    "slot": "Slot",
+    "token": "Token",
+    "pnr": "PNR",
+    "status": "Status",
+    "eta": "ETA",
+}
+
+
+def _format_tool_details(tool_result: dict[str, Any]) -> str:
+    """Format builtin tool output into natural speech without snake_case keys."""
+    parts: list[str] = []
+    for k, v in tool_result.items():
+        if k == "tool":
+            continue
+        label = _TOOL_LABEL_MAP.get(k, k.replace("_", " ").capitalize())
+        val = "Yes" if v is True else ("No" if v is False else str(v))
+        parts.append(f"{label}: {val}")
+    return ", ".join(parts)
+
+
 class AgentGraphRunner:
     """Stateful execution cursor over a validated AgentGraphDefinition."""
 
@@ -245,7 +271,7 @@ class AgentGraphRunner:
         if node.required_phrase and node.required_phrase.lower() not in reply.lower():
             reply = f"{node.required_phrase} {reply}".strip()
         if tool_result:
-            details = ", ".join(f"{k}={v}" for k, v in tool_result.items() if k != "tool")
+            details = _format_tool_details(tool_result)
             reply = f"{reply} ({details})".strip()
 
         next_node: str | None = None

@@ -185,9 +185,9 @@ export const VoiceAnalyticsAndMonitoring: React.FC = () => {
     <div className="mt-6 space-y-6">
       {/* Row 1: Short-Reply <250ms Intent Engine & Retry Workflows */}
       <div className="grid gap-6 lg:grid-cols-2">
-        <div data-testid="short-reply-tester" className="vs-card p-6">
-          <div className="mb-2 flex items-start justify-between gap-2.5">
-            <h2 className="flex items-center gap-2 text-base font-extrabold leading-snug sm:text-lg" style={{ color: 'var(--ink-primary)' }}>
+        <div data-testid="short-reply-tester" className="vs-card min-w-0 p-6">
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+            <h2 className="flex min-w-0 items-center gap-2 text-base font-extrabold leading-snug sm:text-lg" style={{ color: 'var(--ink-primary)' }}>
               <Zap className="h-4 w-4 shrink-0" style={{ color: 'var(--brand-saffron)' }} />
               <span>Vaani-Pulse™ Short-Reply (&lt; 250 ms)</span>
             </h2>

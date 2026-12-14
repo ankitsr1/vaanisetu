@@ -10,7 +10,9 @@ from typing import Any
 import pytest
 from fastapi.testclient import TestClient
 
+from backend.agents.agent_store import _make_template_bfsi
 from backend.agents.compliance import IST_TIMEZONE
+from backend.agents.graph_engine import AgentGraphRunner, _format_tool_details
 from backend.api import telephony_ws
 from backend.api.ws_stream import create_app
 from backend.pipeline.local_rtx_profile import build_mock_runtime
@@ -281,3 +283,110 @@ def test_demo_ring_exotel_creds_and_rbi_recovery_window_guard(
         assert blocked_rbi.status_code == 403
         assert "08:00-19:00" in blocked_rbi.json()["detail"]
     assert seen == ["exotel:+919876543210"]
+
+
+def test_demo_ring_status_exposes_safe_flags_only(tmp_path: Path, monkeypatch: Any) -> None:
+    _clear_telephony_env(monkeypatch)
+    monkeypatch.setenv("VAANISETU_STATE_DB_PATH", str(tmp_path / "phase54_status.db"))
+    monkeypatch.setenv("VAANISETU_CATEGORIES_DB_PATH", str(tmp_path / "phase54_status_cats.db"))
+    monkeypatch.setenv("PLIVO_AUTH_ID", "MANZPLIVO12345")
+    monkeypatch.setenv("VAANISETU_PLIVO_AUTH_TOKEN", "PlivoSecretAuthToken999")
+    monkeypatch.setenv("PLIVO_FROM_NUMBER", "+918064342356")
+
+    app = create_app(runtime=build_mock_runtime())
+    with TestClient(app) as client:
+        resp = client.get("/api/v1/telephony/demo-ring/status", headers=ORIGIN_HDR)
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["plivo_configured"] is True
+        assert data["pin_configured"] is False
+        assert data["allowlist_configured"] is False
+        assert data["ready"] is False
+        assert data["plivo_from_masked"] == "***2356"
+        serialized = json.dumps(data)
+        assert "PlivoSecretAuthToken999" not in serialized
+        assert "MANZPLIVO12345" not in serialized
+        assert "+918064342356" not in serialized
+        assert not FORBIDDEN_PUBLIC_LEAK_RE.search(serialized)
+
+
+def test_agent_ws_ignores_empty_asr_frames_and_emits_user_text(monkeypatch: Any) -> None:
+    rt = build_mock_runtime()
+
+    class _BlankAsrResult:
+        def __init__(self, text: str, confidence: float, asr_ms: float) -> None:
+            self.text = text
+            self.confidence = confidence
+            self.asr_ms = asr_ms
+
+    def _mock_asr(audio_bytes: bytes, **kwargs: Any) -> Any:
+        if b"\x7f" in audio_bytes:
+            return _BlankAsrResult("haan ji kal baat karna", 0.94, 18.0)
+        return _BlankAsrResult("", 0.0, 9.0)
+
+    monkeypatch.setattr(rt.asr, "transcribe_pcm16", _mock_asr)
+
+    app = create_app(runtime=rt)
+    with TestClient(app) as client, client.websocket_connect(
+        "/api/v1/agents/agent_bfsi_trai/call",
+        headers=ORIGIN_HDR,
+    ) as ws:
+        ready = ws.receive_json()
+        assert ready["type"] == "call_ready"
+        opening = ws.receive_json()
+        assert opening["type"] == "agent_turn"
+        assert opening["node_id"] == "disclosure"
+
+        # Near-silence frame must be ignored without advancing graph
+        ws.send_bytes(b"\x01\x00" * 2000)
+        ignored_1 = None
+        for _ in range(16):
+            ev_silence = ws.receive()
+            if ev_silence.get("text"):
+                parsed = json.loads(ev_silence["text"])
+                if parsed.get("type") == "asr_ignored":
+                    ignored_1 = parsed
+                    break
+        assert ignored_1 is not None
+
+        # Loud noise with empty ASR must NOT advance graph or end call
+        ws.send_bytes(b"\x00\x20" * 8000)
+        ignored_2 = None
+        for _ in range(16):
+            ev_blank = ws.receive()
+            if ev_blank.get("text"):
+                parsed = json.loads(ev_blank["text"])
+                if parsed.get("type") == "asr_ignored":
+                    ignored_2 = parsed
+                    break
+        assert ignored_2 is not None
+        assert ignored_2["reason"] == "no_speech_detected"
+
+        # Real voiced Hinglish turn must emit user_text + short_reply_intent
+        ws.send_bytes(b"\x7f\x20" * 8000)
+        next_turn = None
+        for _ in range(16):
+            msg = ws.receive()
+            if msg.get("text"):
+                parsed = json.loads(msg["text"])
+                if parsed.get("type") == "agent_turn":
+                    next_turn = parsed
+                    break
+        assert next_turn is not None
+        assert next_turn["user_text"] == "haan ji kal baat karna"
+        assert next_turn["short_reply_intent"] == "affirm_confirm"
+
+
+def test_graph_tool_details_formats_without_snake_case() -> None:
+    formatted = _format_tool_details(
+        {"tool": "lookup_emi_account", "due_amount_inr": 4250, "due_date": "10th of month"}
+    )
+    assert "Due amount (INR): 4250" in formatted
+    assert "Due date: 10th of month" in formatted
+    assert "due_amount_inr=" not in formatted
+
+    runner = AgentGraphRunner(_make_template_bfsi()["graph"])
+    runner.step("")
+    step2 = runner.step("haan ji")
+    assert "due_amount_inr=" not in step2.reply_text
+    assert "4250" in step2.reply_text

@@ -973,6 +973,19 @@ export class VaaniApiClient {
     return { providers };
   }
 
+  async getDemoRingStatus(): Promise<{
+    pin_configured: boolean;
+    allowlist_configured: boolean;
+    allowlist_count: number;
+    plivo_configured: boolean;
+    exotel_configured: boolean;
+    carrier_recording_ready: boolean;
+    plivo_from_masked: string;
+    ready: boolean;
+  }> {
+    return this.requestJson('/api/v1/telephony/demo-ring/status');
+  }
+
   async triggerDemoRing(payload: {
     phone: string;
     pin: string;

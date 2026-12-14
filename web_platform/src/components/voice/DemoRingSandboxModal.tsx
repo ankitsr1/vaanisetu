@@ -1,25 +1,63 @@
-import React, { useState } from 'react';
-import { Lock, PhoneCall, ShieldCheck, X } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { CheckCircle2, Lock, PhoneCall, ShieldAlert, ShieldCheck, X } from 'lucide-react';
 import { usePlatform } from '../../context/usePlatform';
 
 interface DemoRingSandboxModalProps {
   open: boolean;
   onClose: () => void;
   agentId: string;
+  initialPhone?: string;
+}
+
+interface SandboxStatusFlags {
+  pin_configured: boolean;
+  allowlist_configured: boolean;
+  allowlist_count: number;
+  plivo_configured: boolean;
+  exotel_configured: boolean;
+  carrier_recording_ready: boolean;
+  plivo_from_masked: string;
+  ready: boolean;
 }
 
 export const DemoRingSandboxModal: React.FC<DemoRingSandboxModalProps> = ({
   open,
   onClose,
   agentId,
+  initialPhone,
 }) => {
   const { backendStatus, api, toast } = usePlatform();
-  const [phone, setPhone] = useState('+91');
+  const [phone, setPhone] = useState(initialPhone && initialPhone.trim().length > 0 ? initialPhone : '+91');
   const [pin, setPin] = useState('');
   const [provider, setProvider] = useState<'plivo' | 'exotel'>('plivo');
   const [submitting, setSubmitting] = useState(false);
   const [resultMsg, setResultMsg] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
+  const [sandboxStatus, setSandboxStatus] = useState<SandboxStatusFlags | null>(null);
+
+  useEffect(() => {
+    if (!open || backendStatus !== 'live' || typeof api.getDemoRingStatus !== 'function') {
+      return;
+    }
+    let cancelled = false;
+    void api
+      .getDemoRingStatus()
+      .then((res) => {
+        if (!cancelled) {
+          setSandboxStatus(res);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setSandboxStatus(null);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [api, backendStatus, open]);
+
+  const visibleSandboxStatus = backendStatus === 'live' ? sandboxStatus : null;
 
   if (!open) return null;
 
@@ -90,10 +128,40 @@ export const DemoRingSandboxModal: React.FC<DemoRingSandboxModalProps> = ({
           </button>
         </div>
 
-        <p className="mb-4 text-xs leading-relaxed" style={{ color: 'var(--ink-muted)' }}>
+        <p className="mb-3 text-xs leading-relaxed" style={{ color: 'var(--ink-muted)' }}>
           Private founder sandbox only. Server strictly rejects any number not pre-verified in
           VAANISETU_DEMO_ALLOWED_NUMBERS and caps outbound rings at 3 per hour.
         </p>
+
+        {visibleSandboxStatus && (
+          <div
+            data-testid="demo-ring-status-banner"
+            className="mb-3 rounded-xl border p-2.5 text-[11px]"
+            style={{
+              background: visibleSandboxStatus.ready ? 'var(--brand-emerald-soft)' : 'var(--brand-saffron-soft)',
+              borderColor: visibleSandboxStatus.ready ? 'rgba(16,185,129,0.35)' : 'var(--brand-saffron)',
+              color: 'var(--ink-primary)',
+            }}
+          >
+            <div className="mb-1 flex items-center gap-1.5 font-extrabold">
+              {visibleSandboxStatus.ready ? (
+                <CheckCircle2 className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--brand-emerald)' }} />
+              ) : (
+                <ShieldAlert className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--brand-saffron)' }} />
+              )}
+              <span>
+                {visibleSandboxStatus.ready
+                  ? `Carrier Sandbox Armed (${visibleSandboxStatus.plivo_configured ? `Plivo ${visibleSandboxStatus.plivo_from_masked}` : 'Exotel'})`
+                  : 'Server Sandbox Setup Incomplete'}
+              </span>
+            </div>
+            <div className="flex flex-wrap gap-x-3 gap-y-0.5 text-[10px]" style={{ color: 'var(--ink-secondary)' }}>
+              <span>Plivo: {visibleSandboxStatus.plivo_configured ? `OK (${visibleSandboxStatus.plivo_from_masked})` : 'Not set'}</span>
+              <span>PIN Env: {visibleSandboxStatus.pin_configured ? 'Armed' : 'Missing VAANISETU_DEMO_CALL_PIN'}</span>
+              <span>Allowlist: {visibleSandboxStatus.allowlist_configured ? `${visibleSandboxStatus.allowlist_count} whitelisted` : 'Missing VAANISETU_DEMO_ALLOWED_NUMBERS'}</span>
+            </div>
+          </div>
+        )}
 
         <form onSubmit={(e) => void handleSubmit(e)} className="space-y-3">
           <div>

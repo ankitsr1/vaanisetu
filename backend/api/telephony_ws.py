@@ -653,6 +653,28 @@ def create_telephony_ws_router(
             headers={"Cache-Control": "no-store"},
         )
 
+    @router.get("/demo-ring/status")
+    async def demo_ring_status(request: Request) -> dict[str, Any]:
+        security.enforce_http_guard(request)
+        pin_ok = len(os.environ.get("VAANISETU_DEMO_CALL_PIN", "").strip()) >= 8
+        allowlist = _parse_demo_allowlist()
+        plivo_creds = _resolve_demo_carrier_creds("plivo")
+        exotel_creds = _resolve_demo_carrier_creds("exotel")
+        recording_ready = os.environ.get("VAANISETU_TELEPHONY_CARRIER_RECORDING") == "1"
+        from_num = plivo_creds.get("from_number", "")
+        return sanitize_public_payload(
+            {
+                "pin_configured": pin_ok,
+                "allowlist_configured": bool(allowlist),
+                "allowlist_count": len(allowlist),
+                "plivo_configured": bool(plivo_creds),
+                "exotel_configured": bool(exotel_creds),
+                "carrier_recording_ready": recording_ready,
+                "plivo_from_masked": f"***{from_num[-4:]}" if len(from_num) >= 4 else "",
+                "ready": pin_ok and bool(allowlist) and bool(plivo_creds or exotel_creds),
+            }
+        )
+
     @router.post("/demo-ring")
     async def demo_ring(request: Request, payload: DemoRingRequest) -> dict[str, Any]:
         client_ip = security.enforce_http_guard(request)
