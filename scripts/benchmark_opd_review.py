@@ -28,6 +28,7 @@ def main() -> None:
     args = parser.parse_args()
     cases = [json.loads(line) for line in args.manifest.read_text().splitlines() if line.strip()]
     timings = []
+    retried = recovered = empty = 0
     edits = chars = top1 = top3 = brands = references = footers = form_errors = 0
     with zipfile.ZipFile(args.archive) as archive, httpx.Client(trust_env=False, timeout=65) as api:
         names = {Path(z.filename).stem: z for z in archive.infolist() if not z.is_dir()}
@@ -47,11 +48,19 @@ def main() -> None:
                 headers={"content-type": "application/octet-stream"},
             )
             response.raise_for_status()
-            rows = response.json()["medicines"]
+            result = response.json()
+            rows = result["medicines"]
+            retry = bool(result.get("rescue_pass_triggered"))
+            retried += int(retry)
+            recovered += int(retry and bool(rows))
+            empty += int(not rows)
             seconds = time.monotonic() - started
             timings.append(seconds)
             print(
-                json.dumps(dict(case=label, seconds=round(seconds, 2), rows=len(rows))), flush=True
+                json.dumps(
+                    dict(case=label, seconds=round(seconds, 2), rows=len(rows), retry=retry)
+                ),
+                flush=True,
             )
             for row in rows:
                 flat = "".join(row["raw_line"].upper().split())
@@ -82,6 +91,10 @@ def main() -> None:
         json.dumps(
             dict(
                 cases=len(cases),
+                retries=retried,
+                recovered_pages=recovered,
+                empty_pages=empty,
+                max_s=round(max(timings), 2),
                 reviewed_cases=references,
                 median_s=round(statistics.median(timings), 2),
                 footer_rows=footers,

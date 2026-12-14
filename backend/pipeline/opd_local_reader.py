@@ -4,6 +4,7 @@ import os
 
 import httpx
 
+from backend.pipeline.opd_zero_row_rescue import profile
 from backend.security.guard import is_safe_outbound_http_url
 
 BASE = "http://127.0.0.1:11436"
@@ -15,6 +16,8 @@ def try_local_read(
     prompt: str,
     budget: float,
     structured: bool,
+    *,
+    retry: bool = False,
 ) -> str | None:
     key = os.getenv("VAANISETU_OPD_READER_KEY")
     identity = os.getenv("VAANISETU_OPD_READER_ID")
@@ -39,13 +42,17 @@ def try_local_read(
         "messages": [{"role": "user", "content": content}],
         "temperature": 0,
         "seed": 42,
-        "max_tokens": 420 if structured else 320,
+        "max_tokens": 512 if retry else 420 if structured else 320,
     }
     if structured:
         payload["response_format"] = {"type": "json_object"}
     response = client.post(endpoint, json=payload, timeout=budget, headers=auth)
     response.raise_for_status()
-    choices = response.json().get("choices", [])
+    data = response.json()
+    choices = data.get("choices", [])
+    if stats := profile.get():
+        stats.record(data)
+        stats.truncated = bool(choices and choices[0].get("finish_reason") == "length")
     if not choices or choices[0].get("finish_reason") == "length":
         return ""
     answer = choices[0].get("message", {}).get("content")

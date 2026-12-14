@@ -3,8 +3,12 @@
 from __future__ import annotations
 
 import io
+import json
+import logging
+import os
 import re
 import time
+from dataclasses import asdict
 from typing import Annotated, Literal
 
 from PIL import Image, ImageOps, UnidentifiedImageError
@@ -26,6 +30,11 @@ from backend.pipeline.opd_handwriting import (
 )
 from backend.pipeline.opd_handwriting_engine import negative_form
 from backend.pipeline.opd_polarity import is_negative_sheet
+from backend.pipeline.opd_zero_row_rescue import Reason, StageProfile, profile
+
+_metrics_log = logging.getLogger("uvicorn.error.opd")
+if os.getenv("VAANISETU_OPD_TIMINGS") == "1":
+    _metrics_log.setLevel(logging.INFO)
 
 SAFETY_NOTICE = "Verify matched medicines with a licensed doctor or pharmacist before dispensing."
 PHOTO_FORMATS = {"JPEG": "jpg", "PNG": "png", "WEBP": "webp", "GIF": "gif", "BMP": "bmp"}
@@ -72,6 +81,8 @@ class OpdPrescriptionResult(BaseModel):
     bytes_stored_on_disk: Literal[0] = 0
     original_dimensions: tuple[int, int]
     auto_inverted: bool = False
+    zero_row_reason: Reason = "ok"
+    rescue_pass_triggered: bool = False
     low_dpi_enhanced: bool
     enhanced_preview_b64: (
         Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9+/]+={0,2}$")] | None
@@ -177,6 +188,7 @@ def printed_fields(text: str) -> dict[str, str]:
 
 
 def process_opd_prescription(processor: DocumentAIProcessor, data: bytes) -> OpdPrescriptionResult:
+    start = time.monotonic()
     try:
         with Image.open(io.BytesIO(data)) as photo:
             _validate_pil_image_bounds(photo)
@@ -200,6 +212,8 @@ def process_opd_prescription(processor: DocumentAIProcessor, data: bytes) -> Opd
             "Upload a readable prescription image.", status_code=400
         ) from exc
 
+    stats = StageProfile(preprocess_ms=(time.monotonic() - start) * 1000)
+    diagnostic_token = profile.set(stats)
     token = negative_form.set(inverted)
     try:
         analysis = processor.process_document(
@@ -214,6 +228,7 @@ def process_opd_prescription(processor: DocumentAIProcessor, data: bytes) -> Opd
         )
     finally:
         negative_form.reset(token)
+        profile.reset(diagnostic_token)
     text = analysis.raw_text[:32_000]
     fields = printed_fields(text)
     for line in text.splitlines():
@@ -233,6 +248,7 @@ def process_opd_prescription(processor: DocumentAIProcessor, data: bytes) -> Opd
                 "n/a",
             }:
                 fields.setdefault(key, value)
+    start = time.monotonic()
     specialist_rows = analysis.image_quality.get("opd_medicines")
     if specialist_rows is not None:
         review = _summarize([
@@ -240,6 +256,13 @@ def process_opd_prescription(processor: DocumentAIProcessor, data: bytes) -> Opd
         ])
     else:
         review = review_medicine_lines(extract_candidate_prescription_lines(text))
+    stats.catalog_ms += (time.monotonic() - start) * 1000
+    if not review.medicines and stats.reason == "ok":
+        stats.reason = "filtered_all_rows" if text else "blank_or_unreadable"
+    metrics = {k: round(v, 2) if isinstance(v, float) else v for k, v in asdict(stats).items()}
+    _metrics_log.info(
+        "opd_stages %s", json.dumps(dict(metrics, auto_inverted=inverted))
+    )
     missing = [
         key
         for key in ("patient_name", "clinic_name", "doctor_name", "diagnosis", "follow_up_date")
@@ -274,10 +297,15 @@ def process_opd_prescription(processor: DocumentAIProcessor, data: bytes) -> Opd
         missing_fields_summary=(grouped if missing else []) + review.missing_fields_summary,
         original_dimensions=dimensions,
         auto_inverted=inverted,
+        zero_row_reason=stats.reason,
+        rescue_pass_triggered=stats.rescue,
         low_dpi_enhanced=bool(analysis.image_quality.get("low_dpi_detected")),
         enhanced_preview_b64=(
             analysis.page_previews[0]["data_b64"] if analysis.page_previews else None
         ),
-        clean_text=text,
+        clean_text=(
+            "\n".join([text, *[row.raw_line for row in review.medicines]]).strip()
+            if stats.reason == "rescued_plain_text" else text
+        ),
         patient_voice_summary=review.patient_voice_summary,
     )

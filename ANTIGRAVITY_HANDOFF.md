@@ -22,6 +22,17 @@ Prioritize a wrong promoted medicine or a lost written instruction first, then w
 
 [Insert the output, commit SHA, measured timings, failed test names and sanitized screenshots here.]
 
+## Phase 52 verification prompt
+
+Start with current main. Reproduce any new Antigravity findings before changing the reader. The two reads already use plain text. An empty array in a response does not establish that the model returned JSON. Keep evaluation labels out of prompts, spelling rules and training.
+
+1. On external power, set the local environment variable VAANISETU_OPD_TIMINGS to 1 before starting the GPU launcher. Compare the first request after restart, the next different pages and a repeat. Log only the aggregate opd_stages metrics. The local reader reports prompt and decode timings. Its model load duration is unavailable, so keep that value null. The alternate chat endpoint reports nanoseconds and the profiler converts them to milliseconds.
+2. Run the catalog-only, seven-page and fifteen-case checks above. Compare the original empty cases with the new counts for retries, recovered pages and empty pages. A review fragment must have no inferred fields. An unresolved card must offer manual entry and a deep read. Keep the original sheet intact. Do not call an abstention a positive identification.
+3. First investigate dense inverted forms and truncated responses on a separate set. Compare image budgets as an experiment only. The higher-detail option VAANISETU_OPD_HIGH_DETAIL=1 produced a truncated read on sparse handwriting during testing. Keep the default until independently reviewed evidence supports a change.
+4. Test rapid typing, a failed catalog request, and a name-only selection. Audio must remain off until each row has a reviewer-confirmed product. Verify blank dose fields, original text and row status survive JSON, CSV, XLSX and print. Repeat keyboard checks at five widths and both themes. Report timing conditions and unresolved pages.
+
+For any future training, document commercial rights, provenance and consent per source. Keep patients and writers disjoint across training, development and a private pharmacist-reviewed test set. Exclude the supplied archive and slip from training and examples, including derived crops. Do not submit the files to remote training jobs. Propose a separately validated experiment before changing production weights.
+
 ## Baseline for the next comparison
 
 Use the seven provisional references for evaluation only. Keep them out of training, prompt examples and automatic spelling substitutions. Run `python -m scripts.eval_opd_gold --catalog-only` before the image benchmark to isolate catalog retrieval. On the installed catalog, the supplied text now retrieves 8/8 Indian names including three name-only options and 4/8 international or historical names. In the earlier release those figures were 5/8 and 4/8. Report name-only matches and tentative ingredients separately. A name-only match provides no evidence of strength. A tentative ingredient requires checking the source and cannot establish a brand.

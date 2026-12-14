@@ -49,7 +49,7 @@ export const SovereignHeroExperience: React.FC<SovereignHeroProps> = ({
   const fftBars = useMemo(() => [0.35, 0.72, 1.0, 0.65, 0.88, 0.48], []);
 
   return (
-    <section className="home-ambient relative overflow-x-clip pt-12 pb-16 sm:pt-16 lg:pt-20">
+    <section className="home-ambient relative overflow-x-clip pt-7 pb-8 sm:pt-10 lg:pt-12">
       {/* Full-bleed Luminous Skylight Mesh Aura */}
       <div
         aria-hidden="true"
@@ -61,7 +61,8 @@ export const SovereignHeroExperience: React.FC<SovereignHeroProps> = ({
         }}
       />
 
-      <div className="relative z-10 mx-auto max-w-6xl px-4 text-center sm:px-6 lg:px-8">
+      <div className="home-intro">
+      <div className="home-copy relative z-10 text-center lg:text-left">
         {/* Bespoke Indian Sovereign Filigree Ornament */}
         <motion.div
           initial={{ opacity: 0, y: 10 }}
@@ -77,7 +78,7 @@ export const SovereignHeroExperience: React.FC<SovereignHeroProps> = ({
           </svg>
           <span className="inline-flex items-center gap-2 rounded-full border border-slate-900/10 bg-white/80 px-4 py-1.5 text-xs font-semibold tracking-wide text-slate-700 shadow-sm backdrop-blur-md dark:border-slate-700/60 dark:bg-slate-900/75 dark:text-slate-200">
             <Sparkles className="h-3.5 w-3.5 text-[#F26419]" />
-            <span>वाणीसेतु · Quantum Mind Network · 100% Own Sovereign Models · v2.8</span>
+            <span>वाणीसेतु · Quantum Mind Network</span>
           </span>
         </motion.div>
 
@@ -86,10 +87,10 @@ export const SovereignHeroExperience: React.FC<SovereignHeroProps> = ({
           initial={{ opacity: 0, y: 14 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.55, delay: 0.05 }}
-          className="mx-auto max-w-4xl font-['Instrument_Serif',Georgia,serif] text-[clamp(2.9rem,6.4vw,5.4rem)] font-normal leading-[1.02] tracking-[-0.025em] text-[#0E172E] dark:text-slate-50"
+          className="mx-auto max-w-4xl font-['Instrument_Serif',Georgia,serif] text-[clamp(2.7rem,5.6vw,4.9rem)] font-normal leading-[1.02] tracking-[-0.025em] text-[#0E172E] dark:text-slate-50"
         >
           Sovereign Voice &amp; Document AI{' '}
-          <span className="bg-gradient-to-r from-[#F26419] via-[#2563EB] to-[#059669] bg-clip-text italic text-transparent">
+          <span className="bg-gradient-to-r from-[#b9400b] via-[#254bb1] to-[#056958] dark:from-[#ff9c64] dark:via-[#98bfff] dark:to-[#5eead4] bg-clip-text italic text-transparent">
             Built for All of India.
           </span>
         </motion.h1>
@@ -110,7 +111,7 @@ export const SovereignHeroExperience: React.FC<SovereignHeroProps> = ({
           initial={{ opacity: 0, y: 12 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.5, delay: 0.18 }}
-          className="mt-8 flex flex-wrap items-center justify-center gap-3.5"
+          className="mt-6 flex flex-wrap items-center justify-center gap-3 lg:justify-start"
         >
           <button
             type="button"
@@ -131,21 +132,25 @@ export const SovereignHeroExperience: React.FC<SovereignHeroProps> = ({
       </div>
 
       {/* Full-Bleed Kinetic Flowing Ribbon Stage + Floating Interactive Voice Capsule */}
-      <div className="relative mx-auto mt-6 flex w-full max-w-4xl flex-col items-center justify-center gap-3 py-4 sm:flex-row">
+      <div role="region" aria-label="Voice preview" className="home-voice">
+        <div className="home-signal font-mono-tabular">
+          <span>{liveConnected ? 'Live connection' : 'Voice preview'}</span>
+          <span>{liveConnected && typeof liveRttMs === 'number' ? String(Math.round(liveRttMs)) + ' ms round trip' : '22 languages + English'}</span>
+        </div>
         <AcousticBridgeCanvas
           variant="orb"
           visualState={visualState}
           audioLevel={audioLevel}
           enable3D={enable3D}
-          height={180}
-          className="w-[180px] shrink-0"
+          height={260}
+          className="w-full max-w-[260px] shrink-0"
         />
 
         <motion.div
           initial={{ opacity: 0, scale: 0.96 }}
           animate={{ opacity: 1, scale: 1 }}
           transition={{ duration: 0.55, delay: 0.22 }}
-          className="relative z-10 mx-4 flex flex-wrap items-center justify-center gap-3.5 rounded-[36px] border border-slate-900/12 bg-white/95 p-2.5 pr-4 shadow-[0_24px_64px_-16px_rgba(14,23,46,0.22)] backdrop-blur-xl sm:flex-nowrap sm:rounded-full dark:border-slate-700/80 dark:bg-[#0D152C]/92 dark:shadow-[0_24px_64px_-16px_rgba(0,0,0,0.75)]"
+          className="relative z-10 flex w-full min-w-0 flex-wrap items-center justify-center gap-3 rounded-[26px] border border-slate-900/12 bg-white/95 p-2.5 pr-4 shadow-[0_24px_64px_-16px_rgba(14,23,46,0.22)] backdrop-blur-xl sm:rounded-[26px] dark:border-slate-700/80 dark:bg-[#0D152C]/92 dark:shadow-[0_24px_64px_-16px_rgba(0,0,0,0.75)]"
         >
           <button
             type="button"
@@ -160,7 +165,7 @@ export const SovereignHeroExperience: React.FC<SovereignHeroProps> = ({
             {isListening ? <Square className="h-5 w-5 fill-current" /> : <Mic className="h-6 w-6" />}
           </button>
 
-          <div className="min-w-[190px] text-left">
+          <div className="min-w-0 text-left">
             <div className="flex items-center gap-2 text-sm font-bold text-[#0E172E] dark:text-white">
               <span>{isListening ? 'Listening Live...' : 'Talk to VaaniSetu Live'}</span>
               <span className="inline-flex h-4 items-end gap-0.5" aria-hidden="true">
@@ -178,9 +183,7 @@ export const SovereignHeroExperience: React.FC<SovereignHeroProps> = ({
             <div className="mt-0.5 flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
               <Volume2 className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" />
               <span>
-                {liveConnected
-                  ? `Own GPU Live (${liveRttMs ?? 68} ms) · Speak any Indian tongue`
-                  : 'Speak in any Indian language · Auto-LID → 24 kHz Voice'}
+                {liveConnected ? 'Speak in your language' : 'Connect to try live voice'}
               </span>
             </div>
           </div>
@@ -200,9 +203,10 @@ export const SovereignHeroExperience: React.FC<SovereignHeroProps> = ({
         </motion.div>
       </div>
 
+      </div>
       {/* 22-Language Sovereign Script Ribbon + Single-Row Enterprise Proof */}
       <div className="mx-auto mt-4 max-w-6xl px-4 sm:px-6 lg:px-8">
-        <div className="scrollbar-none flex items-center justify-center gap-3 overflow-x-auto py-2 text-xs font-semibold text-slate-500 dark:text-slate-400">
+        <div className="scrollbar-none flex items-center gap-3 overflow-x-auto py-2 text-xs font-semibold text-slate-500 dark:text-slate-400">
           {INDIC_SCRIPTS_MARQUEE.slice(0, 14).map((script) => (
             <span
               key={script}
@@ -218,11 +222,10 @@ export const SovereignHeroExperience: React.FC<SovereignHeroProps> = ({
           className="mt-5 flex flex-wrap items-center justify-center gap-2.5 text-xs font-semibold text-slate-700 dark:text-slate-300"
         >
           {[
-            '396 ms Uncached S2S TTFA',
-            'DPDP Act · 0 B Disk Storage',
-            'All 22 Indian Languages + EN',
-            'MIT / Apache-2.0 Commercial Track',
-            'TRAI 09:00–21:00 IST DND Guard',
+            'Full-page document review',
+            'No saved uploads',
+            '22 Indian languages + English',
+            'Review before sharing',
           ].map((badge) => (
             <span
               key={badge}

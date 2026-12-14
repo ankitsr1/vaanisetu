@@ -105,6 +105,13 @@ def vision_probe(client, model):
     )
 
 
+def recovery_counts(result: dict) -> tuple[int, int, int]:
+    """Page counts, independent of reference labels or catalog matches."""
+    retried = bool(result.get("rescue_pass_triggered"))
+    has_rows = bool(result["medicines"])
+    return int(retried), int(retried and has_rows), int(not has_rows)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("archive", type=Path, nargs="?")
@@ -207,13 +214,22 @@ def main():
                 rows = result["medicines"]
                 inverted = result.get("auto_inverted", False)
             seconds = time.monotonic() - started
+            if args.model:
+                result = {"medicines": rows}
+            retried, recovered, empty = recovery_counts(result)
+            totals[cohort].update(retries=retried, recovered_pages=recovered, empty_pages=empty)
             times[cohort].append(seconds)
             if case.get("reference"):
                 totals[cohort].update(score(case, rows))
             print(
                 json.dumps(
                     dict(
-                        case=key, rows=len(rows), seconds=round(seconds, 2), auto_inverted=inverted
+                        case=key,
+                        rows=len(rows),
+                        seconds=round(seconds, 2),
+                        auto_inverted=inverted,
+                        retry=bool(retried),
+                        reason=result.get("zero_row_reason"),
                     )
                 ),
                 flush=True,
@@ -239,6 +255,9 @@ def main():
                             "extra",
                             "cross_form",
                             "footer_rows",
+                            "retries",
+                            "recovered_pages",
+                            "empty_pages",
                         )
                     },
                 )

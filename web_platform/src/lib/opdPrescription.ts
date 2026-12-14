@@ -43,6 +43,9 @@ export interface OpdResult {
   bytes_stored_on_disk: 0;
   original_dimensions: [number, number];
   auto_inverted?: boolean;
+  rescue_pass_triggered?: boolean;
+  zero_row_reason?: 'ok' | 'abstained_empty_vlm' | 'filtered_all_rows' | 'blank_or_unreadable' |
+    'inverted_low_contrast' | 'rescued_plain_text' | 'truncated_response' | 'unreadable_names';
   low_dpi_enhanced: boolean;
   enhanced_preview_b64?: string | null;
   clean_text: string;
@@ -130,6 +133,7 @@ export function prescriptionSpeech(result: OpdResult, language: string): string 
 }
 
 export function confirmMedicine(result: OpdResult, index: number, choice: MedicineCandidate): OpdResult {
+  if (!choice.brand.trim()) return result;
   const medicines = result.medicines.map((med, i) => i !== index ? med : {
     ...med, reviewer_confirmed: true, matched_brand: choice.brand, generic_salt: choice.generic_salt,
     visual_rerank_verified: med.visual_rerank_verified && med.top_candidate?.brand === choice.brand,

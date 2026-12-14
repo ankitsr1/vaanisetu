@@ -55,3 +55,21 @@
   .has-result [data-print-candidate]::before {content:attr(data-print-candidate);display:block;}
   .has-result fieldset > * {display:none;}
 }
+
+.opd-recovery {
+  padding: 1rem;
+  margin-block: 1rem;
+  border: 1px solid var(--border-hairline);
+  border-inline-start: 4px solid #0d9488;
+  border-radius: 1rem;
+  background: linear-gradient(115deg, #0d948815, transparent), var(--bg-subtle);
+}
+.has-result tbody td:nth-child(n+4):nth-child(-n+7) {
+  font-family: "JetBrains Mono", monospace;
+  font-variant-numeric: tabular-nums;
+}
+@media screen and (max-width: 420px) {
+  .has-result tbody tr {grid-template-columns: minmax(0,1fr);}
+  .has-result tbody tr td {grid-column: 1 / -1;}
+  .opd-recovery button, .opd-audio button {width:100%;}
+}

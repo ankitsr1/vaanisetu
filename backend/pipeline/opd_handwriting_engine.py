@@ -18,6 +18,7 @@ from numpy.typing import NDArray
 from PIL import Image, ImageOps
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from backend.pipeline import opd_zero_row_rescue as rescue
 from backend.pipeline.image_enhancer import enhance_handwritten_ink
 from backend.pipeline.indian_medicine_matcher import (
     MatchedPrescriptionMedicine,
@@ -119,9 +120,9 @@ def enhance_full_page_handwriting_no_crop(image_bgr: NDArray[np.uint8]) -> NDArr
         return np.asarray(enhanced)[:, :, ::-1].copy()
 
 
-def _sheet(image: Image.Image) -> str:
+def _sheet(image: Image.Image, *, retry: bool = False) -> str:
     with ImageOps.exif_transpose(image) as upright, upright.convert("RGB") as rgb:
-        edge = 1280 if deep_review.get() else 896
+        edge = 1280 if retry or deep_review.get() else 896
         rgb.thumbnail((edge, edge), Image.Resampling.LANCZOS)
         with io.BytesIO() as buf:
             rgb.save(buf, "PNG")
@@ -130,13 +131,13 @@ def _sheet(image: Image.Image) -> str:
 
 def _chat(
     client: httpx.Client, url: str, model: str, encoded: str, prompt: str,
-    deadline: float, *, compare: bool = False,
+    deadline: float, *, compare: bool = False, retry: bool = False,
 ) -> str:
     remaining = deadline - time.monotonic()
     if remaining < 0.5:
         return ""
     if model == "qwen3-vl:4b-instruct":
-        native = try_local_read(client, encoded, prompt, remaining, compare)
+        native = try_local_read(client, encoded, prompt, remaining, compare, retry=retry)
         if native is not None:
             return native
     payload = {
@@ -148,10 +149,10 @@ def _chat(
             {"role": "user", "content": prompt, **({"images": [encoded]} if encoded else {})}
         ],
         "options": {
-            "num_ctx": 4096 if deep_review.get() else 2048,
+            "num_ctx": 4096 if retry or deep_review.get() else 2048,
             "temperature": 0,
             "seed": 42,
-            "num_predict": 420 if compare else 320,
+            "num_predict": 512 if retry else 420 if compare else 320,
         },
     }
     if compare:
@@ -159,6 +160,9 @@ def _chat(
     response = client.post(url, json=payload, timeout=remaining)
     response.raise_for_status()
     data = response.json()
+    if isinstance(data, dict) and (stats := rescue.profile.get()):
+        stats.record(data)
+        stats.truncated = data.get("done_reason") == "length"
     if not isinstance(data, dict) or data.get("done_reason") == "length":
         return ""
     message = data.get("message")
@@ -223,7 +227,10 @@ def run_specialist_opd_read_and_rerank(
                           and "cloud" not in m.lower()), None)
             if not model:
                 return None
+            stats = rescue.profile.get() or rescue.StageProfile()
+            start = time.monotonic()
             encoded = _sheet(image)
+            stats.preprocess_ms += (time.monotonic() - start) * 1000
             prompt = READ_PROMPT if deep_review.get() else FAST_PROMPT
             if negative_form.get():
                 prompt = FORM_PROMPT
@@ -232,26 +239,38 @@ def run_specialist_opd_read_and_rerank(
             logger.debug("Prescription read unavailable (%s)", type(exc).__name__)
             return None
         lines = extract_candidate_prescription_lines(text)
-        if deep_review.get() and _all_names_unreadable(lines) and deadline - time.monotonic() > 3:
-            try:
-                literal = clean_sheet_text(_chat(
-                    client, chat, model, encoded,
-                    "This photograph shows Indian doctor handwriting. Read each medicine line "
-                    "carefully from left to right. Return only the exact text on the page, with "
-                    "common medicine prefixes and suffixes where visible. No explanations or "
-                    "speculation. Keep the order and line breaks.", deadline,
-                ))
-                alternatives = extract_candidate_prescription_lines(literal)
-                if len(alternatives) == len(lines) and not _all_names_unreadable(alternatives):
-                    heading, marker, _ = text.partition("Rx")
-                    text = (heading + marker + "\n" if marker else "") + "\n".join(alternatives)
-                    lines = alternatives
-            except (httpx.HTTPError, ValueError) as exc:
-                logger.debug("Literal transcription unavailable (%s)", type(exc).__name__)
         if not lines or _all_names_unreadable(lines):
-            # An empty or truncated specialist response is an abstention. Generic
-            # document OCR can otherwise turn every label on a form into a drug.
+            inverted = negative_form.get()
+            if not rescue.has_ink(image):
+                stats.reason = stats.first_pass = "blank_or_unreadable"
+                return text, []
+            if stats.truncated:
+                stats.reason = "truncated_response"
+            elif not text:
+                stats.reason = "abstained_empty_vlm"
+            elif not lines:
+                stats.reason = "filtered_all_rows"
+            else:
+                stats.reason = "inverted_low_contrast" if inverted else "unreadable_names"
+            stats.first_pass = stats.reason
+            if deadline - time.monotonic() < 3:
+                return text, []
+            try:
+                start = time.monotonic()
+                with rescue.prepare_rescue(image, inverted) as page:
+                    encoded = _sheet(page, retry=True)
+                stats.preprocess_ms += (time.monotonic() - start) * 1000
+                prompt = rescue.FORM_PROMPT if inverted else rescue.PROMPT
+                stats.rescue = True
+                raw = _chat(client, chat, model, encoded, prompt, deadline, retry=True)
+                recovered = rescue.review_rows(raw, inverted)
+                if recovered:
+                    stats.reason = "rescued_plain_text"
+                    return text, recovered
+            except (httpx.HTTPError, OSError, ValueError, TypeError, KeyError) as exc:
+                logger.debug("Second read unavailable (%s)", type(exc).__name__)
             return text, []
+        started = time.monotonic()
         rows: list[MatchedPrescriptionMedicine] = []
         pools: dict[int, list[MedicineCandidate]] = {}
         bundles = []
@@ -266,6 +285,7 @@ def run_specialist_opd_read_and_rerank(
                 "line_no": number, "read": line[:140],
                 "options": [[c.brand, c.dosage_form] for c in pool],
             })
+        stats.catalog_ms += (time.monotonic() - started) * 1000
         if bundles and deep_review.get():
             prompt = COMPARE_PROMPT + json.dumps(bundles, ensure_ascii=False, separators=(",", ":"))
             try:

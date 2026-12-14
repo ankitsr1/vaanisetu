@@ -64,8 +64,34 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.2.0-web)', () => {
     expect(screen.getByRole('button', { name: 'Open full sheet' })).toBeVisible();
     expect(screen.getByRole('columnheader', { name: 'Generic salt' })).toBeInTheDocument();
     expect(screen.getByText(/Missing \/ Unreadable Information/i)).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /Explain Prescription Aloud/i })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Explain Prescription Aloud/i })).toBeDisabled();
     expect(document.body.textContent).not.toMatch(/glm-ocr|q8_0|trycloudflare/i);
+  });
+  it('rejects stale catalog choices on rapid edits and failed searches', async () => {
+    const search = vi.spyOn(VaaniApiClient.prototype, 'searchOpdCatalog');
+    const item = { brand: 'SyntheticOne', generic_salt: '', dosage_form: 'Tablet', similarity: 1 };
+    let finish: () => void = () => { throw new Error('Lookup did not start'); };
+    search.mockImplementationOnce(() => new Promise(resolve => { finish = () => resolve([item]); }))
+      .mockResolvedValueOnce([{ ...item, brand: 'SyntheticTwo' }])
+      .mockRejectedValueOnce(new Error('offline'));
+    const { unmount } = renderAt('/products/opd-prescription');
+    try {
+      fireEvent.click(await screen.findByRole('button', { name: /show sample results/i }));
+      const field = screen.getByLabelText('Search catalog on line 1');
+      fireEvent.change(field, { target: { value: 'First' } });
+      await waitFor(() => expect(search).toHaveBeenCalledTimes(1));
+      fireEvent.change(field, { target: { value: 'Second' } });
+      expect(await screen.findByText('SyntheticTwo')).toBeVisible();
+      expect(search.mock.calls[0][2]?.aborted).toBe(true);
+      finish();
+      fireEvent.change(field, { target: { value: 'Third' } });
+      expect(screen.queryByText('SyntheticTwo')).toBeNull();
+      expect(await screen.findByText(/Search unavailable/)).toBeVisible();
+      expect(screen.queryByText('SyntheticOne')).toBeNull();
+    } finally {
+      unmount();
+      search.mockRestore();
+    }
   });
   it('previews the uploaded OPD sheet, shows review leads and releases the preview URL', async () => {
     const createUrl = vi.fn(() => 'blob:uploaded-opd');
@@ -98,11 +124,13 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.2.0-web)', () => {
       expect(screen.getByRole('img', { name: 'Uploaded full sheet' })).toHaveAttribute('src', 'blob:uploaded-opd');
       expect(screen.getByText('my-sheet.jpg')).toBeInTheDocument();
       expect(await screen.findByText('Emeset Injection')).toBeVisible();
+      expect(screen.getByRole('button', { name: /Explain Prescription Aloud/i })).toBeDisabled();
       expect(screen.getByText(/Negative scan corrected/)).toBeVisible();
       fireEvent.change(screen.getByLabelText('Audio language'), { target: { value: 'en' } });
       expect(screen.getByText(/Ondansetron/)).toBeVisible();
       fireEvent.click(screen.getByRole('button', { name: 'Confirm Emeset Injection on line 1' }));
       expect(screen.getByText('Reviewer confirmed')).toBeVisible();
+      expect(screen.getByRole('button', { name: /Explain Prescription Aloud/i })).toBeEnabled();
       fireEvent.click(screen.getByRole('button', { name: 'Clean Text' }));
       expect(screen.getByText(/Edited transcription.*Emeset Injection.*Original scan/)).toBeVisible();
       fireEvent.click(screen.getByRole('button', { name: 'Restore scan' }));
@@ -116,6 +144,18 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.2.0-web)', () => {
       expect(scan).toHaveBeenCalledTimes(1);
       fireEvent.click(screen.getByRole('button', { name: 'Restore scan' }));
       expect(screen.getByText("its' onset")).toBeInTheDocument();
+      scan.mockResolvedValueOnce({ ...sampleResult, medicines: [] });
+      const file = new File(['test'], 'empty.jpg', { type: 'image/jpeg' });
+      fireEvent.change(input, { target: { files: [file] } });
+      fireEvent.click(await screen.findByRole('button', { name: /Run Deep Clinical Read/i }));
+      await waitFor(() => expect(scan).toHaveBeenLastCalledWith(file, expect.any(AbortSignal), true));
+      await screen.findByText('Emeset Injection');
+      scan.mockResolvedValueOnce({ ...sampleResult, medicines: [] });
+      fireEvent.change(input, { target: { files: [file] } });
+      fireEvent.click(await screen.findByRole('button', { name: /Add Medicine Line/i }));
+      expect(screen.getByLabelText('One medicine per line')).toHaveFocus();
+      expect(screen.getByText(/Catalog entries are for comparison only/)).toBeVisible();
+      expect(screen.getByLabelText('Search catalog on line 1')).toBeVisible();
     } finally {
       review.mockRestore();
       unmount();
@@ -145,6 +185,9 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.2.0-web)', () => {
     const confirmed = confirmMedicine(sample, 0, choice);
     expect(opdExportRows(confirmed)[1][7]).toBe('Name confirmed · Check strength');
     expect(confirmed.medicines[0].strength).toBe('');
+    const line = JSON.parse(opdReportJson(confirmed)).medicines[0];
+    expect(line.strength).toBe('');
+    expect(line.duration).toBe(sample.medicines[0].duration);
   });
   it('labels tentative ingredients in exports and excludes them from speech', () => {
     const hint = { brand: '', generic_salt: 'Examplevir', dosage_form: 'Injection', similarity: 0.9 };
@@ -175,6 +218,8 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.2.0-web)', () => {
     const { unmount } = renderAt('/');
     expect(screen.getByText(/Built for All of India/i)).toBeInTheDocument();
     expect(screen.getByTestId('home-trust-strip')).toBeInTheDocument();
+    expect(screen.getByRole('region', { name: 'Voice preview' })).toBeVisible();
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Review a prescription' })).toBeVisible());
     expect(screen.getAllByText(/Quantum Mind Network/i).length).toBeGreaterThanOrEqual(1);
 
     fireEvent.click(screen.getByTestId('toggle-theme-btn'));

@@ -51,6 +51,7 @@ function CatalogChoices({ med, index, choose }: {
 
 export function OpdPrescriptionPage() {
   const { api, audio, backendStatus, targetLang, toast } = usePlatform();
+  const scanInput = useRef<File | 'sample' | null>(null);
   const [result, setResult] = useState<OpdResult | null>(null);
   const [original, setOriginal] = useState<OpdResult | null>(null);
   const [draft, setDraft] = useState<string | null>(null);
@@ -99,6 +100,7 @@ export function OpdPrescriptionPage() {
     if (previewUrlRef.current) URL.revokeObjectURL(previewUrlRef.current);
     const url = file ? URL.createObjectURL(file) : null;
     previewUrlRef.current = url;
+    if (!file) scanInput.current = null;
     setUploaded(file && url ? { url, name: file.name } : null);
     setScale(1); setTurn(0); setShowEnhanced(false);
     setReviewOnly(false);
@@ -110,7 +112,7 @@ export function OpdPrescriptionPage() {
     setView('Key-Value');
   };
 
-  const scan = async (input: File | 'sample') => {
+  const scan = async (input: File | 'sample', deep = deepRead) => {
     abortRef.current?.abort();
     stopSpeech();
     setError('');
@@ -123,6 +125,7 @@ export function OpdPrescriptionPage() {
       return;
     }
     setPreview(input === 'sample' ? null : input);
+    scanInput.current = input;
     if (backendStatus === 'preview') {
       setError('Live scanning is unavailable. Try again when connected or open the sample results.');
       return;
@@ -137,7 +140,7 @@ export function OpdPrescriptionPage() {
         if (!response.ok) throw new Error('Unable to load the sample image.');
         photo = await response.blob();
       }
-      const scanned = await (deepRead ? api.scanOpdPrescription(photo, ctrl.signal, true) : api.scanOpdPrescription(photo, ctrl.signal));
+      const scanned = await (deep ? api.scanOpdPrescription(photo, ctrl.signal, true) : api.scanOpdPrescription(photo, ctrl.signal));
       if (!ctrl.signal.aborted) {
         setResult(scanned);
         setSample(input === 'sample');
@@ -206,8 +209,11 @@ export function OpdPrescriptionPage() {
     }
   };
 
+  const audioReady = Boolean(result?.medicines.length && !checking && !lineEdit && draft === null &&
+    result.medicines.every(med => med.reviewer_confirmed && med.matched_brand.trim() &&
+      !med.top_candidate?.name_only));
   const speak = async () => {
-    if (!result || speaking) return;
+    if (!result || speaking || !audioReady) return;
     const ctrl = new AbortController();
     audioRef.current = ctrl;
     setSpeaking(true);
@@ -326,10 +332,25 @@ export function OpdPrescriptionPage() {
           <ClipboardCheck className="h-5 w-5 shrink-0" aria-hidden="true" />{sample ? 'Sample results' : 'Prescription review'}
         </h2>
         <p className="my-3 rounded-lg border border-[var(--brand-saffron)] bg-[var(--bg-subtle)] p-3 text-sm font-semibold">{result.clinical_safety_notice}</p>
-        <div className="mb-4 flex flex-wrap items-center gap-3">
+        {draft === null && !result.medicines.length && <aside className="opd-recovery" role="status">
+          <h3 className="font-bold">No readable medicine lines</h3>
+          <p className="my-2 text-sm">{result.zero_row_reason === 'blank_or_unreadable'
+            ? 'Check that the whole sheet is in focus and evenly lit.'
+            : result.rescue_pass_triggered ? 'Two reads could not identify a line. Try a sharper photo or enter what you can read.'
+            : 'Check the photo, then try a closer read or enter the lines yourself.'}</p>
+          <div className="flex flex-wrap gap-2">
+            <button className={primary} onClick={() => setDraft('')}>+ Add Medicine Line</button>
+            {(uploaded || sample) && <button className={secondary} disabled={!canScan}
+              onClick={() => { if (scanInput.current) void scan(scanInput.current, true); }}>Run Deep Clinical Read</button>}
+          </div>
+        </aside>}
+        {result.zero_row_reason === 'rescued_plain_text' && !original && <aside className="opd-recovery">
+          <h3 className="font-bold">Check the second reading</h3>
+          <p className="mt-1 text-sm">These are unverified fragments. Compare each line with the photo before choosing a catalog entry.</p>
+        </aside>}
+        {(result.medicines.length > 0 || original) && <div className="mb-4 flex flex-wrap items-center gap-3">
           <p role="status" className="mr-auto text-sm font-semibold">
-            {!result.medicines.length ? 'No readable lines. Enter them below or upload a clearer photo.' :
-              confirmed ? String(confirmed) + ' of ' + result.medicines.length + ' lines confirmed by reviewer.' :
+            {confirmed ? String(confirmed) + ' of ' + result.medicines.length + ' lines confirmed by reviewer.' :
               uncertain === result.medicines.length ? 'Compare suggestions with the photo. Percentages show spelling similarity.' :
               String(result.medicines.length - uncertain) + ' of ' + result.medicines.length + ' lines match catalog names exactly.'}
           </p>
@@ -340,7 +361,7 @@ export function OpdPrescriptionPage() {
           {original && draft === null && !lineEdit && <button className={secondary} onClick={() => {
             stopSpeech(); setResult(original); setOriginal(null);
           }}>Restore scan</button>}
-        </div>
+        </div>}
         {fields.some(([, value]) => value) && <dl className="opd-metadata">
           {fields.filter(([, value]) => value).map(([label, value]) => <div key={label}>
             <dt>{fieldLabel(label)}</dt><dd>{value}</dd></div>)}</dl>}
@@ -350,10 +371,13 @@ export function OpdPrescriptionPage() {
           </button>
           <div className="min-w-0">
             <label className="block text-sm font-bold">One medicine per line
-              <textarea className="vs-input mt-2 block w-full font-normal" rows={6} value={draft} disabled={checking}
+              <textarea autoFocus className="vs-input mt-2 block w-full font-normal" rows={6} value={draft} disabled={checking}
                 onChange={(event) => setDraft(event.target.value)} />
             </label>
             <p className="my-2 text-xs">Keep only what you can read. Use [unreadable] for unclear text. The original scan stays available.</p>
+            {!result.medicines.length && <fieldset disabled={checking} className="mb-3 min-w-0">
+              <OpdCatalogLookup form="" line={draft.split('\n').length} />
+            </fieldset>}
             <div className="flex flex-wrap gap-2">
               <button className={primary} disabled={checking} onClick={() => void checkLines()}>{checking ? 'Checking…' : 'Check edited lines'}</button>
               <button className={secondary} onClick={() => {
@@ -378,7 +402,7 @@ export function OpdPrescriptionPage() {
               <tr>{headers.map((heading) => <th scope="col" className="break-words p-2" key={heading}>{heading}</th>)}</tr>
             </thead>
             <tbody className="block lg:table-row-group">{medicineRows(result).map((row, index) => (
-              <tr data-reviewed-hidden={reviewOnly && result.medicines[index].reviewer_confirmed} className="grid grid-cols-2 border-t border-[var(--border-hairline)] p-2 lg:table-row" key={index}>
+              <tr data-reviewed-hidden={reviewOnly && result.medicines[index].reviewer_confirmed && !result.medicines[index].top_candidate?.name_only} className="grid grid-cols-2 border-t border-[var(--border-hairline)] p-2 lg:table-row" key={index}>
                 {row.map((cell, cellIndex) => <td key={cellIndex} className={'min-w-0 break-words p-2 align-top ' +
                   (cellIndex < 3 ? 'col-span-2 ' : '') + (!cell && cellIndex > 1 ? 'hidden lg:table-cell' : '')}>
                   <span aria-hidden="true" className="mb-1 block text-xs font-semibold text-[var(--ink-secondary)] lg:hidden">{headers[cellIndex]}</span>
@@ -389,7 +413,7 @@ export function OpdPrescriptionPage() {
                       setOriginal(original ?? result);
                       setResult(confirmMedicine(result, index, choice));
                     }} />
-                    {!result.medicines[index].reviewer_confirmed && <OpdCatalogLookup key={result.medicines[index].raw_line + index}
+                    {(!result.medicines[index].reviewer_confirmed || result.medicines[index].top_candidate?.name_only) && <OpdCatalogLookup key={JSON.stringify([result.medicines[index].raw_line, result.medicines[index].dosage_form, index])}
                       form={result.medicines[index].dosage_form} line={index + 1} choose={choice => {
                         stopSpeech(); setOriginal(original ?? result); setResult(confirmMedicine(result, index, choice));
                       }} />}
@@ -417,12 +441,13 @@ export function OpdPrescriptionPage() {
           {missing.map((line) => <p key={line} className="mt-1 break-words text-sm text-[var(--ink-secondary)]">{line}</p>)}
         </div>}
         <div className="opd-audio flex flex-wrap items-end gap-2">
+          {!audioReady && <p className="w-full text-sm">Confirm every medicine against the sheet to enable audio. A name alone or a possible ingredient still needs review.</p>}
           <label className="min-w-0 text-sm font-bold">Audio language
             <select className="vs-input mt-1 block max-w-full" value={language} onChange={(event) => { stopSpeech(); setLanguage(event.target.value); }}>
               {LANGUAGES_23.map((item) => <option value={item.code} key={item.code}>{formatDropdownLanguageLabel(item)}</option>)}
             </select>
           </label>
-          <button type="button" className={primary} onClick={() => { if (speaking) stopSpeech(); else void speak(); }}>
+          <button type="button" className={primary} disabled={!speaking && !audioReady} onClick={() => { if (speaking) stopSpeech(); else void speak(); }}>
             <Volume2 className="h-4 w-4 shrink-0" aria-hidden="true" />{speaking ? 'Stop audio' : 'Explain Prescription Aloud (24 kHz)'}
           </button>
         </div>

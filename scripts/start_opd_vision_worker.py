@@ -7,6 +7,10 @@ import subprocess
 import sys
 from pathlib import Path
 
+# Higher visual budgets are opt-in for independent benchmarks. The local
+# reader looped on sparse handwriting at 1600 tokens during evaluation.
+IMAGE_TOKEN_LIMIT = 1600 if os.getenv("VAANISETU_OPD_HIGH_DETAIL") == "1" else 768
+
 
 def start_worker(owner_pid: int) -> None:
     if sys.platform != "win32" or not os.getenv("VAANISETU_OPD_READER_KEY"):
@@ -54,7 +58,7 @@ def start_worker(owner_pid: int) -> None:
         "--image-min-tokens",
         "64",
         "--image-max-tokens",
-        "768",
+        str(IMAGE_TOKEN_LIMIT),
         "--flash-attn",
         "on",
         "--alias",
