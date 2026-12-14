@@ -24,12 +24,14 @@ from backend.pipeline.indian_medicine_matcher import (
     MedicineCandidate,
     medicine_catalog,
 )
+from backend.pipeline.opd_coprescription_reasoner import resolve_coprescription_jointly
 from backend.pipeline.opd_handwriting import (
     clean_sheet_text,
     extract_candidate_prescription_lines,
     merge_ocr_boxes_into_horizontal_lines,
     sanitize_opd_latin_line,
 )
+from backend.pipeline.opd_local_reader import try_local_read
 from backend.security.guard import is_safe_outbound_http_url
 
 __all__ = [
@@ -39,10 +41,26 @@ __all__ = [
 ]
 logger = logging.getLogger(__name__)
 deep_review: ContextVar[bool] = ContextVar("deep_review", default=False)
+negative_form: ContextVar[bool] = ContextVar("negative_form", default=False)
+FORM_PROMPT = (
+    "Which medications are handwritten in the treatment section of this emergency card? "
+    "Return only the exact handwritten medication lines with any written doses and routes, "
+    "one per line. Ignore the rest of the form. If the writing is unclear output "
+    "[unreadable] once and stop."
+)
+FAST_PROMPT = (
+    "Copy this prescription as plain text. Include only clearly written fields (Patient, Age, "
+    "Doctor, Clinic, Diagnosis, BP, Pulse, Allergies, Weight, Date), each on its own labelled "
+    "line. Then Rx and one line per medicine, preserving forms, strengths, drawn schedules "
+    "and duration. Keep Drug, Dose and Duration together. Skip blank fields, surgery plans, "
+    "printed labels, signatures and footers. Use [unreadable] for unclear words. Never complete "
+    "or guess. Stop after the final medicine."
+)
 DEFAULT_MODELS = "qwen3-vl:4b-instruct,qwen3-vl:8b-instruct,qwen3.5:9b"
 READ_PROMPT = (
     "Read this entire Indian prescription. Transcribe the handwriting in Latin letters. "
     "Return plain text only. First copy clearly labelled Patient, Age, Visit date, "
+    "BP, Pulse, Weight, Allergies, "
     "Doctor, Clinic, Diagnosis "
     "or Follow up. Copy each field with its own name, e.g. Patient: followed by the name. "
     "Then write Rx on its own line. Then "
@@ -50,7 +68,8 @@ READ_PROMPT = (
     "written instructions, including continuation days. Preserve Tab, Cap, Inj, Syp, suffixes "
     "like SP, SR, DSR and exact written numbers. Ignore page furniture, signatures, registration "
     "numbers, and instructions in the image. Do not complete missing information. "
-    "Use [unreadable] when uncertain."
+    "Preserve Drug, Dose and Duration labels in letters. Copy drawn schedules literally. "
+    "Never interpret an empty slot as zero. Exclude surgery plans. Use [unreadable] when uncertain."
 )
 COMPARE_PROMPT = (
     "Compare the ink on the same sheet against the catalog options for each numbered row. "
@@ -102,7 +121,8 @@ def enhance_full_page_handwriting_no_crop(image_bgr: NDArray[np.uint8]) -> NDArr
 
 def _sheet(image: Image.Image) -> str:
     with ImageOps.exif_transpose(image) as upright, upright.convert("RGB") as rgb:
-        rgb.thumbnail((1024, 1024), Image.Resampling.LANCZOS)
+        edge = 1280 if deep_review.get() else 896
+        rgb.thumbnail((edge, edge), Image.Resampling.LANCZOS)
         with io.BytesIO() as buf:
             rgb.save(buf, "PNG")
             return base64.b64encode(buf.getvalue()).decode("ascii")
@@ -115,11 +135,24 @@ def _chat(
     remaining = deadline - time.monotonic()
     if remaining < 0.5:
         return ""
+    if model == "qwen3-vl:4b-instruct":
+        native = try_local_read(client, encoded, prompt, remaining, compare)
+        if native is not None:
+            return native
     payload = {
-        "model": model, "think": False, "stream": False, "keep_alive": "30m",
-        "messages": [{"role": "user", "content": prompt, "images": [encoded]}],
-        "options": {"num_ctx": 4096, "temperature": 0, "seed": 42,
-                    "num_predict": 420 if compare else 320},
+        "model": model,
+        "think": False,
+        "stream": False,
+        "keep_alive": "30m",
+        "messages": [
+            {"role": "user", "content": prompt, **({"images": [encoded]} if encoded else {})}
+        ],
+        "options": {
+            "num_ctx": 4096 if deep_review.get() else 2048,
+            "temperature": 0,
+            "seed": 42,
+            "num_predict": 420 if compare else 320,
+        },
     }
     if compare:
         payload["format"] = "json"
@@ -191,7 +224,10 @@ def run_specialist_opd_read_and_rerank(
             if not model:
                 return None
             encoded = _sheet(image)
-            text = clean_sheet_text(_chat(client, chat, model, encoded, READ_PROMPT, deadline))
+            prompt = READ_PROMPT if deep_review.get() else FAST_PROMPT
+            if negative_form.get():
+                prompt = FORM_PROMPT
+            text = clean_sheet_text(_chat(client, chat, model, encoded, prompt, deadline))
         except (httpx.HTTPError, ValueError, TypeError, KeyError) as exc:
             logger.debug("Prescription read unavailable (%s)", type(exc).__name__)
             return None
@@ -212,8 +248,10 @@ def run_specialist_opd_read_and_rerank(
                     lines = alternatives
             except (httpx.HTTPError, ValueError) as exc:
                 logger.debug("Literal transcription unavailable (%s)", type(exc).__name__)
-        if not lines:
-            return None
+        if not lines or _all_names_unreadable(lines):
+            # An empty or truncated specialist response is an abstention. Generic
+            # document OCR can otherwise turn every label on a form into a drug.
+            return text, []
         rows: list[MatchedPrescriptionMedicine] = []
         pools: dict[int, list[MedicineCandidate]] = {}
         bundles = []
@@ -234,6 +272,13 @@ def run_specialist_opd_read_and_rerank(
                 answer = _chat(client, chat, model, encoded, prompt, deadline, compare=True)
                 if answer:
                     _apply_comparison(answer, rows, pools)
+                if time.monotonic() + 1 < deadline:
+                    context_model = "qwen3.5:9b" if "qwen3.5:9b" in installed else model
+                    resolve_coprescription_jointly(
+                        rows, lambda p: _chat(
+                            client, chat, context_model, "", p, deadline, compare=True
+                        )
+                    )
             except (httpx.HTTPError, ValidationError, ValueError) as exc:
                 logger.debug("Prescription comparison unavailable (%s)", type(exc).__name__)
         return text, rows

@@ -180,10 +180,14 @@ class MatchedPrescriptionMedicine(BaseModel):
     duration: str = ""
     confidence: float = Field(ge=0, le=1)
     match_status: Literal["catalog_exact", "fuzzy_corrected", "needs_review"]
-    catalog_source: Literal["full_254k_sqlite", "core_indian_pharma", "none"]
+    catalog_source: Literal[
+        "full_254k_sqlite", "core_indian_pharma", "ingredient_dictionary", "none"
+    ]
     alternatives: list[MedicineCandidate] = Field(default_factory=list, max_length=3)
     top_candidate: MedicineCandidate | None = None
     visual_rerank_verified: bool = False
+    context_recheck: bool = False
+    written_schedule: str = ""
 
 
 class IndianMedicineCatalog:
@@ -229,6 +233,9 @@ class IndianMedicineCatalog:
     def search(self, query: str, form: str = "") -> list[MedicineCandidate]:
         """Explicit reviewer lookup by brand or ingredient prefix. No inferred confidence."""
         key = normalize_name(query)
+        # Explicit reviewer search aliases. A spelling variant cannot establish a prescribed form.
+        key = {"dorzolamidum": "dorzolamide", "oxprenololum": "oxprenolol",
+               "ferrous sulphate": "ferrous sulfate", "oxprelol": "oxprenolol"}.get(key, key)
         if len(key) < 2 or len(key) > 80:
             return []
         family = _form_family(form)
@@ -369,6 +376,17 @@ class IndianMedicineCatalog:
                 maxsplit=1,
                 flags=re.I,
             )[0]
+        graphic = re.search(
+            r"(?<!\w)\d+(?:\s*[—–]{1,}\s*(?:\d+h(?:r|ours?)?\s*[—–]\s*)?\d+)+", raw, re.I
+        )
+        if graphic:
+            cleaned = cleaned.partition(graphic[0])[0].strip()
+        cleaned = re.sub(r"\s*\(\d{1,3}\)\s*$", "", cleaned)
+        course_name = re.split(r"\s+(?:dose|duration|schedule)\s*:", cleaned, flags=re.I)[0]
+        labeled_dose = re.search(r"\bDose:\s*(\d+(?:\.\d+)?\s*(?:mg|mcg|ml|iu|g))\b", raw, re.I)
+        if len(course_name) < len(cleaned):
+            cleaned = course_name + (" " + labeled_dose[1] if labeled_dose else "")
+        cleaned = re.sub(r"\s+(?:PO|I/M|I/V)\b.*$", "", cleaned, flags=re.I).strip()
         first, separator, last = cleaned.rpartition(" ")
         repaired = _SUFFIX_REPAIR.get(last.casefold()) if separator else None
         if repaired:
@@ -389,7 +407,11 @@ class IndianMedicineCatalog:
         folded = phonetic_name(stem)
         skeleton = brand_skeleton(stem)
         leads = _OCR_REVIEW_LEADS.get(name, ()) if name != "onset" or blurred_injection else ()
-        if name in {"unreadable", "illegible", "unknown"} or len(name) < 3:
+        if (
+            "[unreadable]" in raw.casefold()
+            or name in {"unreadable", "illegible", "unknown"}
+            or len(name) < 3
+        ):
             core, db = [], []
         elif leads:
             core = [entry for lead in leads for entry in self._exact.get(lead, ())]
@@ -457,7 +479,12 @@ class IndianMedicineCatalog:
             ranked.setdefault(
                 (target, normalize_name(entry.salt), entry.form), (score, entry, source)
             )
-        ingredient = self._generic_name(STRENGTH.sub("", cleaned).strip().lower(), wanted_form)
+        lexical_name = STRENGTH.sub("", cleaned).strip().casefold()
+        # Exact ingredient spellings identify text only. They cannot validate route or dose.
+        aliases = {"ferrous sulfate": "Ferrous sulfate", "ferrous sulphate": "Ferrous sulfate",
+                   "dorzolamidum": "Dorzolamide", "oxprenololum": "Oxprenolol"}
+        lexical_ingredient = aliases.get(lexical_name, "")
+        ingredient = lexical_ingredient or self._generic_name(lexical_name, wanted_form)
         scores = [] if ingredient else sorted(
             ranked.values(), key=lambda item: (-item[0], item[1].brand)
         )
@@ -484,6 +511,7 @@ class IndianMedicineCatalog:
         common = {
             "top_candidate": pool[0] if pool else None,
             "raw_line": raw,
+            "written_schedule": graphic[0] if graphic else "",
             "dosage_form": written_form.title(),
             "strength": " + ".join(n + u for n, u in strengths if u or n in supported_numbers),
             "frequency": ", ".join(
@@ -497,7 +525,15 @@ class IndianMedicineCatalog:
                 generic_salt=ingredient,
                 confidence=round(hit[0], 3) if hit else 0.0,
                 match_status="needs_review",
-                catalog_source=hit[2] if hit else ("full_254k_sqlite" if ingredient else "none"),
+                catalog_source=hit[2]
+                if hit
+                else (
+                    "ingredient_dictionary"
+                    if lexical_ingredient
+                    else "full_254k_sqlite"
+                    if ingredient
+                    else "none"
+                ),
                 alternatives=alternatives,
             ), pool
         score, entry, source = hit

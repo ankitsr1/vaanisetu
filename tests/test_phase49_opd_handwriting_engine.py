@@ -150,7 +150,9 @@ def test_specialist_endpoint_reranks_one_sheet_without_inventing_answers(monkeyp
 
     def respond(request):
         if request.url.path == "/api/tags":
-            return httpx.Response(200, json={"models": [{"name": "qwen3-vl:4b-instruct"}]})
+            return httpx.Response(200, json={"models": [
+                {"name": "qwen3-vl:4b-instruct"}, {"name": "qwen3.5:9b"}
+            ]})
         payload = json.loads(request.content)
         calls.append(payload)
         if len(calls) == 1:
@@ -179,7 +181,9 @@ def test_specialist_endpoint_reranks_one_sheet_without_inventing_answers(monkeyp
             "/v1/documents/opd-prescription?deep_read=true", content=buf.getvalue(),
             headers={"Content-Type": "image/png"},
         )
-    assert response.status_code == 200 and len(calls) == 2
+    assert response.status_code == 200 and len(calls) == 3
+    assert "images" not in calls[2]["messages"][0]
+    assert calls[2]["model"] == "qwen3.5:9b"
     assert "format" not in calls[0] and calls[1]["format"] == "json"
     assert calls[0]["messages"][0]["images"] == calls[1]["messages"][0]["images"]
     result = response.json()

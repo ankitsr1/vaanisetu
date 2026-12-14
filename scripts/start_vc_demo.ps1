@@ -154,10 +154,20 @@ $cfErrLog = [System.IO.Path]::GetTempFileName()
 
 try {
     Write-Host "[VaaniSetu VC Demo] Starting FastAPI ($Profile / $LicenseMode) on 127.0.0.1:$Port..."
+    $useOpdWorker = ($Profile -eq "local_rtx_8gb" -and $env:VAANISETU_OPD_LOCAL_READER -ne "0")
+    if ($useOpdWorker) {
+        $env:VAANISETU_OPD_READER_KEY = [Guid]::NewGuid().ToString("N") + [Guid]::NewGuid().ToString("N")
+        $env:VAANISETU_OPD_READER_ID = [Guid]::NewGuid().ToString("N")
+    }
     $uvicornProc = Start-Process -FilePath $PythonExe `
         -ArgumentList @("-m", "uvicorn", "backend.app:app", "--host", "127.0.0.1", "--port", "$Port", "--log-level", "warning") `
         -PassThru -NoNewWindow
 
+    if ($useOpdWorker) {
+        Start-Process -FilePath $PythonExe -WindowStyle Hidden -WorkingDirectory $RepoRoot -ArgumentList @(
+            "-m", "scripts.start_opd_vision_worker", [string]$uvicornProc.Id
+        ) | Out-Null
+    }
     $healthReady = $false
     for ($i = 0; $i -lt 240; $i++) {
         if ($uvicornProc.HasExited) {

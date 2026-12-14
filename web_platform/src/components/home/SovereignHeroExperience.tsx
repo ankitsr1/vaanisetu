@@ -100,9 +100,9 @@ export const SovereignHeroExperience: React.FC<SovereignHeroProps> = ({
           transition={{ duration: 0.55, delay: 0.12 }}
           className="mx-auto mt-5 max-w-2xl text-base leading-relaxed text-slate-600 sm:text-lg dark:text-slate-300"
         >
-          Sub-500ms Speech-to-Speech across all{' '}
-          <strong className="font-semibold text-slate-900 dark:text-white">22 scheduled Indian languages + English</strong>,
-          5-pillar Document AI with bounding-box grounding, TRAI-guarded Voice Agents, and zero-COGS offline mobile packs.
+          Speak, listen and translate across{' '}
+          <strong className="font-semibold text-slate-900 dark:text-white">22 scheduled Indian languages + English</strong>.
+          Review a handwritten prescription alongside its photo, or try a live conversation below.
         </motion.p>
 
         {/* Primary Calm CTA Row */}
@@ -117,28 +117,28 @@ export const SovereignHeroExperience: React.FC<SovereignHeroProps> = ({
             onClick={() => onNavigate('/products/speech-to-speech')}
             className="inline-flex items-center gap-2 rounded-full bg-[#0E172E] px-7 py-3.5 text-sm font-bold text-white shadow-lg shadow-slate-900/15 transition hover:-translate-y-0.5 hover:bg-slate-800 dark:bg-[#F26419] dark:hover:bg-[#d9520e]"
           >
-            Start Building Free
+            Try speech translation
             <ArrowRight className="h-4 w-4" />
           </button>
           <button
             type="button"
-            onClick={() => onNavigate('/products/document-ai')}
+            onClick={() => onNavigate('/products/opd-prescription')}
             className="inline-flex items-center gap-2 rounded-full border border-slate-900/15 bg-white/85 px-7 py-3.5 text-sm font-semibold text-slate-900 backdrop-blur-md transition hover:-translate-y-0.5 hover:border-[#F26419] hover:text-[#F26419] dark:border-slate-700 dark:bg-slate-900/75 dark:text-slate-100"
           >
-            Explore 5-Pillar Document AI
+            Review a prescription
           </button>
         </motion.div>
       </div>
 
       {/* Full-Bleed Kinetic Flowing Ribbon Stage + Floating Interactive Voice Capsule */}
-      <div className="relative mt-8 flex h-[240px] w-full items-center justify-center sm:h-[268px]">
+      <div className="relative mx-auto mt-6 flex w-full max-w-4xl flex-col items-center justify-center gap-3 py-4 sm:flex-row">
         <AcousticBridgeCanvas
-          variant="hero"
+          variant="orb"
           visualState={visualState}
           audioLevel={audioLevel}
           enable3D={enable3D}
-          height={252}
-          className="pointer-events-none absolute inset-0 h-full w-full"
+          height={180}
+          className="w-[180px] shrink-0"
         />
 
         <motion.div

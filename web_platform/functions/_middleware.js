@@ -215,6 +215,15 @@ export function buildJsonLd(meta) {
       },
     ],
   };
+  if (meta.canonical === SITE_ORIGIN + "/products/opd-prescription") {
+    payload["@graph"].push({
+      "@type": "MedicalWebPage",
+      name: meta.headline,
+      description: meta.description,
+      url: meta.canonical,
+      audience: { "@type": "MedicalAudience", audienceType: "Clinical reviewers" },
+    });
+  }
   return JSON.stringify(payload).replaceAll("<", "\\u003c");
 }
 

@@ -220,7 +220,7 @@ export const AcousticBridgeCanvas: React.FC<AcousticBridgeCanvasProps> = ({
       const orbDiv = document.createElement('div');
       orbDiv.dataset.testid = 'vaanisetu-2d-canvas';
       orbDiv.className =
-        'mx-auto h-36 w-36 rounded-full bg-gradient-to-tr from-[#14244B] via-[#F26419] to-[#10B981] opacity-95 shadow-2xl animate-pulse';
+        'mx-auto h-36 w-36 rounded-full bg-gradient-to-tr from-[#14244B] via-[#F26419] to-[#10B981] opacity-95 shadow-2xl';
       host.replaceChildren(orbDiv);
     };
 
@@ -263,6 +263,15 @@ export const AcousticBridgeCanvas: React.FC<AcousticBridgeCanvasProps> = ({
     });
     const orb = new THREE.Mesh(orbGeo, orbMat);
     scene.add(orb);
+    const orbit = new THREE.Group();
+    const track = new THREE.TorusGeometry(1.19, 0.009, 5, 72);
+    const enamel = new THREE.MeshBasicMaterial({ color: 0xd6a769, transparent: true, opacity: 0.72 });
+    for (let i = 0; i < 4; i++) {
+      const ring = new THREE.Mesh(track, enamel);
+      ring.rotation.set(1 + i * 0.16, i * 0.42, i * 0.81);
+      orbit.add(ring);
+    }
+    scene.add(orbit);
 
     const count = 22;
     const positions = new Float32Array(count * 3);
@@ -319,6 +328,7 @@ export const AcousticBridgeCanvas: React.FC<AcousticBridgeCanvasProps> = ({
 
       orb.rotation.y += dt * 0.3;
       ringPoints.rotation.y -= dt * 0.38;
+      orbit.rotation.y += dt * (0.08 + uniforms.uAudio.value * 0.2);
       renderer.render(scene, camera);
     };
     animate();
@@ -344,6 +354,8 @@ export const AcousticBridgeCanvas: React.FC<AcousticBridgeCanvasProps> = ({
       orbGeo.dispose();
       orbMat.dispose();
       ptsGeo.dispose();
+      track.dispose();
+      enamel.dispose();
       ptsMat.dispose();
       renderer?.dispose();
     };

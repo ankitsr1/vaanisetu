@@ -7,7 +7,7 @@ import re
 import time
 from typing import Annotated, Literal
 
-from PIL import Image, UnidentifiedImageError
+from PIL import Image, ImageOps, UnidentifiedImageError
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from backend.pipeline.document_ai import (
@@ -24,6 +24,8 @@ from backend.pipeline.opd_handwriting import (
     MAX_MEDICINE_LINES,
     extract_candidate_prescription_lines,
 )
+from backend.pipeline.opd_handwriting_engine import negative_form
+from backend.pipeline.opd_polarity import is_negative_sheet
 
 SAFETY_NOTICE = "Verify matched medicines with a licensed doctor or pharmacist before dispensing."
 PHOTO_FORMATS = {"JPEG": "jpg", "PNG": "png", "WEBP": "webp", "GIF": "gif", "BMP": "bmp"}
@@ -32,6 +34,9 @@ FIELD_NAMES = {
     "patient name": "patient_name",
     "name": "patient_name",
     "age": "age",
+    "allergies": "allergies",
+    "weight": "weight",
+    "blood pressure": "blood_pressure",
     "visit date": "visit_date",
     "date": "visit_date",
     "bp": "blood_pressure",
@@ -66,6 +71,7 @@ class OpdPrescriptionResult(BaseModel):
     auto_crop_disabled: Literal[True] = True
     bytes_stored_on_disk: Literal[0] = 0
     original_dimensions: tuple[int, int]
+    auto_inverted: bool = False
     low_dpi_enhanced: bool
     enhanced_preview_b64: (
         Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9+/]+={0,2}$")] | None
@@ -120,11 +126,13 @@ def _summarize(medicines: list[MatchedPrescriptionMedicine]) -> PrescriptionRevi
         missing.extend(
             f"medicine_{index}_{key}"
             for key in ("matched_brand", "strength", "frequency", "duration")
-            if not getattr(medicine, key)
+            if not getattr(medicine, key) and not (key == "frequency" and medicine.written_schedule)
         )
     count = len(medicines)
     exact = sum(med.match_status == "catalog_exact" for med in medicines)
-    incomplete = sum(not (m.strength and m.frequency and m.duration) for m in medicines)
+    incomplete = sum(
+        not (m.strength and (m.frequency or m.written_schedule) and m.duration) for m in medicines
+    )
     grouped = []
     if incomplete:
         noun = "line" if incomplete == 1 else "lines"
@@ -178,6 +186,13 @@ def process_opd_prescription(processor: DocumentAIProcessor, data: bytes) -> Opd
                     "Upload one still JPEG, PNG, WebP, GIF or BMP image.", status_code=415
                 )
             dimensions = photo.size
+            inverted = is_negative_sheet(photo)
+            if inverted:
+                with ImageOps.exif_transpose(photo) as upright, upright.convert("RGB") as rgb:
+                    rgb.thumbnail((1600, 1600), Image.Resampling.LANCZOS)
+                    with ImageOps.invert(rgb) as positive, io.BytesIO() as output:
+                        positive.save(output, "JPEG", quality=94)
+                        data, extension = output.getvalue(), "jpg"
     except Image.DecompressionBombError as exc:
         raise DocumentValidationError("Image exceeds the safety limit.", status_code=413) from exc
     except (UnidentifiedImageError, OSError) as exc:
@@ -185,16 +200,20 @@ def process_opd_prescription(processor: DocumentAIProcessor, data: bytes) -> Opd
             "Upload a readable prescription image.", status_code=400
         ) from exc
 
-    analysis = processor.process_document(
-        data=data,
-        filename=f"prescription.{extension}",
-        domain="medical",
-        target_lang="en",
-        schema_mode="medical_prescription",
-        force_auto_crop=False,
-        handwritten_opd=True,
-        vlm_deadline=min(compute_batch_vlm_deadline(), time.monotonic() + 32.0),
-    )
+    token = negative_form.set(inverted)
+    try:
+        analysis = processor.process_document(
+            data=data,
+            filename=f"prescription.{extension}",
+            domain="medical",
+            target_lang="en",
+            schema_mode="medical_prescription",
+            force_auto_crop=False,
+            handwritten_opd=True,
+            vlm_deadline=min(compute_batch_vlm_deadline(), time.monotonic() + 32.0),
+        )
+    finally:
+        negative_form.reset(token)
     text = analysis.raw_text[:32_000]
     fields = printed_fields(text)
     for line in text.splitlines():
@@ -215,7 +234,7 @@ def process_opd_prescription(processor: DocumentAIProcessor, data: bytes) -> Opd
             }:
                 fields.setdefault(key, value)
     specialist_rows = analysis.image_quality.get("opd_medicines")
-    if specialist_rows:
+    if specialist_rows is not None:
         review = _summarize([
             MatchedPrescriptionMedicine.model_validate(row) for row in specialist_rows
         ])
@@ -235,6 +254,8 @@ def process_opd_prescription(processor: DocumentAIProcessor, data: bytes) -> Opd
                 "patient_name",
                 "age",
                 "visit_date",
+                "allergies",
+                "weight",
                 "blood_pressure",
                 "pulse",
                 "temperature",
@@ -252,6 +273,7 @@ def process_opd_prescription(processor: DocumentAIProcessor, data: bytes) -> Opd
         missing_fields=missing + review.missing_fields,
         missing_fields_summary=(grouped if missing else []) + review.missing_fields_summary,
         original_dimensions=dimensions,
+        auto_inverted=inverted,
         low_dpi_enhanced=bool(analysis.image_quality.get("low_dpi_detected")),
         enhanced_preview_b64=(
             analysis.page_previews[0]["data_b64"] if analysis.page_previews else None

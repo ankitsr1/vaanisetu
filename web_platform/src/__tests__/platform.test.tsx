@@ -45,8 +45,11 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.2.0-web)', () => {
   it('renders the full-page OPD demo with review fields and audio action', async () => {
     renderAt('/products/opd-prescription');
     expect(await screen.findByText(/Full-Page Mode.*No Cropping/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByText('Try another fictional sheet'));
+    expect(screen.getByRole('button', { name: 'Negative emergency card' })).toBeVisible();
     fireEvent.click(screen.getByRole('button', { name: /sample results/i }));
     expect(screen.getByRole('button', { name: 'Rotate clockwise' })).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Open full sheet' })).toBeVisible();
     expect(screen.getByRole('columnheader', { name: 'Generic salt' })).toBeInTheDocument();
     expect(screen.getByText(/Missing \/ Unreadable Information/i)).toBeInTheDocument();
     expect(screen.getByRole('button', { name: /Explain Prescription Aloud/i })).toBeInTheDocument();
@@ -65,6 +68,7 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.2.0-web)', () => {
     const scan = vi.spyOn(VaaniApiClient.prototype, 'scanOpdPrescription').mockResolvedValue({
       ...sampleResult,
       enhanced_preview_b64: 'YWJj',
+      auto_inverted: true,
       medicines: [{ ...sampleResult.medicines[0], raw_line: 'its\' onset', matched_brand: '', generic_salt: '',
         match_status: 'needs_review', alternatives: [
           { brand: 'Emeset Injection', generic_salt: 'Ondansetron (2mg/ml)', dosage_form: 'Injection', similarity: 0.85 },
@@ -81,6 +85,7 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.2.0-web)', () => {
       expect(screen.getByRole('img', { name: 'Uploaded full sheet' })).toHaveAttribute('src', 'blob:uploaded-opd');
       expect(screen.getByText('my-sheet.jpg')).toBeInTheDocument();
       expect(await screen.findByText('Emeset Injection')).toBeVisible();
+      expect(screen.getByText(/Negative scan corrected/)).toBeVisible();
       fireEvent.change(screen.getByLabelText('Audio language'), { target: { value: 'en' } });
       expect(screen.getByText(/Ondansetron/)).toBeVisible();
       fireEvent.click(screen.getByRole('button', { name: 'Confirm Emeset Injection on line 1' }));
@@ -112,6 +117,12 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.2.0-web)', () => {
     expect(rows[0][0]).toBe('Edited transcription');
     expect(rows.flat()).toContain('Unclear name');
     expect(rows.flat()).toContain(sampleResult.clinical_safety_notice);
+  });
+  it('excludes weak hidden candidates from the review and spreadsheet', () => {
+    const weak = { brand: 'Hidden brand', generic_salt: 'Hidden ingredient', dosage_form: 'Tablet', similarity: 0.55 };
+    const rows = opdExportRows({ ...sampleResult, medicines: [{ ...sampleResult.medicines[0],
+      matched_brand: '', generic_salt: '', alternatives: [weak], top_candidate: weak }] });
+    expect(rows.flat().join(' ')).not.toMatch(/Hidden brand|Hidden ingredient/);
   });
   it('keeps OPD confirmations in every export and speaks only selected names', () => {
     const confirmed = confirmMedicine(sampleResult, 0, {

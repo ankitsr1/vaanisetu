@@ -6,6 +6,10 @@ You are reviewing VaaniSetu in the shared Windows repository. Use the current ma
 
 Start with the two supplied examples. Open the small handwritten slip and archive member 97.jpg locally. On each, compare the image with the transcribed rows, header values and any displayed catalog candidates. Record which fields match, which abstain, and which are wrong. Never turn a margin number or a guessed pronunciation into a dose, route or confirmed drug identity. Preserve the written spelling. Do not include patient names, images or extracted prescriptions in Git, public reports or logs.
 
+Run `python -m scripts.eval_opd_gold path/to/archive.zip --slip path/to/slip.png` on the local GPU service. The seven contributor-labeled pages in `eval/opd_gold_manifest.jsonl` form two separate cohorts. Their medicine-only transcriptions are provisional. The ambiguous slip has no scoring reference. Report pooled normalized character error rate, visible top-one and top-three drug retrieval in reading order, expected line count, extra or missing rows, conflicting forms and footer rows. Check candidate alignment and wrong forms by eye where a line was inserted or omitted. Preserve graphical schedules separately. The benchmark cannot certify clinical accuracy.
+
+Repeat with `--model` and each installed vision challenger. Record image-probe failures separately from scored pages. Compare whole-endpoint and model benchmark durations with their respective settings. Check true first-request, resident new-page and repeat latency. Require independent pharmacist transcriptions of new held-out pages before recommending a production model change. Verify that the optional joint text pass can only request rechecking. It must never resolve a medicine from the other medicines on the page.
+
 Run the default single-pass read and the optional visual comparison separately. Measure a fresh model load, the first scan of a different photo with the model resident, and an immediate repeat. Report latency distributions separately for each condition. Check the actual request body and available model memory before attributing time to model reasoning. Tune only if the change improves an explicit metric on held-out images.
 
 Evaluate the fifteen cases using scripts/benchmark_opd_review.py with the local archive and slip. The manifest in eval/opd_review_cases.jsonl intentionally has null references pending independent transcription. A pharmacist should put reviewed rows in a private copy as an ordered array of objects with text and, where independently established, brand. Pass that copy using --manifest. Report the labeled denominator with CER and top-one and top-three brand retrieval. Classify omissions and extra rows separately. Recheck form conflicts and footer false positives against the original images, including where OCR omitted the form. Report coverage alongside accuracy. Keep the ambiguous slip unresolved unless independent evidence supports a reading.
@@ -18,8 +22,18 @@ Prioritize a wrong promoted medicine or a lost written instruction first, then w
 
 [Insert the output, commit SHA, measured timings, failed test names and sanitized screenshots here.]
 
+## Baseline for the next comparison
+
+The December 14 battery-powered run used the local upload endpoint during service warmup and verification. Four Indian pages took a median 10.58 seconds with 40.38% normalized character error and 1/8 visible drug matches at both ranks. Three international and historical pages took 8.52 seconds with 34.15% error and 4/8 matches at both ranks. The card produced zero rows for two reference medicines. The unscored slip produced zero rows. Check these abstentions first.
+
+Use an idle, plugged-in machine for the controlled repeat. Prioritize recovery of faint handwriting and missing dose continuations. Measure the time spent on image preparation, visual encoding, decoding and catalog lookup separately. Require the reviewer to resolve ambiguous names before speech. Keep a private, independently labeled set outside the repository for deciding when accuracy improves.
+
+The earlier local challenger runs measured transcription and catalog retrieval with different image sizes. They excluded the optional joint pass. The 9B reader returned 1/8 and 4/8 top-three matches in the two cohorts. The document OCR challenger returned 2/8 and 3/8 and generated 52 excess Indian rows. Recheck both under identical serving conditions before drawing speed conclusions.
+
 ## Design and measurement references
 
 - WHO describes the risk of confusing names that look or sound alike. Use spelling scores only to retrieve candidates and keep human selection explicit. [Medication safety for look-alike, sound-alike medicines](https://www.who.int/publications/i/item/9789240058897)
 - Ollama exposes load, prompt evaluation and generation durations separately. Use those fields for local profiling. [Chat API](https://docs.ollama.com/api/chat)
 - Keep the photographed sheet independently pannable while the review controls reflow into one column. [W3C guidance on reflow](https://www.w3.org/WAI/WCAG22/Understanding/reflow.html)
+- The olmOCR model card describes document transcription and a long-edge image setting of 1,288 pixels. Treat its document scores as a separate benchmark. [AllenAI model card](https://huggingface.co/allenai/olmOCR-2-7B-1025)
+- Check which model directory the running desktop service uses after reboot. Separate manifests can point at the same local model weights. [Ollama FAQ](https://docs.ollama.com/faq)

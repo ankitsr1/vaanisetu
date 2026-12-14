@@ -3,6 +3,18 @@
   font-variant-numeric: tabular-nums;
 }
 .opd-sheet { position:relative; overflow:hidden; }
+.opd-examples {margin-top:.9rem;font-size:.875rem;}
+.opd-examples summary {cursor:pointer;text-decoration:underline;text-underline-offset:3px;}
+.opd-examples > div,.opd-filter {display:flex;align-items:center;flex-wrap:wrap;gap:.65rem;margin:.6rem 0;}
+.opd-filter {font-size:.875rem;}
+@media screen {.has-result tbody tr[data-reviewed-hidden=true] {display:none;}}
+@media print {.opd-filter {display:none;}}
+.opd-form-icon {display:inline-block;vertical-align:middle;margin-inline-end:.4rem;color:var(--brand-emerald);}
+.opd-polarity {margin:.5rem;text-align:center;font-size:.8rem;font-weight:600;}
+.opd-layout :focus-visible {outline:2px solid var(--ink-primary);outline-offset:2px;}
+@media screen and (min-width:960px) and (min-height:720px) {
+  .opd-audio {position:sticky;bottom:.65rem;z-index:2;padding:.7rem;border:1px solid var(--border-hairline);border-radius:1rem;background:var(--bg-canvas);}
+}
 .opd-viewport { width:100%; overflow:auto; max-height:55vh; overscroll-behavior:contain; }
 .opd-viewport button,.opd-viewport img {display:block; margin:auto; width:100%;}
 .opd-viewport img {height:auto;max-height:none;object-fit:contain;}

@@ -11,7 +11,8 @@ from fastapi import Request
 
 _RX_MODELS = (
     r"(?:qwen(?:3(?:\.5)?|2\.5)(?:[-_]?vl)?|gemma\d*|deepseek-r1[\w.-]*"
-    r"|xtragpt|[a-z]:[\\/]ai[\\/]models(?:[\\/][\w.\\/-]*)?)(?::[\w.-]+)?"
+    r"|(?:hf\.co/[\w.-]+/)?olmocr(?:[-_][\w.-]+)?|xtragpt"
+    r"|[a-z]:[\\/]ai[\\/]models(?:[\\/][\w.\\/-]*)?)(?::[\w.-]+)?"
 )
 FORBIDDEN_PUBLIC_LEAK_RE = re.compile(
     _RX_MODELS + r"|"

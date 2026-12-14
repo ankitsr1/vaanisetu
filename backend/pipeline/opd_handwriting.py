@@ -24,7 +24,8 @@ _LIST_PREFIX = re.compile(r"^\s*(?:\d{1,2}[.)]\s+|[•*–-]\s*)")
 _HEADER = re.compile(
     r"^(?:patient(?: name)?|name|age|gender|sex|date|doctor(?: name)?|clinic|hospital|"
     r"address|phone|mobile|registration(?: no)?|reg\.?\s*no|diagnosis|follow[ -]?up(?: date)?|"
-    r"review|notes?|advice|instructions?|signature|blood pressure|bp|pulse|temperature)"
+    r"review|notes?|advice|instructions?|signature|blood pressure|bp|pulse|temperature|"
+    r"visit date|triage|emergency card)"
     r"(?:\s*[:.]|\s*$)|^(?:Dr\.\s+|demo only\s*$|outpatient prescription\s*$)",
     re.I,
 )
@@ -90,8 +91,24 @@ def merge_ocr_boxes_into_horizontal_lines(boxes: Sequence[Mapping[str, object]])
 def extract_candidate_prescription_lines(text: str) -> list[str]:
     lines: list[str] = []
     before_rx: list[str] | None = None
+    drug_block = re.search(r"(?im)^\s*Drug\s*:\s*\S", text[:32_000])
     for raw in text[:32_000].splitlines():
         line = sanitize_opd_latin_line(raw).lstrip("# ")
+        if re.match(r"^(?:dose|duration|schedule)\s*:", line, re.I) or re.fullmatch(
+            r"\d+(?:\s*[—–-]+\s*(?:\d+\s*h(?:r|ours?)?\s*[—–-]+\s*)?\d+){1,4}", line, re.I
+        ):
+            if lines and len(lines[-1]) + len(line) <= 499:
+                lines[-1] += " " + line
+            continue
+        if re.match(r"^(?:dispense\b|refills?\b|plan(?:ned)?\s+surgery\b|total\s+(?:no|number)"
+                    r"|thank(?:s|ing)\b|to whom\b|allergies\s*:|weight\s*:|DOB\s*:)", line, re.I):
+            continue
+        if drug_block and not (
+            re.match(r"^Drug\s*:", line, re.I) or FORM.match(line) or _CONTINUATION.match(line)
+            or RX.match(line)
+        ):
+            continue
+        line = re.sub(r"^Drug\s*:\s*", "", line, flags=re.I)
         if _HEADER.match(line) or _LETTERHEAD.fullmatch(line):
             continue
         if header := RX.match(line):
@@ -112,6 +129,9 @@ def extract_candidate_prescription_lines(text: str) -> list[str]:
         elif len(lines) < MAX_MEDICINE_LINES:
             lines.append(line)
     lines = lines or before_rx or []
+    # A generated loop can hit the output ceiling. Keep ordinary repeats intact.
+    if len(lines) == MAX_MEDICINE_LINES and len(set(lines)) * 3 <= len(lines):
+        return []
     # Only suppress a damaged Rx mark in the heading position of a multi-line slip.
     if before_rx is None and len(lines) >= 3 and re.fullmatch(r"R[a4][.:]?", lines[0], re.I):
         lines.pop(0)

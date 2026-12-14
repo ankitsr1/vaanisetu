@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
-import { ClipboardCheck, FileImage, ScanLine, Volume2 } from 'lucide-react';
+import { ClipboardCheck, Droplets, FileImage, Pill, ScanLine, Syringe, Volume2 } from 'lucide-react';
+import { makeDemoSheet, type SheetDemo } from '../lib/opdDemoSheet';
 import { usePlatform } from '../context/usePlatform';
 import { formatDropdownLanguageLabel, LANGUAGES_23 } from '../data/languages';
 import { OpdCatalogLookup } from '../components/OpdCatalogLookup';
@@ -7,7 +8,7 @@ import './opdReview.css';
 import { HttpStatusError } from '../lib/apiClient';
 import {
   confirmedLine, confirmMedicine, exportOpdCsv, exportOpdXlsx, medicineHeaders, medicineRows,
-  missingSummary, opdReportJson, prescriptionSpeech, reviewerSummary, sampleImage, sampleResult,
+  missingSummary, opdReportJson, prescriptionSpeech, reviewerSummary, sampleImage, sampleResult, visibleCatalogOptions,
 } from '../lib/opdPrescription';
 import type { MedicineCandidate, OpdMedicine, OpdResult } from '../lib/opdPrescription';
 
@@ -30,7 +31,7 @@ function download(content: Blob, extension: string) {
 function CatalogChoices({ med, index, choose }: {
   med: OpdMedicine; index: number; choose: (candidate: MedicineCandidate) => void;
 }) {
-  const items = (med.alternatives?.length ? med.alternatives : med.top_candidate ? [med.top_candidate] : []).filter(item => item.similarity >= 0.78);
+  const items = visibleCatalogOptions(med);
   if (!items.length || med.reviewer_confirmed) return <strong>{med.matched_brand || (med.generic_salt ? 'Generic only' : 'Unresolved')}</strong>;
   return <div className="grid min-w-0 gap-2">
     {items.map((item, i) => <button type="button" key={[item.brand, item.dosage_form, item.generic_salt].join('|')}
@@ -60,6 +61,7 @@ export function OpdPrescriptionPage() {
   const [sample, setSample] = useState(false);
   const [busy, setBusy] = useState(false);
   const [speaking, setSpeaking] = useState(false);
+  const [reviewOnly, setReviewOnly] = useState(false);
   const [error, setError] = useState('');
   const [view, setView] = useState<View>('Key-Value');
   const [language, setLanguage] = useState(targetLang);
@@ -94,6 +96,7 @@ export function OpdPrescriptionPage() {
     previewUrlRef.current = url;
     setUploaded(file && url ? { url, name: file.name } : null);
     setScale(1); setTurn(0); setShowEnhanced(false);
+    setReviewOnly(false);
     setOriginal(null);
     setDraft(null);
     setLineEdit(null);
@@ -190,6 +193,14 @@ export function OpdPrescriptionPage() {
     }
   };
 
+  const openDemo = async (kind: SheetDemo) => {
+    try {
+      await scan(await makeDemoSheet(kind));
+    } catch {
+      setError('The example could not be opened. Choose a sheet or open the sample results.');
+    }
+  };
+
   const speak = async () => {
     if (!result || speaking) return;
     const ctrl = new AbortController();
@@ -263,6 +274,12 @@ export function OpdPrescriptionPage() {
               setSample(true);
             }}>Show sample results</button>
           </div>
+          <details className="opd-examples">
+            <summary>Try another fictional sheet</summary>
+            <div>{(['OPD pad', 'Negative emergency card'] as const).map(kind =>
+              <button type="button" className={secondary} disabled={busy || backendStatus === 'preview'}
+                key={kind} onClick={() => void openDemo(kind)}>{kind}</button>)}</div>
+          </details>
           <label className="mt-4 flex items-center gap-2 text-sm"><input type="checkbox" checked={deepRead} disabled={busy} onChange={event => setDeepRead(event.target.checked)} /> Compare handwriting with catalog options (slower)</label>
           <p className="mt-3 text-xs text-[var(--ink-muted)]">One still JPEG, PNG, WebP, GIF or BMP · up to 15 MiB</p>
           {busy && <div className="mt-3 flex flex-wrap items-center gap-3 text-sm">
@@ -277,8 +294,9 @@ export function OpdPrescriptionPage() {
             <img className="max-h-64 max-w-full rounded border border-[var(--border-hairline)] object-contain shadow-sm" src={previewSource} alt={previewLabel} onLoad={event => { const img = event.currentTarget; if (img.naturalHeight) setAspect(img.naturalWidth / img.naturalHeight); }} />
           </button>
           </div></div><div className="opd-controls">
-            <button type="button" aria-label="Change zoom" onClick={() => setScale(scale === 1 ? 1.75 : scale === 1.75 ? 2.5 : 1)}>{scale}×</button>
+            <button type="button" aria-label="Change zoom" onClick={() => setScale(scale === 3 ? 1 : scale + 1)}>{scale}×</button>
             <button type="button" aria-label="Rotate clockwise" onClick={() => setTurn((turn + 90) % 360)}>Rotate ↻</button>
+            <button type="button" aria-label="Open full sheet" onClick={() => zoom.current?.showModal()}>Full screen</button>
           </div>
           <dialog ref={zoom} aria-label="Full sheet" className="m-auto max-h-[92dvh] max-w-[96vw] rounded-xl bg-[var(--bg-canvas)] p-3 text-[var(--ink-primary)] backdrop:bg-black/60">
             <form method="dialog" className="sticky top-0 flex justify-end"><button className={primary}>Close</button></form>
@@ -287,6 +305,7 @@ export function OpdPrescriptionPage() {
           <figcaption className="mt-2 max-w-full break-all text-center text-xs text-[var(--ink-muted)]">
             {uploaded ? <><span>{uploaded.name}</span><span className="block">Full-Page · No Cropping</span></> : '20 DPI sample · fictional training sheet'}
           </figcaption>
+          {result?.auto_inverted && <p className="opd-polarity" role="status">Negative scan corrected for reading</p>}
           {enhancedPreview && <div className="mt-2 flex flex-wrap justify-center gap-2" aria-label="Sheet preview">
             <button type="button" className={secondary} aria-pressed={!showEnhanced} onClick={() => setShowEnhanced(false)}>Original</button>
             <button type="button" className={secondary} aria-pressed={showEnhanced} onClick={() => setShowEnhanced(true)}>Enhanced</button>
@@ -337,6 +356,10 @@ export function OpdPrescriptionPage() {
           </div>
         </div>}
         {draft === null && <>
+        {result.medicines.some(med => med.reviewer_confirmed) && <label className="opd-filter">
+          <input type="checkbox" checked={reviewOnly} onChange={event => setReviewOnly(event.target.checked)} />
+          Show only lines awaiting confirmation
+        </label>}
         {result.medicines.length > 0 && <div className="overflow-x-auto rounded-xl border border-[var(--border-hairline)]" tabIndex={0} role="region" aria-label="Medicine catalog candidates">
           <table className="block w-full text-left text-sm lg:table lg:table-fixed">
             <colgroup className="hidden lg:table-column-group">
@@ -347,10 +370,11 @@ export function OpdPrescriptionPage() {
               <tr>{headers.map((heading) => <th scope="col" className="break-words p-2" key={heading}>{heading}</th>)}</tr>
             </thead>
             <tbody className="block lg:table-row-group">{medicineRows(result).map((row, index) => (
-              <tr className="grid grid-cols-2 border-t border-[var(--border-hairline)] p-2 lg:table-row" key={index}>
+              <tr data-reviewed-hidden={reviewOnly && result.medicines[index].reviewer_confirmed} className="grid grid-cols-2 border-t border-[var(--border-hairline)] p-2 lg:table-row" key={index}>
                 {row.map((cell, cellIndex) => <td key={cellIndex} className={'min-w-0 break-words p-2 align-top ' +
                   (cellIndex < 3 ? 'col-span-2 ' : '') + (!cell && cellIndex > 1 ? 'hidden lg:table-cell' : '')}>
                   <span aria-hidden="true" className="mb-1 block text-xs font-semibold text-[var(--ink-secondary)] lg:hidden">{headers[cellIndex]}</span>
+                  {cellIndex === 0 && <MedicineFormIcon form={result.medicines[index].dosage_form} />}
                   {cellIndex === 1 ? <fieldset data-print-candidate={cell || 'Unresolved'} disabled={Boolean(lineEdit)} className="min-w-0">
                     <CatalogChoices med={result.medicines[index]} index={index} choose={(choice) => {
                       stopSpeech();
@@ -408,4 +432,10 @@ export function OpdPrescriptionPage() {
       </section>}
     </div></div>
   );
+}
+
+function MedicineFormIcon({ form }: { form: string }) {
+  const Icon = /inject/i.test(form) ? Syringe : /syrup|drop|solution/i.test(form) ? Droplets :
+    /tablet|capsule/i.test(form) ? Pill : null;
+  return Icon ? <Icon size={15} className="opd-form-icon" aria-hidden="true" /> : null;
 }

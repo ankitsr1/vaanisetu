@@ -18,10 +18,12 @@ export interface OpdMedicine {
   duration: string;
   confidence: number;
   match_status: 'catalog_exact' | 'fuzzy_corrected' | 'needs_review' | 'unverified_handwritten';
-  catalog_source: 'full_254k_sqlite' | 'core_indian_pharma' | 'none';
+  catalog_source: 'full_254k_sqlite' | 'core_indian_pharma' | 'ingredient_dictionary' | 'none';
   alternatives?: MedicineCandidate[];
   top_candidate?: MedicineCandidate | null;
   visual_rerank_verified?: boolean;
+  context_recheck?: boolean;
+  written_schedule?: string;
   reviewer_confirmed?: boolean;
 }
 
@@ -39,6 +41,7 @@ export interface OpdResult {
   auto_crop_disabled: true;
   bytes_stored_on_disk: 0;
   original_dimensions: [number, number];
+  auto_inverted?: boolean;
   low_dpi_enhanced: boolean;
   enhanced_preview_b64?: string | null;
   clean_text: string;
@@ -90,7 +93,7 @@ export function confirmedLine(med: OpdMedicine): string {
 
 export function missingSummary(medicines: OpdMedicine[], missing: string[]): string[] {
   const metadata = missing.filter((key) => !/^medicine(?:s$|_)/.test(key));
-  const incomplete = medicines.filter((med) => !med.strength || !med.frequency || !med.duration).length;
+  const incomplete = medicines.filter((med) => !med.strength || !(med.frequency || med.written_schedule) || !med.duration).length;
   const summary: string[] = [];
   if (metadata.length) summary.push('Missing sheet details — ' + metadata.join(', ').replace(/_/g, ' '));
   if (incomplete) summary.push('Confirm dose, schedule or duration on ' + incomplete + (incomplete === 1 ? ' medicine line.' : ' medicine lines.'));
@@ -139,18 +142,23 @@ export function confirmMedicine(result: OpdResult, index: number, choice: Medici
   };
 }
 
+export function visibleCatalogOptions(med: OpdMedicine): MedicineCandidate[] {
+  const options = med.alternatives?.length ? med.alternatives : med.top_candidate ? [med.top_candidate] : [];
+  return options.filter(item => item.similarity >= 0.78);
+}
+
 export function medicineRows(result: OpdResult): string[][] {
   return result.medicines.map((med) => {
-    const lead = med.top_candidate ?? med.alternatives?.[0];
+    const lead = visibleCatalogOptions(med)[0];
     const status = med.reviewer_confirmed ? 'Reviewer confirmed' :
-      med.visual_rerank_verified ? 'Visual match · Needs review' : statusLabels[med.match_status];
+      med.context_recheck ? 'Recheck against sheet' : med.visual_rerank_verified ? 'Visual match · Needs review' : statusLabels[med.match_status];
     return [med.raw_line, med.matched_brand || lead?.brand || '', med.generic_salt || lead?.generic_salt || '',
-      med.strength, med.frequency, med.duration, med.confidence > 0 ? Math.round(med.confidence * 100) + '%' : '', status];
+      med.strength, [med.written_schedule, med.frequency].filter(Boolean).join(' · '), med.duration, med.confidence > 0 ? Math.round(med.confidence * 100) + '%' : '', status];
   });
 }
 
 export function opdExportRows(result: OpdResult): string[][] {
-  const rows = medicineRows(result).map((row, index) => [...row, (result.medicines[index].alternatives || [])
+  const rows = medicineRows(result).map((row, index) => [...row, visibleCatalogOptions(result.medicines[index])
     .map((item) => [item.brand, item.dosage_form, item.generic_salt].filter(Boolean).join(' · ')).join(' / ')]);
   const originals = result.original_medicine_lines;
   const headers = originals ? ['Edited transcription', ...medicineHeaders.slice(1)] : medicineHeaders;
