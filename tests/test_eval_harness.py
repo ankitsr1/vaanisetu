@@ -4,6 +4,10 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from unittest.mock import patch
+
+from hypothesis import given
+from hypothesis import strategies as st
 
 from harness.vaanisetu_eval_harness import VaaniSetuEvalHarness, build_cli_parser
 
@@ -210,6 +214,22 @@ def test_eval_harness_gate5_fails_when_probe_returns_404(monkeypatch) -> None:
     gate5 = harness.gate_5_links_and_policy()
     assert gate5.passed is False
     assert any(code == 404 for code in gate5.details["probed_statuses"].values())
+
+
+@given(first=st.sampled_from([0, 200, 404, 503]), second=st.sampled_from([0, 200, 404]))
+def test_link_probe_retries_only_missing_responses_once(first: int, second: int) -> None:
+    harness = VaaniSetuEvalHarness(check_links=True, skip_tests=True)
+    target = "https://github.com/ankitsr1/vaanisetu"
+    responses = [(first, target), (second, target)]
+    with (
+        patch.object(harness, "extract_configured_urls", return_value=[target]),
+        patch.object(harness, "_probe_url", side_effect=responses) as probe,
+    ):
+        gate = harness.gate_5_links_and_policy()
+    assert probe.call_count == (1 if first else 2)
+    assert gate.details["retried_urls"] == ([] if first else [target])
+    assert gate.details["probed_statuses"][target] == (first or second)
+    assert gate.passed is ((first or second) == 200)
 
 
 def test_eval_harness_gate1_checks_source_footprint_under_15mb(tmp_path: Path) -> None:

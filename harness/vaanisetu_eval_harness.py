@@ -525,6 +525,7 @@ class VaaniSetuEvalHarness:
         urls = self.extract_configured_urls()
 
         probed: dict[str, int] = {}
+        retried: list[str] = []
         links_ok = True
         live_web_report: dict[str, Any] | None = None
         if self.check_links or self.mode == "live":
@@ -540,6 +541,10 @@ class VaaniSetuEvalHarness:
                 check_targets.append("https://github.com/ankitsr1/vaanisetu")
             for url in check_targets:
                 code, _ = self._probe_url(url)
+                if code == 0:
+                    # Retry a missing response once. Keep every HTTP error authoritative.
+                    retried.append(url)
+                    code, _ = self._probe_url(url)
                 probed[url] = code
                 if code == 0 or code >= 400:
                     links_ok = False
@@ -561,6 +566,7 @@ class VaaniSetuEvalHarness:
                 "apk_release_cta_present": apk_url_present,
                 "extracted_urls": urls,
                 "probed_statuses": probed,
+                "retried_urls": retried,
                 "live_web_verified": live_web_report is not None,
             },
         )
