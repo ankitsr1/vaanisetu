@@ -7,7 +7,7 @@ Timestamps are omitted intentionally so prompt prefix caches stay warm across tu
 
 | Plane | Modules | Directed Edges | Import Cycles | Status |
 | --- | ---: | ---: | ---: | --- |
-| Python (`backend/`, `harness/`, `scripts/`, `edge_export/`) | 103 | 282 | 0 | ACYCLIC |
+| Python (`backend/`, `harness/`, `scripts/`, `edge_export/`) | 103 | 283 | 0 | ACYCLIC |
 | Dart (`app_mobile_web/lib/`, frozen mobile baseline) | 46 | 118 | 0 | ACYCLIC |
 
 ## Unreferenced Backend Modules

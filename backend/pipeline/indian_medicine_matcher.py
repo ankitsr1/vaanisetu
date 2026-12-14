@@ -25,7 +25,7 @@ ROOT = Path(__file__).resolve().parents[2]
 CORE_PATH = ROOT / "backend/data/indian_medicines_core.json.gz"
 DB_PATH = ROOT / "data_local/indian_medicines_254k.sqlite"
 FORM = re.compile(
-    r"^\s*(tab(?:let)?|cap(?:sule)?|syp|syrup|inj(?:ection)?|drops?|gel|cream|ointment|susp)"
+    r"^\s*(tab(?:let)?s?|cap(?:sule)?s?|syp|syrup|inj(?:ection)?s?|drops?|gel|cream|ointment|susp)"
     r"(?:[.:-]\s*|\s+|$)",
     re.I,
 )
@@ -61,6 +61,9 @@ DURATION = re.compile(r"\b(?:x\s*)?\d{1,3}\s*(?:days?|d|weeks?|wks?|months?)\b",
 STRENGTH = re.compile(
     r"(?<!\w)(\d+(?:\.\d+)?)(?:\s*((?:mcg|mg|gm|g|ml|iu|%)"
     r"(?:\s*/\s*(?:\d+(?:\.\d+)?\s*)?ml)?))?(?!\w)", re.I
+)
+_PRODUCT_STRENGTH = re.compile(
+    r"(?:\s+\d+(?:\.\d+)?\s*(?:mcg|mg|gm|g|ml|iu|%))+$", re.I
 )
 
 
@@ -104,6 +107,19 @@ def _trigrams(value: str) -> set[str]:
 def _brand_parts(name: str) -> tuple[str, str]:
     stem, separator, last = name.rpartition(" ")
     return (stem, last) if separator and last in _SUFFIXES else (name, "")
+
+
+def _one_letter_apart(left: str, right: str) -> bool:
+    """One insertion, deletion or substitution, with no phonetic substitutions."""
+    if len(left) > len(right):
+        left, right = right, left
+    if len(right) - len(left) > 1 or left == right:
+        return False
+    for index, (a, b) in enumerate(zip(left, right, strict=False)):
+        if a != b:
+            advance = int(len(left) == len(right))
+            return left[index + advance:] == right[index + 1:]
+    return True
 
 
 def _form_family(value: str) -> str:
@@ -166,6 +182,7 @@ class MedicineCandidate(BaseModel):
     generic_salt: str
     dosage_form: str
     similarity: float = Field(ge=0, le=1)
+    name_only: bool = False
 
 
 class MatchedPrescriptionMedicine(BaseModel):
@@ -196,6 +213,7 @@ class IndianMedicineCatalog:
     def __init__(self, sqlite_path: Path | None = None, core_path: Path = CORE_PATH) -> None:
         self._db = sqlite_path or Path(os.getenv("VAANISETU_INDIAN_MEDICINES_DB", str(DB_PATH)))
         self._exact: dict[str, list[CatalogEntry]] = defaultdict(list)
+        self._by_name: dict[str, list[CatalogEntry]] = defaultdict(list)
         self._core: list[CatalogEntry] = []
         self._grams: dict[str, list[int]] = defaultdict(list)
         self._suffixes: dict[str, list[int]] = defaultdict(list)
@@ -207,6 +225,7 @@ class IndianMedicineCatalog:
                     continue
                 normalized = normalize_name(entry.brand)
                 self._exact[normalized].append(entry)
+                self._by_name[_PRODUCT_STRENGTH.sub("", normalized)].append(entry)
                 index = len(self._core)
                 self._core.append(entry)
                 stem, suffix = _brand_parts(normalized)
@@ -347,6 +366,78 @@ class IndianMedicineCatalog:
     def match_line(self, raw_line: str) -> MatchedPrescriptionMedicine:
         return self.rank_line(raw_line)[0]
 
+    def _ingredient_hint(self, name: str, form: str) -> MedicineCandidate | None:
+        """Look for a single close spelling in a bounded, form-specific index range."""
+        if not self._db.is_file() or not re.fullmatch("[a-z]{8,40}", name):
+            return None
+        prefix = name[:3]
+        try:
+            with closing(sqlite3.connect(
+                self._db.resolve().as_uri() + "?mode=ro", uri=True, timeout=0.05
+            )) as conn:
+                rows = conn.execute(
+                    "SELECT key,name,form FROM medicine_generic WHERE key>=? AND key<? LIMIT 65",
+                    (prefix, prefix + chr(0x10ffff)),
+                ).fetchall()
+        except sqlite3.Error:
+            logger.debug("Optional ingredient lookup unavailable")
+            return None
+        if len(rows) > 64:
+            return None
+        matches = {
+            key: label for key, label, family in rows
+            if _form_family(family) == form and key.isalpha() and _one_letter_apart(name, key)
+        }
+        if len(matches) != 1:
+            return None
+        key, label = next(iter(matches.items()))
+        return MedicineCandidate(
+            brand="", generic_salt=label, dosage_form=form.title(),
+            similarity=round(1 - 1 / max(len(key), len(name)), 3),
+        )
+
+    def _name_only_candidate(
+        self, name: str, form: str
+    ) -> tuple[MedicineCandidate, Literal["core_indian_pharma", "full_254k_sqlite"]] | None:
+        """Return only the shared name when one side lacks a product strength."""
+        base = _PRODUCT_STRENGTH.sub("", name)
+        if form not in {"tablet", "capsule", "injection"} or len(base) < 4 or _strengths(base):
+            return None
+        entries = self._by_name.get(base, ())[:32]
+        local = []
+        if self._db.is_file():
+            try:
+                with closing(sqlite3.connect(
+                    self._db.resolve().as_uri() + "?mode=ro", uri=True, timeout=0.05
+                )) as conn:
+                    rows = conn.execute(
+                        "SELECT brand,salt,form FROM medicines WHERE active=1 AND "
+                        "(normalized=? OR (normalized>=? AND normalized<?)) LIMIT 32",
+                        (base, base + " 0", base + " :"),
+                    )
+                    local = [normalize_catalog_entry(CatalogEntry(*row)) for row in rows]
+            except sqlite3.Error:
+                logger.debug("Optional name lookup unavailable")
+        for entry, source in chain(
+            ((e, "core_indian_pharma") for e in entries),
+            ((e, "full_254k_sqlite") for e in local),
+        ):
+            target = normalize_name(entry.brand)
+            if _form_family(entry.form) != form or _PRODUCT_STRENGTH.sub("", target) != base:
+                continue
+            if (target == base) == (name == base):
+                continue
+            salt_strengths = _strengths(entry.salt)
+            if name != base and salt_strengths and salt_strengths != _strengths(name):
+                continue
+            label = re.split(r"\s+(?=\d)", entry.brand, maxsplit=1)[0]
+            if normalize_name(label) != base:
+                continue
+            return MedicineCandidate(
+                brand=label, generic_salt="", dosage_form=entry.form, similarity=1.0, name_only=True
+            ), source
+        return None
+
     def rank_line(
         self, raw_line: str,
     ) -> tuple[MatchedPrescriptionMedicine, list[MedicineCandidate]]:
@@ -382,6 +473,7 @@ class IndianMedicineCatalog:
         if graphic:
             cleaned = cleaned.partition(graphic[0])[0].strip()
         cleaned = re.sub(r"\s*\(\d{1,3}\)\s*$", "", cleaned)
+        cleaned = re.sub(r"\s+[-–—]\s+\d{1,3}$", "", cleaned)
         course_name = re.split(r"\s+(?:dose|duration|schedule)\s*:", cleaned, flags=re.I)[0]
         labeled_dose = re.search(r"\bDose:\s*(\d+(?:\.\d+)?\s*(?:mg|mcg|ml|iu|g))\b", raw, re.I)
         if len(course_name) < len(cleaned):
@@ -519,6 +611,31 @@ class IndianMedicineCatalog:
             ),
             "duration": duration.group() if duration else "",
         }
+        if (
+            written_form and not ingredient and not repaired and not uncertain_prefix
+            and not blurred_injection and "[unreadable]" not in raw.casefold()
+            and (not hit or hit[0] < 1)
+        ):
+            option = self._name_only_candidate(name, written_form)
+            if option:
+                candidate, source = option
+                common["top_candidate"] = candidate
+                return MatchedPrescriptionMedicine(
+                    **common, confidence=0, match_status="needs_review",
+                    catalog_source=source, alternatives=[candidate],
+                ), [candidate]
+            if (
+                (not hit or hit[0] < 0.78)
+                and len(strengths) == 1 and strengths[0][1]
+                and written_form in {"tablet", "capsule", "injection"}
+            ):
+                hint = self._ingredient_hint(lexical_name, written_form)
+                if hint:
+                    common["top_candidate"] = hint
+                    return MatchedPrescriptionMedicine(
+                        **common, confidence=0, match_status="needs_review",
+                        catalog_source="full_254k_sqlite", alternatives=[hint],
+                    ), []
         if hit is None or not unique or hit[0] < 0.81 or unwritten_route:
             return MatchedPrescriptionMedicine(
                 **common,

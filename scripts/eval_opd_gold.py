@@ -19,6 +19,7 @@ from backend.pipeline.indian_medicine_matcher import medicine_catalog
 from backend.pipeline.opd_handwriting import extract_candidate_prescription_lines
 from backend.pipeline.opd_handwriting_engine import READ_PROMPT
 from backend.pipeline.opd_polarity import is_negative_sheet
+from backend.pipeline.opd_prescription import review_medicine_lines
 from scripts.benchmark_opd_review import edit_distance
 
 
@@ -63,6 +64,8 @@ def score(case, rows):
             if any(" " + words(alias) + " " in name for alias in truth["names"] for name in names):
                 result["top1"] += rank == 0
                 result["top3"] += 1
+                result["name_only_hits"] += bool(item.get("name_only"))
+                result["ingredient_hints"] += not item.get("brand") and "similarity" in item
                 break
     return result
 
@@ -104,7 +107,12 @@ def vision_probe(client, model):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("archive", type=Path)
+    parser.add_argument("archive", type=Path, nargs="?")
+    parser.add_argument(
+        "--catalog-only",
+        action="store_true",
+        help="Score retrieval from reference text without reading any photos.",
+    )
     parser.add_argument("--manifest", type=Path, default=Path("eval/opd_gold_manifest.jsonl"))
     parser.add_argument(
         "--model", help="Use an installed local challenger. Default uses the full scan API."
@@ -119,6 +127,34 @@ def main():
     if args.slip and not any(case["case"] == "slip" for case in cases):
         cases.append({"case": "slip", "cohort": "Unscored"})
     totals = defaultdict(Counter)
+    if args.catalog_only:
+        if args.model or args.slip:
+            parser.error("Use --catalog-only with a reference manifest alone.")
+        for case in cases:
+            if case.get("reference"):
+                review = review_medicine_lines([row["text"] for row in case["reference"]])
+                rows = [row.model_dump() for row in review.medicines]
+                totals[case.get("cohort", "Reference")].update(score(case, rows))
+        if not totals:
+            parser.error("Catalog evaluation requires labeled medicine lines.")
+        for cohort, counts in totals.items():
+            print(
+                json.dumps(
+                    dict(
+                        cohort=cohort,
+                        mode="catalog-only",
+                        expected=counts["expected"],
+                        top1=counts["top1"],
+                        top3=counts["top3"],
+                        name_only_hits=counts["name_only_hits"],
+                        ingredient_hints=counts["ingredient_hints"],
+                        cross_form=counts["cross_form"],
+                    )
+                )
+            )
+        return
+    if not args.archive:
+        parser.error("Provide the ZIP archive or choose --catalog-only.")
     times = defaultdict(list)
     with (
         httpx.Client(trust_env=False, timeout=160) as client,
@@ -196,6 +232,8 @@ def main():
                         for k in (
                             "top1",
                             "top3",
+                            "name_only_hits",
+                            "ingredient_hints",
                             "expected",
                             "omitted",
                             "extra",

@@ -259,7 +259,7 @@ def run_specialist_opd_read_and_rerank(
         for number, line in enumerate(lines, 1):
             med, pool = catalog.rank_line(line)
             rows.append(med)
-            if not pool or len(pools) >= 12:
+            if not pool or pool[0].name_only or len(pools) >= 12:
                 continue
             pools[number] = pool
             bundles.append({

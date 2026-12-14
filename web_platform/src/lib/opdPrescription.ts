@@ -6,6 +6,7 @@ export interface MedicineCandidate {
   generic_salt: string;
   dosage_form: string;
   similarity: number;
+  name_only?: boolean;
 }
 
 export interface OpdMedicine {
@@ -132,7 +133,7 @@ export function confirmMedicine(result: OpdResult, index: number, choice: Medici
   const medicines = result.medicines.map((med, i) => i !== index ? med : {
     ...med, reviewer_confirmed: true, matched_brand: choice.brand, generic_salt: choice.generic_salt,
     visual_rerank_verified: med.visual_rerank_verified && med.top_candidate?.brand === choice.brand,
-    top_candidate: choice, confidence: choice.similarity,
+    top_candidate: choice, alternatives: [], confidence: choice.name_only ? 0 : choice.similarity,
   });
   const missing = result.missing_fields.filter((key) => key !== 'medicine_' + (index + 1) + '_matched_brand');
   return {
@@ -150,7 +151,9 @@ export function visibleCatalogOptions(med: OpdMedicine): MedicineCandidate[] {
 export function medicineRows(result: OpdResult): string[][] {
   return result.medicines.map((med) => {
     const lead = visibleCatalogOptions(med)[0];
-    const status = med.reviewer_confirmed ? 'Reviewer confirmed' :
+    const status = lead && !lead.brand ? 'Possible ingredient · Check spelling' : med.top_candidate?.name_only ?
+      (med.reviewer_confirmed ? 'Name confirmed · Check strength' : 'Name only · Check strength') :
+      med.reviewer_confirmed ? 'Reviewer confirmed' :
       med.context_recheck ? 'Recheck against sheet' : med.visual_rerank_verified ? 'Visual match · Needs review' : statusLabels[med.match_status];
     return [med.raw_line, med.matched_brand || lead?.brand || '', med.generic_salt || lead?.generic_salt || '',
       med.strength, [med.written_schedule, med.frequency].filter(Boolean).join(' · '), med.duration, med.confidence > 0 ? Math.round(med.confidence * 100) + '%' : '', status];

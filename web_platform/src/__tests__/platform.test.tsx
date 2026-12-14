@@ -137,6 +137,28 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.2.0-web)', () => {
       matched_brand: '', generic_salt: '', alternatives: [weak], top_candidate: weak }] });
     expect(rows.flat().join(' ')).not.toMatch(/Hidden brand|Hidden ingredient/);
   });
+  it('keeps name-only confirmation separate from a verified strength', () => {
+    const choice = { brand: 'Example', generic_salt: '', dosage_form: 'Tablet', similarity: 1, name_only: true };
+    const sample = { ...sampleResult, medicines: [{ ...sampleResult.medicines[0], matched_brand: '',
+      generic_salt: '', strength: '', alternatives: [choice], top_candidate: choice }] };
+    expect(opdExportRows(sample)[1][7]).toBe('Name only · Check strength');
+    const confirmed = confirmMedicine(sample, 0, choice);
+    expect(opdExportRows(confirmed)[1][7]).toBe('Name confirmed · Check strength');
+    expect(confirmed.medicines[0].strength).toBe('');
+  });
+  it('labels tentative ingredients in exports and excludes them from speech', () => {
+    const hint = { brand: '', generic_salt: 'Examplevir', dosage_form: 'Injection', similarity: 0.9 };
+    const sample = { ...sampleResult, medicines: [{ ...sampleResult.medicines[0], matched_brand: '',
+      generic_salt: '', match_status: 'needs_review' as const, alternatives: [hint], top_candidate: hint }] };
+    const row = opdExportRows(sample)[1];
+    expect(row[1]).toBe('');
+    expect(row[2]).toBe('Examplevir');
+    expect(row[7]).toBe('Possible ingredient · Check spelling');
+    expect(prescriptionSpeech(sample, 'en')).not.toContain('Examplevir');
+    const selected = confirmMedicine(sample, 0, { ...hint, brand: 'Example', generic_salt: 'Chosen', similarity: 0 });
+    expect(opdExportRows(selected)[1][7]).toBe('Reviewer confirmed');
+    expect(opdExportRows(selected)[1].join(' ')).not.toContain('Examplevir');
+  });
   it('keeps OPD confirmations in every export and speaks only selected names', () => {
     const confirmed = confirmMedicine(sampleResult, 0, {
       brand: 'Example A', generic_salt: 'Example salt', dosage_form: 'Tablet', similarity: 0.66,

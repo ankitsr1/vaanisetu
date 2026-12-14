@@ -24,6 +24,10 @@ Prioritize a wrong promoted medicine or a lost written instruction first, then w
 
 ## Baseline for the next comparison
 
+Use the seven provisional references for evaluation only. Keep them out of training, prompt examples and automatic spelling substitutions. Run `python -m scripts.eval_opd_gold --catalog-only` before the image benchmark to isolate catalog retrieval. On the installed catalog, the supplied text now retrieves 8/8 Indian names including three name-only options and 4/8 international or historical names. In the earlier release those figures were 5/8 and 4/8. Report name-only matches and tentative ingredients separately. A name-only match provides no evidence of strength. A tentative ingredient requires checking the source and cannot establish a brand.
+
+On an idle repeat of the earlier upload benchmark the Indian median was 4.34 seconds and the international and historical median was 3.83 seconds. The respective top-three counts were 1/8 and 4/8. Compare the current upload endpoint under the same conditions.
+
 The December 14 battery-powered run used the local upload endpoint during service warmup and verification. Four Indian pages took a median 10.58 seconds with 40.38% normalized character error and 1/8 visible drug matches at both ranks. Three international and historical pages took 8.52 seconds with 34.15% error and 4/8 matches at both ranks. The card produced zero rows for two reference medicines. The unscored slip produced zero rows. Check these abstentions first.
 
 Use an idle, plugged-in machine for the controlled repeat. Prioritize recovery of faint handwriting and missing dose continuations. Measure the time spent on image preparation, visual encoding, decoding and catalog lookup separately. Require the reviewer to resolve ambiguous names before speech. Keep a private, independently labeled set outside the repository for deciding when accuracy improves.

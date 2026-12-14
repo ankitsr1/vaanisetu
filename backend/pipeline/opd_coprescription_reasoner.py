@@ -24,7 +24,10 @@ def resolve_coprescription_jointly(
             "form": row.top_candidate.dosage_form,
         }
         for n, row in enumerate(rows[:12], 1)
-        if row.top_candidate and row.top_candidate.similarity >= 0.78
+        if row.top_candidate
+        and row.top_candidate.brand
+        and not row.top_candidate.name_only
+        and row.top_candidate.similarity >= 0.78
     }
     if len(choices) < 2:
         return

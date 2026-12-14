@@ -32,15 +32,19 @@ function CatalogChoices({ med, index, choose }: {
   med: OpdMedicine; index: number; choose: (candidate: MedicineCandidate) => void;
 }) {
   const items = visibleCatalogOptions(med);
+  if (items.length === 1 && !items[0].brand && !med.reviewer_confirmed) {
+    return <p>Check the ingredient spelling against the sheet before searching the catalog.</p>;
+  }
   if (!items.length || med.reviewer_confirmed) return <strong>{med.matched_brand || (med.generic_salt ? 'Generic only' : 'Unresolved')}</strong>;
   return <div className="grid min-w-0 gap-2">
     {items.map((item, i) => <button type="button" key={[item.brand, item.dosage_form, item.generic_salt].join('|')}
       className="min-w-0 rounded-lg border border-[var(--border-hairline)] p-2 text-left text-xs hover:bg-[var(--bg-subtle)] focus-visible:ring-2"
-      aria-label={'Confirm ' + item.brand + ' on line ' + (index + 1)}
+      aria-label={(item.name_only ? 'Confirm name only ' : 'Confirm ') + item.brand + ' on line ' + (index + 1)}
       onClick={() => choose(item)}>
       <strong className="block text-sm">{item.brand}</strong>
       <span className="block text-[var(--ink-secondary)]">{item.dosage_form}{i > 0 && ' · ' + item.generic_salt}</span>
-      <span className="mt-1 block font-semibold underline">Confirm · {Math.round(item.similarity * 100)}%</span>
+      {item.name_only && <span className="mt-1 block">Check the strength on the original sheet.</span>}
+      <span className="mt-1 block font-semibold underline">{item.name_only ? 'Confirm name only' : 'Confirm · ' + Math.round(item.similarity * 100) + '%'}</span>
     </button>)}
   </div>;
 }
