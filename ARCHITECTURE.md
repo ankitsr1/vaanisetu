@@ -7,7 +7,7 @@ Timestamps are omitted intentionally so prompt prefix caches stay warm across tu
 
 | Plane | Modules | Directed Edges | Import Cycles | Status |
 | --- | ---: | ---: | ---: | --- |
-| Python (`backend/`, `harness/`, `scripts/`, `edge_export/`) | 104 | 289 | 0 | ACYCLIC |
+| Python (`backend/`, `harness/`, `scripts/`, `edge_export/`) | 104 | 290 | 0 | ACYCLIC |
 | Dart (`app_mobile_web/lib/`, frozen mobile baseline) | 46 | 118 | 0 | ACYCLIC |
 
 ## Unreferenced Backend Modules
@@ -22,7 +22,7 @@ Timestamps are omitted intentionally so prompt prefix caches stay warm across tu
 | `backend.pipeline.interfaces` | 21 | 0 |
 | `backend.security.guard` | 20 | 0 |
 | `backend.pipeline.register_agent` | 12 | 0 |
-| `backend.security.ip_stealth` | 11 | 0 |
+| `backend.security.ip_stealth` | 12 | 0 |
 | `backend.storage.sqlite_store` | 10 | 0 |
 | `backend.pipeline.document_ai` | 8 | 14 |
 | `backend.pipeline.indian_medicine_matcher` | 8 | 0 |

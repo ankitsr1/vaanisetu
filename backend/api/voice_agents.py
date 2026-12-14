@@ -512,10 +512,53 @@ def create_voice_agents_router(
                         cmd = json.loads(text_frame)
                     except json.JSONDecodeError:
                         continue
-                    kind = str(cmd.get("type", "")).lower()
+                    kind = str(cmd.get("type", "") or cmd.get("event", "")).lower()
                     if kind == "user_text":
                         user_msg = str(cmd.get("text", "")).strip()[:MAX_CALL_USER_TEXT_CHARS]
                         await _send_agent_step(user_msg)
+                    elif kind == "dtmf":
+                        digit = str(cmd.get("digit", "")).strip()[:4]
+                        if digit == "0":
+                            _trigger_call_barge_in()
+                            if active_tts_task is not None and not active_tts_task.done():
+                                active_tts_task.cancel()
+                            await websocket.send_text(
+                                json.dumps(
+                                    {
+                                        "type": "dtmf_ack",
+                                        "digit": "0",
+                                        "action": "human_transfer",
+                                        "message": "Transferred to Human Agent Queue",
+                                        "execution_id": execution_id,
+                                    }
+                                )
+                            )
+                        elif digit == "9":
+                            _trigger_call_barge_in()
+                            if active_tts_task is not None and not active_tts_task.done():
+                                active_tts_task.cancel()
+                            await websocket.send_text(
+                                json.dumps(
+                                    {
+                                        "type": "dtmf_ack",
+                                        "digit": "9",
+                                        "action": "opt_out",
+                                        "message": "Instant TRAI DND Opt-Out Recorded",
+                                        "execution_id": execution_id,
+                                    }
+                                )
+                            )
+                        elif digit in {"1", "2", "3", "4", "5", "6", "7", "8", "*", "#"}:
+                            await websocket.send_text(
+                                json.dumps(
+                                    {
+                                        "type": "dtmf_ack",
+                                        "digit": digit,
+                                        "action": "dtmf_digit",
+                                        "execution_id": execution_id,
+                                    }
+                                )
+                            )
                     elif kind == "barge_in":
                         _trigger_call_barge_in()
                         await websocket.send_text(

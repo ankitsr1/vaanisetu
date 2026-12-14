@@ -973,6 +973,34 @@ export class VaaniApiClient {
     return { providers };
   }
 
+  async triggerDemoRing(payload: {
+    phone: string;
+    pin: string;
+    provider: 'plivo' | 'exotel';
+    agent_id?: string;
+  }): Promise<{
+    status: string;
+    provider: string;
+    call_id: string;
+    recipient_masked: string;
+    agent_id: string;
+    compliance_mode: string;
+    bytes_stored_on_disk: number;
+  }> {
+    return this.requestJson('/api/v1/telephony/demo-ring', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Demo-Pin': payload.pin,
+      },
+      body: JSON.stringify({
+        phone: payload.phone,
+        provider: payload.provider,
+        ...(payload.agent_id ? { agent_id: payload.agent_id } : {}),
+      }),
+    });
+  }
+
   async synthesizeStudioPreview(payload: {
     text: string;
     target_lang: string;

@@ -151,7 +151,9 @@ def create_app(
             r"|^http://(localhost|127\.0\.0\.1)(:\d+)?$"
         ),
         allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
-        allow_headers=["Authorization", "Content-Type", "X-API-Key", "X-VaaniSetu-Client-Id"],
+        allow_headers=[
+            "Authorization", "Content-Type", "X-API-Key", "X-VaaniSetu-Client-Id", "X-Demo-Pin",
+        ],
         expose_headers=["Server-Timing"],
     )
 

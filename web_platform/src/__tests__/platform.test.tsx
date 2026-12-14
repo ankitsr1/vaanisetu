@@ -30,6 +30,12 @@ import { DEFAULT_PUBLIC_API_HTTP, DEFAULT_PUBLIC_API_WS } from '../lib/runtimeOr
 import { DocProcessingProgressBar } from '../components/doc/DocProcessingProgressBar';
 import { measureWarmHealthRtt, parseServerTimingMs } from '../lib/rttProbe';
 import { SmartGlassesWebGLRig } from '../components/smartframe/SmartGlassesWebGLRig';
+import {
+  DTMF_FREQUENCIES,
+  closeAudioContextSafely,
+  createPstnBandpassChain,
+  playDtmfTone,
+} from '../lib/pstnAudioFilter';
 
 function renderAt(path: string) {
   return render(
@@ -2074,5 +2080,125 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.2.0-web)', () => {
     expect(await screen.findByText(/Vaani-Pulse™ Short-Reply \(< 250 ms\)/i)).toBeInTheDocument();
     expect(screen.getByText(/96\.2% Fast-Path Hit/i)).toBeInTheDocument();
     unmountVoice();
+  });
+
+  it('Phase 54: renders VC Interactive Phone Simulator, 8 kHz PSTN chain, DTMF 0/9 routing & RBI HUD cleanly', async () => {
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    // 1. Unit test Web Audio PSTN bandpass chain + ITU-T Q.23 DTMF synthesizer + muted guard
+    const gains: Array<{ gain: { value: number; setValueAtTime: ReturnType<typeof vi.fn>; linearRampToValueAtTime: ReturnType<typeof vi.fn> }; connect: ReturnType<typeof vi.fn>; disconnect: ReturnType<typeof vi.fn> }> = [];
+    const filters: Array<{ type: string; frequency: { value: number }; Q: { value: number }; connect: ReturnType<typeof vi.fn>; disconnect: ReturnType<typeof vi.fn> }> = [];
+    const oscs: Array<{ type: string; frequency: { value: number }; connect: ReturnType<typeof vi.fn>; disconnect: ReturnType<typeof vi.fn>; start: ReturnType<typeof vi.fn>; stop: ReturnType<typeof vi.fn>; onended: (() => void) | null }> = [];
+    const closeMock = vi.fn(async () => undefined);
+    const mockAudioCtx = {
+      state: 'running',
+      currentTime: 0,
+      destination: { nodeType: 'dest' },
+      createGain: () => {
+        const g = {
+          gain: { value: 1, setValueAtTime: vi.fn(), linearRampToValueAtTime: vi.fn() },
+          connect: vi.fn(),
+          disconnect: vi.fn(),
+        };
+        gains.push(g);
+        return g;
+      },
+      createBiquadFilter: () => {
+        const f = {
+          type: 'lowpass',
+          frequency: { value: 0 },
+          Q: { value: 0 },
+          connect: vi.fn(),
+          disconnect: vi.fn(),
+        };
+        filters.push(f);
+        return f;
+      },
+      createWaveShaper: () => ({ curve: null, oversample: 'none', connect: vi.fn(), disconnect: vi.fn() }),
+      createOscillator: () => {
+        const o = {
+          type: 'sine',
+          frequency: { value: 0 },
+          connect: vi.fn(),
+          disconnect: vi.fn(),
+          start: vi.fn(),
+          stop: vi.fn(),
+          onended: null as (() => void) | null,
+        };
+        oscs.push(o);
+        return o;
+      },
+      close: closeMock,
+      suspend: vi.fn(async () => undefined),
+      resume: vi.fn(async () => undefined),
+    } as unknown as AudioContext;
+
+    const chain = createPstnBandpassChain(mockAudioCtx, true);
+    expect(filters[0].type).toBe('highpass');
+    expect(filters[0].frequency.value).toBe(300);
+    expect(filters[1].type).toBe('lowpass');
+    expect(filters[1].frequency.value).toBe(3400);
+    expect(chain.isEnabled()).toBe(true);
+    chain.setPstnMode(false);
+    expect(chain.isEnabled()).toBe(false);
+    chain.setPstnMode(true);
+    expect(chain.isEnabled()).toBe(true);
+
+    expect(DTMF_FREQUENCIES['0']).toEqual([941, 1336]);
+    expect(DTMF_FREQUENCIES['9']).toEqual([852, 1477]);
+    expect(playDtmfTone(mockAudioCtx, '0', { muted: true })).toBe(false);
+    expect(oscs).toHaveLength(0);
+    expect(playDtmfTone(mockAudioCtx, '0', { muted: false })).toBe(true);
+    expect(oscs.map((o) => o.frequency.value)).toEqual([941, 1336]);
+    chain.dispose();
+    await closeAudioContextSafely(mockAudioCtx, 'close');
+    expect(closeMock).toHaveBeenCalledTimes(1);
+
+    // 2. Render /products/voice-agents and exercise VC Interactive Phone Simulator
+    const { unmount } = renderAt('/products/voice-agents');
+    const sim = await screen.findByTestId('vc-phone-simulator');
+    expect(sim).toBeInTheDocument();
+    expect(screen.getByTestId('vc-call-timer').textContent).toBe('00:00');
+    expect(screen.getByTestId('vc-compliance-hud').textContent).toContain('RBI 08:00–19:00 IST Window');
+    expect(screen.getByTestId('vc-hud-ttfa-ms').textContent).toBe('--');
+    expect(screen.getByTestId('vc-hud-turn-ms').textContent).toBe('--');
+    expect(document.body.textContent).not.toContain(String.fromCharCode(96));
+
+    // Toggle 8 kHz Phone <-> 24 kHz HD filter
+    const pstnBtn = screen.getByTestId('vc-pstn-toggle-btn');
+    expect(pstnBtn.textContent).toContain('8 kHz Phone');
+    fireEvent.click(pstnBtn);
+    expect(screen.getByTestId('vc-pstn-toggle-btn').textContent).toContain('24 kHz HD');
+    fireEvent.click(pstnBtn);
+    expect(screen.getByTestId('vc-pstn-toggle-btn').textContent).toContain('8 kHz Phone');
+
+    // Switch scenario preset & start simulated call
+    fireEvent.click(screen.getByTestId('vc-preset-ecommerce_cod_ndr'));
+    fireEvent.click(screen.getByTestId('vc-call-toggle-btn'));
+    await waitFor(() => {
+      expect(screen.getByTestId('vc-call-status-pill').textContent).toContain('Connected');
+    });
+
+    // DTMF 0 triggers Human Escalation state
+    fireEvent.click(screen.getByTestId('vc-dtmf-key-0'));
+    expect(screen.getByTestId('vc-call-status-pill').textContent).toContain('Escalated to Human');
+    expect(screen.getByTestId('vc-dtmf-outcome-banner').textContent).toContain('Transferred to Human Agent Queue');
+
+    // Start again and press DTMF 9 -> Instant TRAI DND Opt-Out Recorded
+    fireEvent.click(screen.getByTestId('vc-call-toggle-btn'));
+    await waitFor(() => {
+      expect(screen.getByTestId('vc-call-status-pill').textContent).toContain('Connected');
+    });
+    fireEvent.click(screen.getByTestId('vc-dtmf-key-9'));
+    expect(screen.getByTestId('vc-call-status-pill').textContent).toContain('DND Opted Out');
+    expect(screen.getByTestId('vc-dtmf-outcome-banner').textContent).toContain('Instant TRAI DND Opt-Out Recorded');
+
+    // Carrier Sandbox Test (PIN) modal opens cleanly
+    fireEvent.click(screen.getByTestId('open-demo-ring-modal-btn'));
+    expect(screen.getByTestId('demo-ring-sandbox-modal')).toBeInTheDocument();
+
+    unmount();
+    expect(errSpy).not.toHaveBeenCalled();
+    errSpy.mockRestore();
   });
 });

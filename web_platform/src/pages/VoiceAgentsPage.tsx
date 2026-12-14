@@ -4,6 +4,7 @@ import { PhoneCall, PhoneOff, Plus, ShieldCheck, Sparkles, Trash2 } from 'lucide
 import { LANGUAGES_23, formatDropdownLanguageLabel } from '../data/languages';
 import { usePlatform } from '../context/usePlatform';
 import { VoiceAnalyticsAndMonitoring } from '../components/voice/VoiceAnalyticsAndMonitoring';
+import { VcPhoneSimulator } from '../components/voice/VcPhoneSimulator';
 
 type AgentTab = 'builder' | 'graph' | 'calls' | 'insights';
 
@@ -146,6 +147,19 @@ export const VoiceAgentsPage: React.FC = () => {
     violations: string;
   }>({ totalExecutions: '1,248', goalRate: '94.6%', avgTtfaMs: '648 ms', violations: '0' });
   const callWsRef = useRef<WebSocket | null>(null);
+  const startSimulatorCallRef = useRef<(() => void) | null>(null);
+
+  const registerSimulatorStarter = useCallback((starter: () => void) => {
+    startSimulatorCallRef.current = starter;
+  }, []);
+
+  const focusAndStartSimulator = useCallback(() => {
+    const el = document.getElementById('vc-phone-simulator');
+    if (el && typeof el.scrollIntoView === 'function') {
+      el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+    startSimulatorCallRef.current?.();
+  }, []);
 
   const selectedAgent = agents.find((a) => a.agent_id === selectedId) ?? agents[0];
   const graphNodes = normalizeAgentNodes(selectedAgent);
@@ -427,7 +441,7 @@ export const VoiceAgentsPage: React.FC = () => {
           <span>BFSI KYC Voice Bridge Active · Holder: {prefillName} · TRAI 09–21 IST Guard Enforced</span>
           <button
             type="button"
-            onClick={() => setTab('calls')}
+            onClick={focusAndStartSimulator}
             className="rounded-full px-3 py-1 text-[11px] font-bold text-white"
             style={{ background: 'var(--brand-saffron)' }}
           >
@@ -435,6 +449,13 @@ export const VoiceAgentsPage: React.FC = () => {
           </button>
         </div>
       )}
+
+      <VcPhoneSimulator
+        selectedAgent={selectedAgent}
+        prefillName={prefillName}
+        onStartCallBridgeReady={registerSimulatorStarter}
+      />
+
       <div className="mb-6 flex flex-wrap gap-2">
         {(
           [

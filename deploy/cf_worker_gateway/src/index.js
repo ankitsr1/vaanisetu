@@ -111,7 +111,7 @@ function corsHeaders(request) {
   return {
     "Access-Control-Allow-Origin": allowOrigin,
     "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
-    "Access-Control-Allow-Headers": "Content-Type, Authorization, X-API-Key, X-VaaniSetu-Client-Id, Upgrade, Connection",
+    "Access-Control-Allow-Headers": "Content-Type, Authorization, X-API-Key, X-VaaniSetu-Client-Id, X-Demo-Pin, Upgrade, Connection",
     "Access-Control-Expose-Headers": "Server-Timing",
     "Cache-Control": "no-store, max-age=0",
     "Vary": "Origin",

@@ -5,12 +5,16 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import hmac
+import json
 import logging
 import os
 import re
 import secrets
 import threading
 import time
+import urllib.error
+import urllib.request
 from collections import OrderedDict
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -27,7 +31,10 @@ from starlette.websockets import WebSocketState
 from backend.agents.agent_store import AgentStore
 from backend.agents.compliance import (
     GuardrailsConfig,
+    check_trai_calling_window,
+    current_ist,
     evaluate_turn_guardrails,
+    is_dnd_number,
     recovery_opening_disclosure,
 )
 from backend.agents.graph_engine import AgentGraphRunner
@@ -42,6 +49,7 @@ from backend.api.ws_session import PipelineRuntime
 from backend.core.hometown_resolver import HometownResolver
 from backend.pipeline.interfaces import VADSegment
 from backend.security.guard import SecurityPolicy, SessionAdmissionGuard, SlidingWindowRateLimiter
+from backend.security.ip_stealth import sanitize_public_error, sanitize_public_payload
 
 logger = logging.getLogger(__name__)
 Provider = Literal["exotel", "plivo"]
@@ -104,6 +112,134 @@ class CarrierEvent(BaseModel):
     dtmf: dict[str, Any] = Field(default_factory=dict)
     mark: dict[str, str] = Field(default_factory=dict)
     name: str = Field(default="", max_length=80)
+
+
+class DemoRingRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    phone: str = Field(..., min_length=10, max_length=24)
+    provider: Literal["plivo", "exotel"] = "plivo"
+    agent_id: str | None = Field(default=None, min_length=2, max_length=80)
+
+
+def _normalize_e164_phone(raw: str) -> str:
+    cleaned = re.sub(r"[\s().-]+", "", (raw or "").strip())
+    if re.fullmatch(r"\d{10}", cleaned):
+        cleaned = f"+91{cleaned}"
+    elif re.fullmatch(r"91\d{10}", cleaned):
+        cleaned = f"+{cleaned}"
+    elif not cleaned.startswith("+") and re.fullmatch(r"[1-9]\d{9,14}", cleaned):
+        cleaned = f"+{cleaned}"
+    if not re.fullmatch(r"\+[1-9]\d{9,14}", cleaned):
+        return ""
+    return cleaned
+
+
+def _parse_demo_allowlist() -> list[str]:
+    raw = os.environ.get("VAANISETU_DEMO_ALLOWED_NUMBERS", "").strip()
+    if not raw:
+        return []
+    out: list[str] = []
+    for item in raw.split(","):
+        norm = _normalize_e164_phone(item)
+        if norm and norm not in out:
+            out.append(norm)
+    return out
+
+
+def _resolve_demo_carrier_creds(provider: Provider) -> dict[str, str]:
+    if provider == "plivo":
+        auth_id = os.environ.get("PLIVO_AUTH_ID", "").strip()
+        auth_token = (
+            os.environ.get("VAANISETU_PLIVO_AUTH_TOKEN")
+            or os.environ.get("PLIVO_AUTH_TOKEN")
+            or ""
+        ).strip()
+        from_num = _normalize_e164_phone(os.environ.get("PLIVO_FROM_NUMBER", ""))
+        if (
+            re.fullmatch(r"[A-Za-z0-9]{10,64}", auth_id)
+            and len(auth_token) >= 12
+            and from_num
+        ):
+            return {"auth_id": auth_id, "auth_token": auth_token, "from_number": from_num}
+        return {}
+    sid = os.environ.get("EXOTEL_ACCOUNT_SID", "").strip()
+    api_key = os.environ.get("EXOTEL_API_KEY", "").strip()
+    api_token = os.environ.get("EXOTEL_API_TOKEN", "").strip()
+    exophone = _normalize_e164_phone(os.environ.get("EXOTEL_EXOPHONE", ""))
+    subdomain = (os.environ.get("EXOTEL_SUBDOMAIN", "api.exotel.com").strip() or "api.exotel.com")
+    if subdomain not in {"api.exotel.com", "api.in.exotel.com"}:
+        return {}
+    if re.fullmatch(r"[A-Za-z0-9_-]{2,64}", sid) and api_key and api_token and exophone:
+        return {
+            "sid": sid,
+            "api_key": api_key,
+            "api_token": api_token,
+            "exophone": exophone,
+            "subdomain": subdomain,
+        }
+    return {}
+
+
+def dispatch_demo_ring_call(
+    *,
+    provider: Provider,
+    creds: dict[str, str],
+    target_e164: str,
+    https_base: str,
+) -> str:
+    """Invoke Plivo or Exotel outbound call API for a pre-verified sandbox number."""
+    if provider == "plivo":
+        url = f"https://api.plivo.com/v1/Account/{creds['auth_id']}/Call/"
+        auth_b64 = base64.b64encode(
+            f"{creds['auth_id']}:{creds['auth_token']}".encode()
+        ).decode("ascii")
+        body = json.dumps(
+            {
+                "from": creds["from_number"],
+                "to": target_e164,
+                "answer_url": f"{https_base}/api/v1/telephony/plivo/answer?codec=pcm8",
+                "answer_method": "POST",
+            }
+        ).encode("utf-8")
+        req = urllib.request.Request(
+            url,
+            data=body,
+            method="POST",
+            headers={
+                "Authorization": f"Basic {auth_b64}",
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+            },
+        )
+        with urllib.request.urlopen(req, timeout=12.0) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            parsed = json.loads(raw) if raw.strip() else {}
+            return str(parsed.get("request_uuid") or parsed.get("api_id") or secrets.token_hex(8))
+
+    url = f"https://{creds['subdomain']}/v1/Accounts/{creds['sid']}/Calls/connect.json"
+    auth_b64 = base64.b64encode(f"{creds['api_key']}:{creds['api_token']}".encode()).decode("ascii")
+    app_url = os.environ.get("EXOTEL_APP_URL", "").strip() or (
+        f"{https_base}/api/v1/telephony/exotel/wss-url"
+    )
+    form_body = urlencode(
+        {"From": target_e164, "CallerId": creds["exophone"], "Url": app_url}
+    ).encode("utf-8")
+    req = urllib.request.Request(
+        url,
+        data=form_body,
+        method="POST",
+        headers={
+            "Authorization": f"Basic {auth_b64}",
+            "Content-Type": "application/x-www-form-urlencoded",
+            "Accept": "application/json",
+        },
+    )
+    with urllib.request.urlopen(req, timeout=12.0) as resp:
+        raw = resp.read().decode("utf-8", errors="replace")
+        parsed = json.loads(raw) if raw.strip() else {}
+        call_info = parsed.get("Call") if isinstance(parsed.get("Call"), dict) else {}
+        return str(call_info.get("Sid") or secrets.token_hex(8))
 
 
 @dataclass(frozen=True, slots=True)
@@ -386,6 +522,9 @@ def create_telephony_ws_router(
 ) -> APIRouter:
     router = APIRouter(prefix="/telephony", tags=["telephony-bridge"])
     limit = SlidingWindowRateLimiter(max_requests=60, window_seconds=60)
+    demo_ring_global_rl = SlidingWindowRateLimiter(max_requests=3, window_seconds=3600)
+    demo_ring_ip_rl = SlidingWindowRateLimiter(max_requests=3, window_seconds=3600)
+    demo_auth_rl = SlidingWindowRateLimiter(max_requests=30, window_seconds=3600)
     guard = SessionAdmissionGuard(max_sessions=16, max_per_ip=4)
     security = security or SecurityPolicy()
     semaphore = semaphore or asyncio.Semaphore(1)
@@ -512,6 +651,113 @@ def create_telephony_ws_router(
             tostring(response, encoding="utf-8"),
             media_type="application/xml",
             headers={"Cache-Control": "no-store"},
+        )
+
+    @router.post("/demo-ring")
+    async def demo_ring(request: Request, payload: DemoRingRequest) -> dict[str, Any]:
+        client_ip = security.enforce_http_guard(request)
+        if not demo_auth_rl.allow(client_ip):
+            raise HTTPException(429, "Too many sandbox verification attempts")
+
+        expected_pin = os.environ.get("VAANISETU_DEMO_CALL_PIN", "").strip()
+        if len(expected_pin) < 8:
+            raise HTTPException(403, "Sandbox demo-ring is disabled")
+
+        allowed_numbers = _parse_demo_allowlist()
+        if not allowed_numbers:
+            raise HTTPException(403, "Sandbox demo-ring allowlist is not configured")
+
+        creds = _resolve_demo_carrier_creds(payload.provider)
+        if not creds:
+            raise HTTPException(403, "Carrier sandbox credentials are not configured")
+
+        supplied_pin = request.headers.get("X-Demo-Pin", "").strip()
+        if not supplied_pin or not hmac.compare_digest(
+            supplied_pin.encode("utf-8"), expected_pin.encode("utf-8")
+        ):
+            raise HTTPException(403, "Invalid or missing demo PIN")
+
+        target_e164 = _normalize_e164_phone(payload.phone)
+        if not target_e164 or not any(
+            hmac.compare_digest(target_e164, allowed) for allowed in allowed_numbers
+        ):
+            raise HTTPException(403, "Phone number is not in the sandbox allowlist")
+
+        resolved_agent_id = (
+            payload.agent_id
+            or os.environ.get("VAANISETU_TELEPHONY_AGENT_ID", "agent_bfsi_trai").strip()
+        )
+        if not re.fullmatch(r"[A-Za-z0-9_-]{2,80}", resolved_agent_id):
+            raise HTTPException(400, "Invalid carrier agent identifier")
+
+        config = GuardrailsConfig()
+        if agents is not None:
+            try:
+                agent = await asyncio.to_thread(agents.get_agent, resolved_agent_id)
+            except KeyError as exc:
+                raise HTTPException(404, f"Unknown agent {resolved_agent_id}") from exc
+            config = GuardrailsConfig.model_validate(agent.get("guardrails") or {})
+
+        dnd_blocked, dnd_reason = is_dnd_number(target_e164)
+        if dnd_blocked:
+            raise HTTPException(403, sanitize_public_error(dnd_reason, "Blocked by DND check"))
+
+        if (
+            campaigns is not None
+            and (campaigns._contact_key or campaigns._recovery_store.is_memory)
+            and campaigns._recovery_store.has_telephony_opt_out(
+                campaigns._borrower_key(target_e164)
+            )
+        ):
+            raise HTTPException(403, "Contact opted out of calls via DND")
+
+        now_ist = current_ist()
+        if config.compliance_mode == "rbi_recovery_2027":
+            minute = now_ist.hour * 60 + now_ist.minute
+            if not (480 <= minute < 1140):
+                raise HTTPException(
+                    403, "Blocked outside RBI recovery calling window (08:00-19:00 IST)"
+                )
+        elif config.trai_dnd_enabled:
+            win_ok, win_reason = check_trai_calling_window(
+                now_ist,
+                start_hour=config.calling_window_start_ist,
+                end_hour=config.calling_window_end_ist,
+            )
+            if not win_ok:
+                raise HTTPException(403, sanitize_public_error(win_reason))
+
+        if not demo_ring_global_rl.allow("global") or not demo_ring_ip_rl.allow(client_ip):
+            raise HTTPException(429, "Sandbox demo ring rate limit exceeded (max 3 per hour)")
+
+        https_base = "https" + _public_base()[3:]
+        try:
+            call_uuid = await asyncio.to_thread(
+                dispatch_demo_ring_call,
+                provider=payload.provider,
+                creds=creds,
+                target_e164=target_e164,
+                https_base=https_base,
+            )
+        except urllib.error.HTTPError as exc:
+            raise HTTPException(
+                502, sanitize_public_error(f"Carrier sandbox rejected call ({exc.code})")
+            ) from exc
+        except (OSError, ValueError, json.JSONDecodeError) as exc:
+            raise HTTPException(
+                502, sanitize_public_error(exc, "Carrier sandbox call failed")
+            ) from exc
+
+        return sanitize_public_payload(
+            {
+                "status": "ringing",
+                "provider": payload.provider,
+                "call_id": call_uuid,
+                "recipient_masked": f"***{target_e164[-4:]}",
+                "agent_id": resolved_agent_id,
+                "compliance_mode": config.compliance_mode,
+                "bytes_stored_on_disk": 0,
+            }
         )
 
     @router.websocket("/ws/{provider}")
