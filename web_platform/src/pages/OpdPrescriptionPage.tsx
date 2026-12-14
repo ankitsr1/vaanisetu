@@ -60,6 +60,7 @@ export function OpdPrescriptionPage() {
   const zoom = useRef<HTMLDialogElement>(null);
   const [sample, setSample] = useState(false);
   const [busy, setBusy] = useState(false);
+  const canScan = backendStatus === 'live' && !busy;
   const [speaking, setSpeaking] = useState(false);
   const [reviewOnly, setReviewOnly] = useState(false);
   const [error, setError] = useState('');
@@ -255,15 +256,15 @@ export function OpdPrescriptionPage() {
             Photograph the entire page in even light. Compare the scan with the handwriting and correct unclear lines before exporting.
           </p>
           <div className="flex flex-wrap gap-2">
-            <label className={primary + ' cursor-pointer focus-within:ring-2'}>
+            <label className={primary + (canScan ? ' cursor-pointer focus-within:ring-2' : ' cursor-not-allowed opacity-60')}>
               <FileImage className="h-4 w-4" aria-hidden="true" /> Upload complete sheet
-              <input className="sr-only" aria-label="Upload complete prescription sheet" type="file" accept={SUPPORTED_IMAGES.join(',')} onChange={(event) => {
+              <input className="sr-only" disabled={!canScan} aria-label="Upload complete prescription sheet" type="file" accept={SUPPORTED_IMAGES.join(',')} onChange={(event) => {
                 const file = event.currentTarget.files?.[0];
                 event.currentTarget.value = '';
                 if (file) void scan(file);
               }} />
             </label>
-            <button type="button" className={secondary} disabled={busy || backendStatus === 'preview'} onClick={() => void scan('sample')}>Scan 20 DPI sample</button>
+            <button type="button" className={secondary} disabled={!canScan} onClick={() => void scan('sample')}>Scan 20 DPI sample</button>
             <button type="button" className={secondary} onClick={() => {
               abortRef.current?.abort();
               stopSpeech();
@@ -274,10 +275,13 @@ export function OpdPrescriptionPage() {
               setSample(true);
             }}>Show sample results</button>
           </div>
+          {backendStatus !== 'live' && <p className="mt-3 text-sm" role="status">
+            {backendStatus === 'connecting' ? 'Connecting to the scanner…' : 'Scanner offline. You can still open the sample results.'}
+          </p>}
           <details className="opd-examples">
             <summary>Try another fictional sheet</summary>
             <div>{(['OPD pad', 'Negative emergency card'] as const).map(kind =>
-              <button type="button" className={secondary} disabled={busy || backendStatus === 'preview'}
+              <button type="button" className={secondary} disabled={!canScan}
                 key={kind} onClick={() => void openDemo(kind)}>{kind}</button>)}</div>
           </details>
           <label className="mt-4 flex items-center gap-2 text-sm"><input type="checkbox" checked={deepRead} disabled={busy} onChange={event => setDeepRead(event.target.checked)} /> Compare handwriting with catalog options (slower)</label>

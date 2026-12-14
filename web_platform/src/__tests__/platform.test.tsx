@@ -42,6 +42,18 @@ function renderAt(path: string) {
 }
 
 describe('VaaniSetu Flagship Multi-Page Web Platform (v2.2.0-web)', () => {
+  it('keeps OPD scanning disabled until the upload destination is ready', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(() => new Promise<Response>(() => undefined));
+    const { unmount } = renderAt('/products/opd-prescription');
+    try {
+      expect(await screen.findByLabelText('Upload complete prescription sheet')).toBeDisabled();
+      expect(screen.getByRole('button', { name: 'Scan 20 DPI sample' })).toBeDisabled();
+      expect(screen.getByRole('button', { name: 'Show sample results' })).toBeEnabled();
+    } finally {
+      unmount();
+      fetchSpy.mockRestore();
+    }
+  });
   it('renders the full-page OPD demo with review fields and audio action', async () => {
     renderAt('/products/opd-prescription');
     expect(await screen.findByText(/Full-Page Mode.*No Cropping/i)).toBeInTheDocument();
@@ -81,6 +93,7 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.2.0-web)', () => {
     });
     try {
       const input = await screen.findByLabelText('Upload complete prescription sheet');
+      await waitFor(() => expect(input).toBeEnabled());
       fireEvent.change(input, { target: { files: [new File(['image'], 'my-sheet.jpg', { type: 'image/jpeg' })] } });
       expect(screen.getByRole('img', { name: 'Uploaded full sheet' })).toHaveAttribute('src', 'blob:uploaded-opd');
       expect(screen.getByText('my-sheet.jpg')).toBeInTheDocument();
