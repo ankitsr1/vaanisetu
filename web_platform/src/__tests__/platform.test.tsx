@@ -2237,6 +2237,12 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.2.0-web)', () => {
       expect(screen.getByTestId('desk-transcript-feed').textContent).toContain('Token OPD-42');
       expect(screen.getByTestId('desk-call-status-pill').textContent).toBe('Connected');
     });
+    // Ending call immediately generates structured Post-Call Resolution Summary card
+    fireEvent.click(screen.getByTestId('desk-call-toggle-btn'));
+    const sumCard = await screen.findByTestId('desk-call-summary-card');
+    expect(sumCard.textContent).toContain('Appointment Confirmed (OPD-42)');
+    expect(sumCard.textContent).toContain('Zero Disk Audio');
+    expect(sumCard.textContent).not.toContain('9899346183');
     unmount();
     expect(errSpy).not.toHaveBeenCalled();
     errSpy.mockRestore();

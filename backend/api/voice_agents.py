@@ -27,8 +27,11 @@ from backend.agents.compliance import (
 from backend.agents.graph_engine import AgentGraphRunner, validate_agent_graph
 from backend.agents.live_call_orchestrator import (
     CallSessionState,
+    build_post_call_summary,
     get_domain_kb_for_agent,
+    normalize_text_for_tts,
     resolve_customer_query,
+    resolve_opening_disclosure,
 )
 from backend.agents.monitoring_and_workflows import AgentMonitoringService, classify_short_reply
 from backend.agents.telephony import CampaignManager, list_telephony_providers
@@ -345,6 +348,42 @@ def create_voice_agents_router(
         domain_kb = get_domain_kb_for_agent(agent_id)
         session_state = CallSessionState(agent_id=agent_id)
         logger = logging.getLogger(__name__)
+        ws_call_started_mono = time.monotonic()
+        browser_queries: list[str] = []
+        browser_actions: list[str] = []
+        browser_latencies_ms: list[float] = []
+        browser_outcome = "completed"
+        browser_transfer_reason = ""
+        summary_emitted = False
+
+        def _build_browser_summary() -> dict[str, Any]:
+            return build_post_call_summary(
+                call_id=execution_id,
+                provider="browser_webrtc_ws",
+                direction="browser",
+                masked_phone="Browser Mic · Verified",
+                agent_id=agent_id,
+                duration_sec=time.monotonic() - ws_call_started_mono,
+                turn_count=max(1, len(transcript_log) // 2),
+                outcome_status=browser_outcome,
+                session_state=session_state,
+                caller_queries=browser_queries,
+                agent_actions=browser_actions,
+                turn_latencies_ms=browser_latencies_ms,
+                transfer_reason=browser_transfer_reason,
+            )
+
+        async def _emit_browser_summary() -> None:
+            nonlocal summary_emitted
+            if summary_emitted:
+                return
+            summary_emitted = True
+            try:
+                await websocket.send_text(
+                    json.dumps(_build_browser_summary(), ensure_ascii=False)
+                )
+            except Exception:  # noqa: BLE001
+                return
 
         def _trigger_call_barge_in() -> None:
             with cancel_lock:
@@ -391,7 +430,10 @@ def create_voice_agents_router(
 
         async def _send_agent_step(user_text: str, *, asr_ms: float = 0.0) -> None:
             nonlocal active_cancel, active_tts_task, call_completed, unresolved_turns
+            nonlocal browser_outcome, browser_transfer_reason
             bounded_user = (user_text or "").strip()[:MAX_CALL_USER_TEXT_CHARS]
+            if bounded_user:
+                browser_queries.append(bounded_user)
             cancel_ev = threading.Event()
             with cancel_lock:
                 if active_cancel is not None:
@@ -434,11 +476,15 @@ def create_voice_agents_router(
                 should_end = decision.action in {"transfer_human", "dnd_opt_out"}
                 turn_count = len(transcript_log) + 1
                 if decision.action == "transfer_human":
+                    browser_outcome = "escalated_to_human"
+                    browser_transfer_reason = decision.transfer_reason or "auto_transfer"
                     handoff_summary = {
                         "reason": decision.transfer_reason or "auto_transfer",
                         "last_caller_query": bounded_user[:160],
                         "unresolved_turns": unresolved_turns,
                     }
+                elif decision.action == "dnd_opt_out":
+                    browser_outcome = "dnd_opted_out"
 
             call_completed = should_end
             safe_reply, violations = evaluate_turn_guardrails(
@@ -449,18 +495,24 @@ def create_voice_agents_router(
 
             mt_ms = 0.0
             final_reply = safe_reply
-            if tgt.code != "en" and source_tag == "graph_entry":
-                en_lang = resolver.get_language("en")
-                final_reply, mt_ms = await asyncio.to_thread(
-                    gateway.translate_text,
-                    safe_reply,
-                    src_flores=en_lang.flores_code,
-                    tgt_flores=tgt.flores_code,
-                )
+            if source_tag == "graph_entry":
+                native_hi = resolve_opening_disclosure(agent_id, safe_reply, tgt.code)
+                if native_hi != safe_reply:
+                    final_reply = native_hi
+                elif tgt.code != "en":
+                    en_lang = resolver.get_language("en")
+                    final_reply, mt_ms = await asyncio.to_thread(
+                        gateway.translate_text,
+                        safe_reply,
+                        src_flores=en_lang.flores_code,
+                        tgt_flores=tgt.flores_code,
+                    )
             if not bounded_user and final_reply:
                 session_state.append_history("assistant", final_reply)
             tts_ttfa_est = round(max(1.0, mt_ms + orchestrator_ms * 0.4), 2)
             total_turn_est = round(asr_ms + orchestrator_ms + mt_ms + tts_ttfa_est, 2)
+            browser_actions.append(source_tag)
+            browser_latencies_ms.append(total_turn_est)
             waterfall = {
                 "vad_ms": 12.0,
                 "asr_ms": round(asr_ms, 2),
@@ -497,6 +549,7 @@ def create_voice_agents_router(
                         "tool_result": tool_result,
                         "guardrail_violations": violations,
                         "should_end": should_end,
+                        "call_summary": _build_browser_summary() if should_end else None,
                         "sample_rate": default_sr,
                         "waterfall_ms": waterfall,
                     },
@@ -527,7 +580,8 @@ def create_voice_agents_router(
                     csat_impact="-0.5 CSAT",
                 )
             if final_reply.strip():
-                coro = _stream_tts_background(final_reply, cancel_ev)
+                spoken_reply = normalize_text_for_tts(final_reply, tgt.code) or final_reply
+                coro = _stream_tts_background(spoken_reply, cancel_ev)
                 active_tts_task = asyncio.create_task(coro)
 
         await websocket.send_text(
@@ -586,6 +640,8 @@ def create_voice_agents_router(
                     elif kind == "dtmf":
                         digit = str(cmd.get("digit", "")).strip()[:4]
                         if digit == "0":
+                            browser_outcome = "escalated_to_human"
+                            browser_transfer_reason = "dtmf_0_transfer"
                             _trigger_call_barge_in()
                             if active_tts_task is not None and not active_tts_task.done():
                                 active_tts_task.cancel()
@@ -601,6 +657,7 @@ def create_voice_agents_router(
                                 )
                             )
                         elif digit == "9":
+                            browser_outcome = "dnd_opted_out"
                             _trigger_call_barge_in()
                             if active_tts_task is not None and not active_tts_task.done():
                                 active_tts_task.cancel()
@@ -633,6 +690,7 @@ def create_voice_agents_router(
                         )
                     elif kind == "hangup":
                         _trigger_call_barge_in()
+                        await _emit_browser_summary()
                         break
                     continue
                 audio_bytes = msg.get("bytes")

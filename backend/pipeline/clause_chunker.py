@@ -7,7 +7,7 @@ import re
 # Sentence & clause punctuation across Devanagari/Indic (। ॥ |), Ol Chiki (᱾),
 # Perso-Arabic/Urdu (۔ ؟ ،), and Latin (. ! ? , ; :).
 _SPLIT_RE = re.compile(
-    r"(?<!\d)(?:[।॥|᱾۔؟!?;]+|(?<!\bDr)(?<!\bMr)(?<!\bMs)\.(?!\d)|[,،])(?:\s+|$)"
+    r"(?<!\d)(?:[।॥|᱾۔؟!?;]+|(?<!\bDr)(?<!\bMr)(?<!\bMs)(?<!डॉ)\.(?!\d)|[,،])(?:\s+|$)"
 )
 
 

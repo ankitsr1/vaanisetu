@@ -35,7 +35,7 @@ export interface PcmPlaybackState {
   activeSources: Set<AudioBufferSourceNode>;
 }
 
-function createSoftClipCurve(drive = 1.6, samples = 1024): Float32Array<ArrayBuffer> {
+function createSoftClipCurve(drive = 1.06, samples = 1024): Float32Array<ArrayBuffer> {
   const curve = new Float32Array(new ArrayBuffer(samples * 4));
   const norm = Math.tanh(drive) || 1;
   for (let i = 0; i < samples; i++) {
@@ -269,7 +269,9 @@ export function enqueuePcm16ToDestination(
   state: PcmPlaybackState,
   onEnded?: () => void,
 ): void {
-  const int16 = new Int16Array(bytes);
+  const evenBytes = bytes.byteLength - (bytes.byteLength % 2);
+  if (evenBytes <= 0) return;
+  const int16 = new Int16Array(bytes, 0, evenBytes / 2);
   if (int16.length === 0) return;
   if (audioCtx.state === 'suspended' && typeof audioCtx.resume === 'function') {
     void Promise.resolve(audioCtx.resume()).catch(() => undefined);
@@ -279,10 +281,16 @@ export function enqueuePcm16ToDestination(
   for (let i = 0; i < int16.length; i++) {
     channel[i] = int16[i] / 32768;
   }
+  const fadeSamples = Math.min(48, Math.floor(int16.length / 8));
+  for (let i = 0; i < fadeSamples; i++) {
+    const ramp = i / fadeSamples;
+    channel[i] *= ramp;
+    channel[int16.length - 1 - i] *= ramp;
+  }
   const src = audioCtx.createBufferSource();
   src.buffer = buffer;
   src.connect(destination);
-  const startAt = Math.max(audioCtx.currentTime + 0.01, state.nextPlayTime);
+  const startAt = Math.max(audioCtx.currentTime + 0.005, state.nextPlayTime);
   state.nextPlayTime = startAt + buffer.duration;
   state.activeSources.add(src);
   src.onended = () => {

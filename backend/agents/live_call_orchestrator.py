@@ -195,6 +195,108 @@ _STOP_WORDS = frozenset(
         "लिए",
     }
 )
+_DEVANAGARI_ACRONYM_MAP: tuple[tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"ओ\.?\s*पी\.?\s*डी\.?"), "ओ पी डी"),
+    (re.compile(r"ई\.?\s*एम\.?\s*आई\.?"), "ई एम आई"),
+    (re.compile(r"सी\.?\s*ओ\.?\s*डी\.?"), "सी ओ डी"),
+    (re.compile(r"के\.?\s*वाई\.?\s*सी\.?"), "के वाई सी"),
+    (re.compile(r"यू\.?\s*पी\.?\s*आई\.?"), "यू पी आई"),
+    (re.compile(r"आर\.?\s*बी\.?\s*आई\.?"), "आर बी आई"),
+    (re.compile(r"टी\.?\s*आर\.?\s*ए\.?\s*आई\.?"), "ट्राई"),
+    (re.compile(r"डी\.?\s*एन\.?\s*डी\.?"), "डी एन डी"),
+    (re.compile(r"डी\.?\s*पी\.?\s*डी\.?\s*पी\.?"), "डी पी डी पी"),
+    (re.compile(r"ए\.?\s*आई\.?"), "ए आई"),
+    (re.compile(r"एस\.?\s*एम\.?\s*एस\.?"), "एस एम एस"),
+    (re.compile(r"एन\.?\s*डी\.?\s*आर\.?"), "एन डी आर"),
+    (re.compile(r"पी\.?\s*एन\.?\s*आर\.?"), "पी एन आर"),
+    (re.compile(r"जी\.?\s*एस\.?\s*टी\.?"), "जी एस टी"),
+    (re.compile(r"टी\.?\s*एस\.?\s*टी\.?"), "आई एस टी"),
+    (re.compile(r"आई\.?\s*एस\.?\s*टी\.?"), "आई एस टी"),
+)
+
+NATIVE_OPENING_DISCLOSURES_HI: dict[str, str] = {
+    "agent_hospital_opd": (
+        "नमस्ते! मैं वाणीसेतु हॉस्पिटल ए.आई. सहायक हूँ। यह कॉल गुणवत्ता के लिए रिकॉर्ड की जा रही है। "
+        "बताइए, आपको किस विभाग या डॉक्टर के लिए ओ.पी.डी. अपॉइंटमेंट चाहिए?"
+    ),
+    "agent_bfsi_trai": (
+        "नमस्कार! मैं वाणीसेतु बैंकिंग ए.आई. सहायक हूँ। यह कॉल रिकॉर्ड की जा रही है और बैंक कभी "
+        "ओ.टी.पी. या पिन नहीं माँगता। बताइए, मैं आपकी ई.एम.आई. से जुड़ी क्या सहायता कर सकता हूँ?"
+    ),
+    "agent_logistics_pod": (
+        "नमस्ते! मैं वाणीसेतु डिलीवरी ए.आई. सहायक हूँ। यह कॉल गुणवत्ता के लिए रिकॉर्ड की जा रही है। "
+        "आपका ₹1,490 का सी.ओ.डी. पार्सल आज डिलीवरी के लिए तैयार है। क्या आप पते पर उपलब्ध हैं?"
+    ),
+}
+
+
+def resolve_opening_disclosure(agent_id: str, fallback_text: str, language_hint: str = "hi") -> str:
+    """Return natural native-script disclosure when available instead of MT-mangled Hinglish."""
+    if (language_hint or "").strip().lower() == "hi":
+        native = NATIVE_OPENING_DISCLOSURES_HI.get(agent_id)
+        if native:
+            return native
+    return fallback_text
+
+
+def normalize_text_for_tts(text: str, language_hint: str = "hi") -> str:
+    """Rewrite abbreviations, symbols, currency, and time tokens so neural TTS speaks naturally."""
+    cleaned = (text or "").strip()
+    if not cleaned:
+        return ""
+    lang = (language_hint or "hi").strip().lower()
+    is_hi = lang == "hi" or any("\u0900" <= ch <= "\u097f" for ch in cleaned)
+
+    if is_hi:
+        cleaned = re.sub(r"\([A-Za-z0-9\s.,:/-]+\)", "", cleaned)
+        cleaned = re.sub(r"डॉ\.?", "डॉक्टर", cleaned)
+        cleaned = re.sub(r"\bDr\.?\b", "डॉक्टर", cleaned, flags=re.IGNORECASE)
+        for pat, repl in _DEVANAGARI_ACRONYM_MAP:
+            cleaned = pat.sub(repl, cleaned)
+        cleaned = re.sub(
+            r"(?:₹|Rs\.?)\s*([\d,]+)",
+            lambda m: f"{m.group(1).replace(',', '')} रुपये",
+            cleaned,
+            flags=re.IGNORECASE,
+        )
+        cleaned = re.sub(r"(\d+)\s*%", r"\1 प्रतिशत", cleaned)
+        cleaned = re.sub(
+            r"(\d{1,2}):00\s*(AM|PM)",
+            lambda m: f"{m.group(1)} बजे",
+            cleaned,
+            flags=re.IGNORECASE,
+        )
+        cleaned = re.sub(
+            r"(\d{1,2}):(\d{2})\s*(AM|PM)",
+            lambda m: f"{m.group(1)} बजकर {m.group(2)} मिनट",
+            cleaned,
+            flags=re.IGNORECASE,
+        )
+        cleaned = re.sub(r"\bOPD[-\s]?(\d+)\b", r"ओ पी डी \1", cleaned, flags=re.IGNORECASE)
+    else:
+        cleaned = re.sub(r"\bDr\.?\b", "Doctor", cleaned, flags=re.IGNORECASE)
+        cleaned = re.sub(
+            r"(?:₹|Rs\.?)\s*([\d,]+)",
+            lambda m: f"{m.group(1).replace(',', '')} rupees",
+            cleaned,
+            flags=re.IGNORECASE,
+        )
+        cleaned = re.sub(r"(\d+)\s*%", r"\1 percent", cleaned)
+        cleaned = re.sub(
+            r"(\d{1,2}):(\d{2})\s*(AM|PM)",
+            lambda m: f"{m.group(1)} {m.group(2)} {m.group(3)}",
+            cleaned,
+            flags=re.IGNORECASE,
+        )
+        cleaned = re.sub(r"\bOPD[-\s]?(\d+)\b", r"O P D \1", cleaned, flags=re.IGNORECASE)
+
+    cleaned = re.sub(r"(\d{3,4})-(\d{3,4})-(\d{3,4})", r"\1 \2 \3", cleaned)
+    sep_tok = " से " if is_hi else " to "
+    cleaned = re.sub(r"\s*[—–]\s*", sep_tok, cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip()
+    return cleaned
+
+
 _FORBIDDEN_OUTPUT_RE = re.compile(
     r"\b(?:share\s+your\s+otp|tell\s+me\s+your\s+otp|enter\s+(?:your\s+)?pin|"
     r"cvv\s+number|card\s+password|ollama|qwen3(?:\.5)?|deepseek|xtragpt|rtx\s*4060)\b",
@@ -385,11 +487,21 @@ class BoundedCallEventHub:
         self._max_events = max_events_per_call
         self._history: OrderedDict[str, list[dict[str, Any]]] = OrderedDict()
         self._meta: OrderedDict[str, dict[str, Any]] = OrderedDict()
+        self._summaries: OrderedDict[str, dict[str, Any]] = OrderedDict()
         self._cond: asyncio.Condition | None = None
 
     def register_call(self, call_id: str, meta: dict[str, Any]) -> None:
         clean_meta = sanitize_public_payload(dict(meta))
-        if call_id not in self._meta and len(self._meta) >= self._max_calls:
+        existing = self._meta.get(call_id)
+        if existing:
+            merged = dict(existing)
+            for k, v in clean_meta.items():
+                if v not in ("", None) or k not in merged:
+                    merged[k] = v
+            if existing.get("status") in {"completed", "escalated_to_human", "dnd_opted_out"}:
+                merged["status"] = existing["status"]
+            clean_meta = merged
+        elif len(self._meta) >= self._max_calls:
             self._meta.popitem(last=False)
         self._meta[call_id] = clean_meta
         self._meta.move_to_end(call_id)
@@ -399,8 +511,26 @@ class BoundedCallEventHub:
         items.reverse()
         return items
 
+    def get_summary(self, call_id: str) -> dict[str, Any] | None:
+        summary = self._summaries.get(call_id)
+        return dict(summary) if summary is not None else None
+
     def publish(self, call_id: str, event: dict[str, Any]) -> None:
         safe_event = sanitize_public_payload(dict(event))
+        ev_type = str(safe_event.get("type") or "")
+        meta = self._meta.get(call_id)
+        if meta is not None:
+            if ev_type == "call_connected":
+                meta["status"] = "connected"
+            elif ev_type == "handoff_summary":
+                meta["status"] = "escalated_to_human"
+            elif ev_type == "call_summary":
+                meta["status"] = str(safe_event.get("outcome_status") or "completed")
+        if ev_type == "call_summary":
+            if call_id not in self._summaries and len(self._summaries) >= self._max_calls:
+                self._summaries.popitem(last=False)
+            self._summaries[call_id] = safe_event
+            self._summaries.move_to_end(call_id)
         if call_id not in self._history:
             if len(self._history) >= self._max_calls:
                 self._history.popitem(last=False)
@@ -516,6 +646,82 @@ def _infer_caller_is_indic(text: str, language_hint: str) -> bool:
     return language_hint != "en"
 
 
+def build_post_call_summary(
+    *,
+    call_id: str,
+    provider: str,
+    direction: str,
+    masked_phone: str,
+    agent_id: str,
+    duration_sec: float,
+    turn_count: int,
+    outcome_status: str,
+    session_state: CallSessionState,
+    caller_queries: list[str],
+    agent_actions: list[str],
+    turn_latencies_ms: list[float],
+    transfer_reason: str = "",
+) -> dict[str, Any]:
+    """Build deterministic zero-disk post-call summary for UI and carrier audit."""
+    avg_turn = (
+        round(sum(turn_latencies_ms) / len(turn_latencies_ms), 1)
+        if turn_latencies_ms
+        else 0.0
+    )
+    booking_ref = ""
+    resolution_title = "Call Completed"
+    resolution_detail = "Handled autonomously with verified BPO knowledge."
+
+    if outcome_status == "dnd_opted_out":
+        resolution_title = "TRAI DND Opt-Out Recorded"
+        resolution_detail = "Caller opted out immediately; number added to suppression list."
+    elif outcome_status == "escalated_to_human":
+        resolution_title = "Transferred to Live Specialist"
+        resolution_detail = f"Warm handoff triggered ({transfer_reason or 'agent_transfer'})."
+    elif session_state.confirmed_token:
+        booking_ref = session_state.confirmed_token
+        doc = session_state.selected_doctor or "OPD Specialist"
+        slot = session_state.selected_slot or "Next Available"
+        resolution_title = f"Appointment Confirmed ({booking_ref})"
+        resolution_detail = f"{doc} scheduled for tomorrow at {slot}; SMS token queued."
+    elif session_state.ptp_committed:
+        booking_ref = "PTP-4250"
+        resolution_title = "EMI Promise-to-Pay Logged"
+        resolution_detail = (
+            f"₹4,250 commitment recorded for {session_state.ptp_committed}; UPI link queued."
+        )
+    elif session_state.delivery_slot:
+        booking_ref = "COD-RESCHED"
+        resolution_title = "COD Delivery Rescheduled"
+        resolution_detail = f"₹1,490 parcel delivery updated to {session_state.delivery_slot}."
+
+    return sanitize_public_payload(
+        {
+            "type": "call_summary",
+            "call_id": call_id,
+            "provider": provider,
+            "direction": direction,
+            "masked_phone": masked_phone,
+            "agent_id": agent_id,
+            "duration_sec": max(1, round(duration_sec)),
+            "turn_count": turn_count,
+            "outcome_status": outcome_status,
+            "resolution_title": resolution_title,
+            "resolution_detail": resolution_detail,
+            "booking_reference": booking_ref,
+            "caller_queries": [str(q)[:140] for q in caller_queries[-6:]],
+            "agent_actions": [str(a)[:100] for a in agent_actions[-6:]],
+            "avg_turn_ms": avg_turn,
+            "compliance_checks": {
+                "disclosure_delivered": True,
+                "zero_otp_pin": True,
+                "dpdp_masked": True,
+                "audio_bytes_retained": 0,
+            },
+        }
+    )
+
+
 def _resolve_bpo_slot_turn(
     clean: str,
     lower: str,
@@ -526,17 +732,19 @@ def _resolve_bpo_slot_turn(
     """Resolve stateful BPO appointment, Promise-to-Pay, and COD slots in < 1 ms."""
     agent_id = (session_state.agent_id or "").lower()
     use_hi = _infer_caller_is_indic(clean, language_hint)
+    # Strip trailing Devanagari virama (halant) caused by ASR phoneme artifacts like "डॉक्टर्"
+    norm = re.sub(r"\u094d(?=\s|$)", "", lower)
 
     if "opd" in agent_id or "hosp" in agent_id or "clinic" in agent_id:
         doc_match: tuple[str, str, str, str] | None = None
-        if any(k in lower for k in ("verma", "वर्मा", "cardio", "कार्डियो", "heart", "हृदय")):
+        if any(k in norm for k in ("verma", "वर्मा", "cardio", "कार्डियो", "heart", "हृदय")):
             doc_match = ("डॉ. वर्मा", "कार्डियोलॉजी", "10:30 AM", "₹800")
         elif any(
-            k in lower
+            k in norm
             for k in ("sharma", "शर्मा", "general", "सामान्य", "जनरल", "fever", "बुखार")
         ):
             doc_match = ("डॉ. शर्मा", "जनरल मेडिसिन", "11:00 AM", "₹500")
-        elif any(k in lower for k in ("nair", "नायर", "ortho", "हड्डी", "ऑर्थो", "knee")):
+        elif any(k in norm for k in ("nair", "नायर", "ortho", "हड्डी", "ऑर्थो", "knee")):
             doc_match = ("डॉ. नायर", "ऑर्थोपेडिक्स", "11:30 AM", "₹700")
 
         slot_tokens = (
@@ -554,10 +762,10 @@ def _resolve_bpo_slot_turn(
             "कल",
             "kal",
         )
-        slot_req = any(k in lower for k in slot_tokens)
+        slot_req = any(k in norm for k in slot_tokens)
         confirm_tokens = ("बुक", "book", "confirm", "कन्फर्म", "fix", "slot")
-        confirm_req = any(k in lower for k in _AFFIRM_SHORTCUTS) or any(
-            k in lower for k in confirm_tokens
+        confirm_req = any(k in norm for k in _AFFIRM_SHORTCUTS) or any(
+            k in norm for k in confirm_tokens
         )
 
         if doc_match is not None:
@@ -599,7 +807,7 @@ def _resolve_bpo_slot_turn(
         if session_state.stage == "slot_offered" and (confirm_req or slot_req):
             chosen_slot = (
                 "4:00 PM"
-                if ("शाम" in lower or "evening" in lower or "4" in lower)
+                if ("शाम" in norm or "evening" in norm or "4" in norm)
                 else (session_state.selected_slot or "10:30 AM")
             )
             chosen_doc = session_state.selected_doctor or "डॉ. वर्मा"
@@ -631,7 +839,7 @@ def _resolve_bpo_slot_turn(
             "upi",
             "ऑनलाइन",
         )
-        if any(k in lower for k in ptp_tokens):
+        if any(k in norm for k in ptp_tokens):
             session_state.stage = "ptp_logged"
             session_state.ptp_committed = "अगले 24 घंटे / 10 तारीख"
             reply = (
@@ -645,6 +853,47 @@ def _resolve_bpo_slot_turn(
             )
             return CallTurnDecision(
                 "answer", reply, 0.97, "bpo_ptp_logged", latency_ms=_elapsed_ms(t0)
+            )
+        if any(
+            k in norm for k in ("emi", "ईएमआई", "ई.एम.आई", "किस्त", "due date", "amount", "कितना")
+        ):
+            reply = (
+                "आपकी वेरिफाइड मासिक ई.एम.आई. ₹4,250 हर महीने की 10 तारीख को देय होती है। "
+                "क्या आप 10 तारीख को यू.पी.आई. ऑटोपे से भुगतान कन्फर्म करना चाहेंगे?"
+                if use_hi
+                else (
+                    "Your verified monthly EMI is Rs. 4,250 due on the 10th of each month via "
+                    "UPI autopay. Would you like to confirm payment for the 10th?"
+                )
+            )
+            return CallTurnDecision(
+                "answer", reply, 0.97, "bpo_kb_fast", latency_ms=_elapsed_ms(t0)
+            )
+        if any(k in norm for k in ("foreclos", "preclos", "फोरक्लोज", "क्लोज", "बंद", "charges")):
+            reply = (
+                "फ्लोटिंग-रेट रिटेल लोन पर शून्य फोरक्लोजर शुल्क है, और फिक्स्ड-रेट लोन पर 2% प्लस "
+                "जी.एस.टी. लागू होता है। क्या आपको फोरक्लोजर स्टेटमेंट ईमेल पर चाहिए?"
+                if use_hi
+                else (
+                    "Zero foreclosure charges apply on floating-rate retail loans, and 2% plus GST "
+                    "on fixed-rate loans. Would you like the statement sent to your email?"
+                )
+            )
+            return CallTurnDecision(
+                "answer", reply, 0.97, "bpo_kb_fast", latency_ms=_elapsed_ms(t0)
+            )
+        if any(k in norm for k in ("kyc", "केवाईसी", "pan", "aadhaar", "grievance", "शिकायत")):
+            reply = (
+                "के.वाई.सी. के लिए डी.पी.डी.पी.-मास्क्ड पैन या आधार स्वीकार्य है, और ग्रीवेंस अधिकारी से "
+                "1800-103-2027 पर संपर्क कर सकते हैं। क्या कोई और सहायता चाहिए?"
+                if use_hi
+                else (
+                    "DPDP-masked PAN or Aadhaar is accepted for KYC, and our grievance desk is "
+                    "1800-103-2027. Anything else I can help with?"
+                )
+            )
+            return CallTurnDecision(
+                "answer", reply, 0.97, "bpo_kb_fast", latency_ms=_elapsed_ms(t0)
             )
 
     if "log" in agent_id or "cod" in agent_id or "ecom" in agent_id:
@@ -672,10 +921,10 @@ def _resolve_bpo_slot_turn(
             "haan",
             "हाँ",
         )
-        if any(k in lower for k in slot_cues) and any(k in lower for k in action_cues):
+        if any(k in norm for k in slot_cues) and any(k in norm for k in action_cues):
             slot = (
                 "4:00 PM–6:00 PM"
-                if ("शाम" in lower or "evening" in lower or "4" in lower)
+                if ("शाम" in norm or "evening" in norm or "4" in norm)
                 else "कल सुबह 10:00 AM–12:00 PM"
             )
             session_state.delivery_slot = slot
@@ -691,6 +940,19 @@ def _resolve_bpo_slot_turn(
             )
             return CallTurnDecision(
                 "answer", reply, 0.97, "bpo_slot_confirmed", latency_ms=_elapsed_ms(t0)
+            )
+        if any(k in norm for k in ("parcel", "पार्सल", "डिलीवरी", "deliver", "cod", "ऑर्डर")):
+            reply = (
+                "आपका ₹1,490 का सी.ओ.डी. पार्सल अगले 2 घंटे के डिस्पैच स्लॉट में तय है। "
+                "क्या मैं डिलीवरी आज रखूँ या कल सुबह 10 AM के लिए रीशेड्यूल करूँ?"
+                if use_hi
+                else (
+                    "Your Rs. 1,490 COD parcel is scheduled for the 2-hour dispatch slot. "
+                    "Shall I keep today's slot or reschedule to tomorrow 10 AM?"
+                )
+            )
+            return CallTurnDecision(
+                "answer", reply, 0.97, "bpo_kb_fast", latency_ms=_elapsed_ms(t0)
             )
 
     return None

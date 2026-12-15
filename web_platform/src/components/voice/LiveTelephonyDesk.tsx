@@ -5,9 +5,11 @@ import {
   ChevronDown,
   ChevronUp,
   Clock,
+  Copy,
   Delete,
   Eye,
   EyeOff,
+  FileText,
   Grid3X3,
   Headphones,
   Lock,
@@ -61,6 +63,21 @@ interface HandoffSummary {
   reason: string;
   lastCallerQuery: string;
   maskedPhone: string;
+  timestamp: string;
+}
+
+interface PostCallSummary {
+  callId: string;
+  provider: string;
+  maskedPhone: string;
+  durationSec: number;
+  turnCount: number;
+  outcomeStatus: string;
+  resolutionTitle: string;
+  resolutionDetail: string;
+  bookingReference: string;
+  callerQueries: string[];
+  avgTurnMs: number;
   timestamp: string;
 }
 
@@ -153,6 +170,7 @@ export const LiveTelephonyDesk: React.FC<LiveTelephonyDeskProps> = ({
   const [disclosureTicked, setDisclosureTicked] = useState(false);
   const [dialedDigits, setDialedDigits] = useState('');
   const [handoffSummary, setHandoffSummary] = useState<HandoffSummary | null>(null);
+  const [callSummary, setCallSummary] = useState<PostCallSummary | null>(null);
   const [outcomeBanner, setOutcomeBanner] = useState<{
     kind: 'escalated' | 'opt_out';
     title: string;
@@ -201,6 +219,9 @@ export const LiveTelephonyDesk: React.FC<LiveTelephonyDeskProps> = ({
   });
   const wsRef = useRef<WebSocket | null>(null);
   const sseRef = useRef<EventSource | null>(null);
+  const pollTimerRef = useRef<number | null>(null);
+  const seenEventSeqRef = useRef<Set<number>>(new Set());
+  const activeCallMetaRef = useRef<{ callId: string; token: string; maskedLabel: string } | null>(null);
   const micStreamRef = useRef<MediaStream | null>(null);
   const micWorkletRef = useRef<AudioWorkletNode | null>(null);
   const micSilenceGainRef = useRef<GainNode | null>(null);
@@ -359,6 +380,10 @@ export const LiveTelephonyDesk: React.FC<LiveTelephonyDeskProps> = ({
   }, [pstnEnabled]);
 
   const closeSseStream = useCallback(() => {
+    if (pollTimerRef.current !== null) {
+      window.clearInterval(pollTimerRef.current);
+      pollTimerRef.current = null;
+    }
     if (sseRef.current) {
       try {
         sseRef.current.close();
@@ -446,92 +471,217 @@ export const LiveTelephonyDesk: React.FC<LiveTelephonyDeskProps> = ({
     [],
   );
 
+  const parseSummaryPayload = useCallback(
+    (data: Record<string, unknown>, fallbackMasked: string): PostCallSummary => {
+      const snap = getIstClockSnapshot();
+      const queriesRaw = Array.isArray(data.caller_queries) ? data.caller_queries : [];
+      return {
+        callId: String(data.call_id || 'local-session'),
+        provider: String(data.provider || 'browser'),
+        maskedPhone: String(data.masked_phone || fallbackMasked),
+        durationSec: typeof data.duration_sec === 'number' ? data.duration_sec : Math.max(1, elapsedSec),
+        turnCount: typeof data.turn_count === 'number' ? data.turn_count : 1,
+        outcomeStatus: String(data.outcome_status || 'completed'),
+        resolutionTitle: String(data.resolution_title || 'Call Summary Generated'),
+        resolutionDetail: String(data.resolution_detail || '0 bytes audio stored; DPDP masked.'),
+        bookingReference: String(data.booking_reference || ''),
+        callerQueries: queriesRaw.map((q) => String(q)).filter(Boolean),
+        avgTurnMs: typeof data.avg_turn_ms === 'number' ? data.avg_turn_ms : 0,
+        timestamp: snap.timeLabel,
+      };
+    },
+    [elapsedSec],
+  );
+
+  const buildLocalSummaryFallback = useCallback(
+    (
+      overrideStatus?: string,
+      overrideTitle?: string,
+      overrideDetail?: string,
+    ): PostCallSummary => {
+      const snap = getIstClockSnapshot();
+      const queries = transcript
+        .filter((t) => t.role === 'caller')
+        .map((t) => t.text)
+        .slice(-5);
+      const agentTexts = transcript.filter((t) => t.role === 'agent').map((t) => t.text);
+      const joinedAgent = agentTexts.join(' ');
+      const hasOpd = joinedAgent.includes('OPD-42');
+      const hasPtp = joinedAgent.includes('4,250') && (joinedAgent.includes('वादा') || joinedAgent.includes('Promise-to-Pay'));
+      const hasCod = joinedAgent.includes('रीशेड्यूल') || joinedAgent.includes('rescheduled');
+      const title =
+        overrideTitle ||
+        (hasOpd
+          ? 'Appointment Confirmed (OPD-42)'
+          : hasPtp
+            ? 'EMI Promise-to-Pay Logged'
+            : hasCod
+              ? 'COD Delivery Rescheduled'
+              : 'Call Completed Cleanly');
+      const detail =
+        overrideDetail ||
+        (agentTexts[agentTexts.length - 1]
+          ? agentTexts[agentTexts.length - 1].slice(0, 180)
+          : 'Autonomous voice interaction ended with 0 bytes stored.');
+      return {
+        callId: activeCallMetaRef.current?.callId || activePreset.agentId,
+        provider: deskMode === 'plivo' ? 'plivo' : 'browser',
+        maskedPhone:
+          activeCallMetaRef.current?.maskedLabel ||
+          (dialedDigits ? maskPhoneDpdp(dialedDigits) : activePreset.callerLabel),
+        durationSec: Math.max(1, elapsedSec),
+        turnCount: Math.max(1, Math.ceil(transcript.filter((t) => t.role !== 'system').length / 2)),
+        outcomeStatus: overrideStatus || 'completed',
+        resolutionTitle: title,
+        resolutionDetail: detail,
+        bookingReference: hasOpd ? 'OPD-42' : hasPtp ? 'PTP-4250' : '',
+        callerQueries: queries,
+        avgTurnMs: totalTurnLatencyMs ?? reasonLatencyMs ?? 0,
+        timestamp: snap.timeLabel,
+      };
+    },
+    [activePreset.agentId, activePreset.callerLabel, deskMode, dialedDigits, elapsedSec, reasonLatencyMs, totalTurnLatencyMs, transcript],
+  );
+
   const subscribeToCallStream = useCallback(
     (callId: string, token: string, maskedLabel: string) => {
       closeSseStream();
-      if (typeof EventSource === 'undefined' || !token) return;
-      const streamUrl = api.getCallEventsStreamUrl(callId, token);
-      const es = new EventSource(streamUrl);
-      sseRef.current = es;
+      seenEventSeqRef.current.clear();
+      activeCallMetaRef.current = { callId, token, maskedLabel };
+      if (!token) return;
 
-      es.onmessage = (ev) => {
-        try {
-          const data = JSON.parse(String(ev.data || '{}')) as Record<string, unknown>;
-          const kind = String(data.type || '');
-          if (kind === 'call_ringing' || kind === 'call_initiated') {
-            setCallStatus('Ringing');
+      const handleEventPayload = (data: Record<string, unknown>) => {
+        const seqNum = typeof data.seq === 'number' ? data.seq : null;
+        if (seqNum !== null) {
+          if (seenEventSeqRef.current.has(seqNum)) return;
+          seenEventSeqRef.current.add(seqNum);
+        }
+        const kind = String(data.type || '');
+        if (kind === 'call_ringing' || kind === 'call_initiated') {
+          setCallStatus('Ringing');
+          appendTurn(
+            'system',
+            `Carrier call ${callId} ringing ${maskedLabel}`,
+            'Plivo +91 Bridge',
+          );
+        } else if (kind === 'call_connected') {
+          setCallStatus('Connected');
+          setDisclosureTicked(true);
+          appendTurn('system', `Connected to live carrier stream (${maskedLabel})`, 'Connected ✓');
+        } else if (kind === 'caller_turn') {
+          const txt = String(data.text || '').trim();
+          const conf = typeof data.confidence === 'number' ? data.confidence : null;
+          if (typeof data.asr_ms === 'number') {
+            setAsrLatencyMs(Math.round(data.asr_ms * 10) / 10);
+          }
+          if (conf !== null) setLastConfidence(conf);
+          if (txt) {
             appendTurn(
-              'system',
-              `Carrier call ${callId} ringing ${maskedLabel}`,
-              'Plivo +91 Bridge',
-            );
-          } else if (kind === 'call_connected') {
-            setCallStatus('Connected');
-            setDisclosureTicked(true);
-            appendTurn('system', `Connected to live carrier stream (${maskedLabel})`, 'Connected ✓');
-          } else if (kind === 'caller_turn') {
-            const txt = String(data.text || '').trim();
-            const conf = typeof data.confidence === 'number' ? data.confidence : null;
-            if (typeof data.asr_ms === 'number') {
-              setAsrLatencyMs(Math.round(data.asr_ms * 10) / 10);
-            }
-            if (conf !== null) setLastConfidence(conf);
-            if (txt) {
-              appendTurn(
-                'caller',
-                txt,
-                conf !== null ? `Plivo ASR ${Math.round(conf * 100)}%` : 'Plivo Caller',
-              );
-            }
-          } else if (kind === 'agent_turn') {
-            setCallStatus('Connected');
-            setDisclosureTicked(true);
-            if (typeof data.asr_ms === 'number') setAsrLatencyMs(Math.round(data.asr_ms * 10) / 10);
-            if (typeof data.orchestrator_ms === 'number') {
-              setReasonLatencyMs(Math.round(data.orchestrator_ms * 10) / 10);
-            }
-            if (typeof data.tts_ttfa_ms === 'number') {
-              setTtsFirstAudioMs(Math.round(data.tts_ttfa_ms * 10) / 10);
-            }
-            if (typeof data.total_turn_ms === 'number') {
-              setTotalTurnLatencyMs(Math.round(data.total_turn_ms * 10) / 10);
-            }
-            if (typeof data.confidence === 'number') setLastConfidence(data.confidence);
-            appendTurn(
-              'agent',
-              String(data.text || ''),
-              String(data.source || 'AI & Recording Disclosure ✓'),
-            );
-          } else if (kind === 'handoff_summary') {
-            const snap = getIstClockSnapshot();
-            setCallStatus('Escalated to Human');
-            setHandoffSummary({
-              reason: String(data.reason || 'auto_transfer'),
-              lastCallerQuery: String(data.last_caller_query || ''),
-              maskedPhone: String(data.masked_phone || maskedLabel),
-              timestamp: snap.timeLabel,
-            });
-            setOutcomeBanner({
-              kind: 'escalated',
-              title: 'Transferred to Live Specialist (<Dial>)',
-              timestamp: snap.timeLabel,
-            });
-            appendTurn(
-              'system',
-              `Transferred ${maskedLabel} to live human specialist (${String(data.reason || 'policy')}).`,
-              'Live <Dial> Transfer ✓',
+              'caller',
+              txt,
+              conf !== null ? `Plivo ASR ${Math.round(conf * 100)}%` : 'Plivo Caller',
             );
           }
-        } catch {
-          // Ignore malformed SSE chunks cleanly
+        } else if (kind === 'agent_turn') {
+          setCallStatus('Connected');
+          setDisclosureTicked(true);
+          if (typeof data.asr_ms === 'number') setAsrLatencyMs(Math.round(data.asr_ms * 10) / 10);
+          if (typeof data.orchestrator_ms === 'number') {
+            setReasonLatencyMs(Math.round(data.orchestrator_ms * 10) / 10);
+          }
+          if (typeof data.tts_ttfa_ms === 'number') {
+            setTtsFirstAudioMs(Math.round(data.tts_ttfa_ms * 10) / 10);
+          }
+          if (typeof data.total_turn_ms === 'number') {
+            setTotalTurnLatencyMs(Math.round(data.total_turn_ms * 10) / 10);
+          }
+          if (typeof data.confidence === 'number') setLastConfidence(data.confidence);
+          appendTurn(
+            'agent',
+            String(data.text || ''),
+            String(data.source || 'AI & Recording Disclosure ✓'),
+          );
+        } else if (kind === 'handoff_summary') {
+          const snap = getIstClockSnapshot();
+          setCallStatus('Escalated to Human');
+          setHandoffSummary({
+            reason: String(data.reason || 'auto_transfer'),
+            lastCallerQuery: String(data.last_caller_query || ''),
+            maskedPhone: String(data.masked_phone || maskedLabel),
+            timestamp: snap.timeLabel,
+          });
+          setOutcomeBanner({
+            kind: 'escalated',
+            title: 'Transferred to Live Specialist (<Dial>)',
+            timestamp: snap.timeLabel,
+          });
+          appendTurn(
+            'system',
+            `Transferred ${maskedLabel} to live human specialist (${String(data.reason || 'policy')}).`,
+            'Live <Dial> Transfer ✓',
+          );
+        } else if (kind === 'call_summary') {
+          const parsed = parseSummaryPayload(data, maskedLabel);
+          setCallSummary(parsed);
+          setCallStatus(
+            parsed.outcomeStatus === 'escalated_to_human'
+              ? 'Escalated to Human'
+              : parsed.outcomeStatus === 'dnd_opted_out'
+                ? 'DND Opted Out'
+                : 'Idle',
+          );
+          appendTurn('system', `${parsed.resolutionTitle} · ${parsed.resolutionDetail}`, 'Summary ✓');
+          closeSseStream();
+          toast('Post-call summary ready ✓');
         }
       };
 
-      es.onerror = () => {
-        closeSseStream();
+      const startPollingFallback = () => {
+        if (pollTimerRef.current !== null || typeof api.pollCallEventsOnce !== 'function') return;
+        let ticks = 0;
+        pollTimerRef.current = window.setInterval(() => {
+          ticks += 1;
+          if (ticks > 48) {
+            closeSseStream();
+            return;
+          }
+          void api
+            .pollCallEventsOnce(callId, token)
+            .then((items) => {
+              items.forEach(handleEventPayload);
+            })
+            .catch(() => undefined);
+        }, 2500);
       };
+
+      // Always keep a lightweight incremental poll running alongside SSE so no events drop over Cloudflare
+      startPollingFallback();
+
+      if (typeof EventSource !== 'undefined') {
+        const streamUrl = api.getCallEventsStreamUrl(callId, token);
+        const es = new EventSource(streamUrl);
+        sseRef.current = es;
+        es.onmessage = (ev) => {
+          try {
+            const data = JSON.parse(String(ev.data || '{}')) as Record<string, unknown>;
+            handleEventPayload(data);
+          } catch {
+            // Ignore malformed SSE chunks cleanly
+          }
+        };
+        es.onerror = () => {
+          try {
+            es.close();
+          } catch {
+            // Ignore
+          }
+          if (sseRef.current === es) {
+            sseRef.current = null;
+          }
+        };
+      }
     },
-    [api, appendTurn, closeSseStream],
+    [api, appendTurn, closeSseStream, parseSummaryPayload, toast],
   );
 
   const togglePstnFilter = () => {
@@ -676,6 +826,7 @@ export const LiveTelephonyDesk: React.FC<LiveTelephonyDeskProps> = ({
     setTranscript([]);
     setOutcomeBanner(null);
     setHandoffSummary(null);
+    setCallSummary(null);
     setDisclosureTicked(false);
     setBargeInCutMs(null);
     setAsrLatencyMs(null);
@@ -791,6 +942,14 @@ export const LiveTelephonyDesk: React.FC<LiveTelephonyDeskProps> = ({
                 if (msg.should_end === true) {
                   pendingNaturalEndRef.current = true;
                 }
+                if (msg.call_summary && typeof msg.call_summary === 'object') {
+                  setCallSummary(
+                    parseSummaryPayload(
+                      msg.call_summary as Record<string, unknown>,
+                      dialedDigits ? maskPhoneDpdp(dialedDigits) : activePreset.callerLabel,
+                    ),
+                  );
+                }
                 if (!openingTurnReceivedRef.current) {
                   openingTurnReceivedRef.current = true;
                   if (pendingCallerTurnsRef.current.length > 0 && ws.readyState === WebSocket.OPEN) {
@@ -811,6 +970,13 @@ export const LiveTelephonyDesk: React.FC<LiveTelephonyDeskProps> = ({
                 } else if (digit === '9') {
                   setCallStatus('DND Opted Out');
                 }
+              } else if (msg.type === 'call_summary') {
+                setCallSummary(
+                  parseSummaryPayload(
+                    msg,
+                    dialedDigits ? maskPhoneDpdp(dialedDigits) : activePreset.callerLabel,
+                  ),
+                );
               } else if (msg.type === 'error') {
                 toast(String(msg.detail || 'Voice agent socket returned an error'));
               }
@@ -844,6 +1010,7 @@ export const LiveTelephonyDesk: React.FC<LiveTelephonyDeskProps> = ({
                     setBotSpeaking(false);
                     if (pendingNaturalEndRef.current) {
                       pendingNaturalEndRef.current = false;
+                      setCallSummary((prev) => prev ?? buildLocalSummaryFallback());
                       appendTurn(
                         'system',
                         'Call completed cleanly · 0 bytes audio retained.',
@@ -893,9 +1060,11 @@ export const LiveTelephonyDesk: React.FC<LiveTelephonyDeskProps> = ({
     attemptMicCapture,
     backendStatus,
     backendWs,
+    buildLocalSummaryFallback,
     closeSseStream,
     dialedDigits,
     ensureAudioChain,
+    parseSummaryPayload,
     prefillName,
     teardownMediaAndSocket,
     toast,
@@ -906,6 +1075,18 @@ export const LiveTelephonyDesk: React.FC<LiveTelephonyDeskProps> = ({
   }, [onStartCallBridgeReady, startBrowserCall]);
 
   const hangUpCall = useCallback(() => {
+    const meta = activeCallMetaRef.current;
+    if (deskMode === 'plivo' && meta && typeof api.getCallSummary === 'function') {
+      void api
+        .getCallSummary(meta.callId, meta.token)
+        .then((res) => {
+          if (res.available && res.summary) {
+            setCallSummary(parseSummaryPayload(res.summary, meta.maskedLabel));
+          }
+        })
+        .catch(() => undefined);
+    }
+    setCallSummary((prev) => prev ?? buildLocalSummaryFallback());
     closeSseStream();
     teardownMediaAndSocket(0);
     setCallStatus('Idle');
@@ -914,8 +1095,18 @@ export const LiveTelephonyDesk: React.FC<LiveTelephonyDeskProps> = ({
       `Call disconnected (${formatMmSs(elapsedSec)}) · 0 bytes audio retained.`,
       'Zero Disk ✓',
     );
-    toast('Call ended & Web Audio released');
-  }, [appendTurn, closeSseStream, elapsedSec, teardownMediaAndSocket, toast]);
+    toast('Call ended & summary generated ✓');
+  }, [
+    api,
+    appendTurn,
+    buildLocalSummaryFallback,
+    closeSseStream,
+    deskMode,
+    elapsedSec,
+    parseSummaryPayload,
+    teardownMediaAndSocket,
+    toast,
+  ]);
 
   const handleToggleCall = () => {
     if (callStatus === 'Dialing' || callStatus === 'Ringing' || callStatus === 'Connected') {
@@ -939,6 +1130,7 @@ export const LiveTelephonyDesk: React.FC<LiveTelephonyDeskProps> = ({
     setTranscript([]);
     setOutcomeBanner(null);
     setHandoffSummary(null);
+    setCallSummary(null);
     setDisclosureTicked(false);
     setBargeInCutMs(null);
     setAsrLatencyMs(null);
@@ -1082,6 +1274,13 @@ export const LiveTelephonyDesk: React.FC<LiveTelephonyDeskProps> = ({
         title: 'Transferred to Human Agent Queue',
         timestamp: handoffStamp,
       });
+      setCallSummary(
+        buildLocalSummaryFallback(
+          'escalated_to_human',
+          'Transferred to Live Specialist',
+          `Caller pressed DTMF 0 at ${handoffStamp}; queue handoff recorded.`,
+        ),
+      );
       teardownMediaAndSocket(180);
       toast('Transferred to Human Agent Queue');
       return;
@@ -1097,6 +1296,13 @@ export const LiveTelephonyDesk: React.FC<LiveTelephonyDeskProps> = ({
         title: 'Instant TRAI DND Opt-Out Recorded',
         timestamp: handoffStamp,
       });
+      setCallSummary(
+        buildLocalSummaryFallback(
+          'dnd_opted_out',
+          'TRAI DND Opt-Out Recorded',
+          `Caller pressed DTMF 9 at ${handoffStamp}; number suppressed immediately.`,
+        ),
+      );
       teardownMediaAndSocket(180);
       toast('Instant TRAI DND Opt-Out Recorded');
       return;
@@ -1127,6 +1333,7 @@ export const LiveTelephonyDesk: React.FC<LiveTelephonyDeskProps> = ({
     setElapsedSec(0);
     setTranscript([]);
     setHandoffSummary(null);
+    setCallSummary(null);
     setOutcomeBanner(null);
 
     try {
@@ -1982,6 +2189,50 @@ export const LiveTelephonyDesk: React.FC<LiveTelephonyDeskProps> = ({
               ))}
             </div>
           </div>
+
+          {/* Post-Call Resolution Summary Card */}
+          {callSummary && (
+            <div
+              data-testid="desk-call-summary-card"
+              className="rounded-2xl border p-3.5 text-xs"
+              style={{
+                background: 'var(--bg-surface-solid)',
+                borderColor: 'var(--brand-emerald)',
+                color: 'var(--ink-primary)',
+              }}
+            >
+              <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 font-extrabold">
+                <span className="inline-flex items-center gap-1.5">
+                  <FileText className="h-4 w-4" style={{ color: 'var(--brand-emerald)' }} />
+                  Post-Call Summary · {callSummary.resolutionTitle}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const txt = `${callSummary.resolutionTitle} (${callSummary.maskedPhone}, ${callSummary.durationSec}s): ${callSummary.resolutionDetail}`;
+                    void navigator.clipboard?.writeText(txt).catch(() => undefined);
+                    toast('Post-call summary copied');
+                  }}
+                  className="inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[10px] font-bold"
+                  style={{ borderColor: 'var(--border-hairline)', color: 'var(--ink-secondary)' }}
+                >
+                  <Copy className="h-3 w-3" /> Copy
+                </button>
+              </div>
+              <p className="text-[11px] leading-snug" style={{ color: 'var(--ink-secondary)' }}>
+                {callSummary.resolutionDetail}
+              </p>
+              <div className="mt-2 flex flex-wrap gap-2 text-[10px] font-bold" style={{ color: 'var(--ink-muted)' }}>
+                <span className="font-mono-tabular">Caller: {callSummary.maskedPhone}</span>
+                <span className="font-mono-tabular">Duration: {callSummary.durationSec}s</span>
+                <span className="font-mono-tabular">Turns: {callSummary.turnCount}</span>
+                {callSummary.bookingReference && (
+                  <span style={{ color: 'var(--brand-emerald)' }}>Ref: {callSummary.bookingReference}</span>
+                )}
+                <span>Zero Disk Audio ✓</span>
+              </div>
+            </div>
+          )}
 
           {/* Automatic Specialist Handoff Summary Card */}
           {handoffSummary && (

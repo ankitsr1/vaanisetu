@@ -1044,6 +1044,43 @@ export class VaaniApiClient {
     return `${this.httpBase}/api/v1/telephony/calls/${encodeURIComponent(callId)}/events?token=${encodeURIComponent(token)}`;
   }
 
+  async pollCallEventsOnce(
+    callId: string,
+    token: string,
+  ): Promise<Array<Record<string, unknown>>> {
+    const url = `${this.getCallEventsStreamUrl(callId, token)}&once=true`;
+    const res = await fetch(url, {
+      method: 'GET',
+      cache: 'no-store',
+    });
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status}`);
+    }
+    const text = await res.text();
+    const out: Array<Record<string, unknown>> = [];
+    for (const rawLine of text.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line.startsWith('data:')) continue;
+      const body = line.slice(5).trim();
+      if (!body) continue;
+      try {
+        out.push(JSON.parse(body) as Record<string, unknown>);
+      } catch {
+        // Ignore malformed SSE line cleanly
+      }
+    }
+    return out;
+  }
+
+  async getCallSummary(
+    callId: string,
+    token: string,
+  ): Promise<{ available: boolean; call_id?: string; summary?: Record<string, unknown> }> {
+    return this.requestJson(
+      `/api/v1/telephony/calls/${encodeURIComponent(callId)}/summary?token=${encodeURIComponent(token)}`,
+    );
+  }
+
   async triggerDemoRing(payload: {
     phone: string;
     pin: string;

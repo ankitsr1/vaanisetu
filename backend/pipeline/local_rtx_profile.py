@@ -550,11 +550,13 @@ class MithiFlashStreamingTTS(BaseTTS):
         with self._lock:
             tts = self._ensure_loaded()
         voice = "satvik" if speaker.strip().lower() == "male" or code == "en" else "charvi"
-        clauses = (
-            split_streaming_clauses(text, first_max_chars=12, next_max_chars=48)
-            or split_clauses(text)
-            or [text]
-        )
+        clauses = split_clauses(text, min_clause_chars=18)
+        if len(clauses) == 1 and len(clauses[0]) > 110:
+            clauses = split_streaming_clauses(
+                text, first_max_chars=36, next_max_chars=84, first_max_words=8
+            )
+        if not clauses:
+            clauses = [text]
         cuda_stream = getattr(self, "_cuda_stream", None)
         try:
             import torch as _torch  # noqa: PLC0415
@@ -579,7 +581,13 @@ class MithiFlashStreamingTTS(BaseTTS):
                     raw_audio
                     if isinstance(raw_audio, np.ndarray) and raw_audio.dtype == np.float32
                     else np.asarray(raw_audio, dtype=np.float32)
-                )
+                ).copy()
+                # Smooth 8 ms boundary ramps prevent inter-clause clicks/pops cleanly.
+                fade_len = min(int(self._sr * 0.008), audio.size // 4)
+                if fade_len >= 4:
+                    ramp = np.linspace(0.0, 1.0, fade_len, dtype=np.float32)
+                    audio[:fade_len] *= ramp
+                    audio[-fade_len:] *= ramp[::-1]
                 pcm16 = floats_to_pcm16_bytes(audio)
                 if pcm16 and not cache_bypass and len(cache_key[2]) <= 96:
                     self._pcm_cache[cache_key] = pcm16

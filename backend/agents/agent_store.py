@@ -57,8 +57,8 @@ def _make_template_opd() -> dict[str, Any]:
                     "kind": "disclosure",
                     "label": "AI & Recording Disclosure",
                     "disclosure_text": (
-                        "Namaste! Main VaaniSetu AI assistant hoon. Yeh call quality ke liye "
-                        "recorded hai. Kis vibhag ya doctor ke liye OPD slot chahiye?"
+                        "Hello! I am the VaaniSetu Hospital AI assistant. This call is recorded "
+                        "for quality. Which department or doctor do you need an OPD slot for?"
                     ),
                     "transitions": [
                         {
@@ -185,8 +185,8 @@ def _make_template_bfsi() -> dict[str, Any]:
                     "kind": "disclosure",
                     "label": "RBI/TRAI Security Disclosure",
                     "disclosure_text": (
-                        "Namaskar. Main VaaniSetu Banking AI assistant hoon. Yeh call recorded "
-                        "hai aur bank kabhi OTP ya PIN nahi maangta (never asks for OTP)."
+                        "Namaskar. I am the VaaniSetu Banking AI assistant. This call is recorded, "
+                        "and the bank never asks for OTP or PIN. How can I assist with your EMI?"
                     ),
                     "transitions": [{"target_node_id": "emi_lookup", "condition": "always"}],
                 },
