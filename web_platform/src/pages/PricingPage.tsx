@@ -2,6 +2,7 @@ import React from 'react';
 import { Link } from 'react-router-dom';
 import { CheckCircle2 } from 'lucide-react';
 import { SavingsCalculator } from '../components/SavingsCalculator';
+import { OpdApiPricingSection } from '../components/opd/OpdApiPricingSection';
 
 const PLANS = [
   {
@@ -104,5 +105,6 @@ export const PricingPage: React.FC = () => (
     </div>
 
     <SavingsCalculator showPlanCta={false} />
+    <OpdApiPricingSection />
   </div>
 );

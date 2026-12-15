@@ -25,6 +25,7 @@ from backend.api.content_studio import create_content_studio_router
 from backend.api.document_ai import create_document_ai_router
 from backend.api.enterprise_voice import create_enterprise_voice_router
 from backend.api.feedback import FeedbackStore, create_feedback_router
+from backend.api.opd_public_api import create_opd_public_router
 from backend.api.pack_catalog import PackCatalog, create_edge_router
 from backend.api.preferences import PreferencesStore, create_preferences_router
 from backend.api.smart_frame import create_smart_frame_router
@@ -45,6 +46,7 @@ from backend.core.daemon_health import (
 )
 from backend.core.hometown_resolver import HometownResolver
 from backend.core.model_gateway import InferenceGateway, ModelRegistry
+from backend.opd_api.auth_and_metering import OpdApiMeteringStore
 from backend.pipeline.document_ai import DocumentAIProcessor
 from backend.pipeline.register_agent import RegisterToneAdapter
 from backend.security.guard import (
@@ -91,10 +93,12 @@ def create_app(
     idle_timeout_sec: float | None = None,
     max_session_sec: float | None = None,
     gpu_semaphore: asyncio.Semaphore | None = None,
+    opd_metering_store: OpdApiMeteringStore | None = None,
 ) -> FastAPI:
     """Create the FastAPI VaaniSetu (वाणीसेतु · वाणीसेतुः) S2S application."""
     state_store = VaaniStateStore()
     shared_cat_store = category_store or DocumentCategoryStore()
+    shared_opd_store = opd_metering_store or OpdApiMeteringStore()
     daemon_supervisor = DaemonHealthSupervisor()
 
     @asynccontextmanager
@@ -107,6 +111,7 @@ def create_app(
             daemon_supervisor.stop()
             state_store.close()
             shared_cat_store.close()
+            shared_opd_store.close()
 
     app = FastAPI(
         title="VaaniSetu (वाणीसेतु · वाणीसेतुः) S2S Streaming Backend",
@@ -126,10 +131,7 @@ def create_app(
         1,
         int(os.environ.get("VAANISETU_WS_STARTS_PER_HOUR", str(DEFAULT_WS_STARTS_PER_HOUR_LIMIT))),
     )
-    ws_start_rl = SlidingWindowRateLimiter(
-        max_requests=ws_starts_limit,
-        window_seconds=3600.0,
-    )
+    ws_start_rl = SlidingWindowRateLimiter(max_requests=ws_starts_limit, window_seconds=3600.0)
     shared_gpu_sem = gpu_semaphore or asyncio.Semaphore(
         max(1, int(os.environ.get("VAANISETU_GPU_CONCURRENCY", "1")))
     )
@@ -152,9 +154,10 @@ def create_app(
         ),
         allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
         allow_headers=[
-            "Authorization", "Content-Type", "X-API-Key", "X-VaaniSetu-Client-Id", "X-Demo-Pin",
+            "Authorization", "Content-Type", "X-API-Key", "X-VaaniSetu-Client-Id",
+            "X-Demo-Pin", "Idempotency-Key",
         ],
-        expose_headers=["Server-Timing"],
+        expose_headers=["Server-Timing", "X-Idempotency-Replay"],
     )
 
     @app.exception_handler(Exception)
@@ -296,39 +299,35 @@ def create_app(
             request, model_registry.snapshot(), state_store.status()
         )
 
-    app.include_router(
-        create_edge_router(catalog=PackCatalog(), resolver=shared_resolver, rate_limiter=http_rl)
-    )
+    app.include_router(create_edge_router(
+        catalog=PackCatalog(), resolver=shared_resolver, rate_limiter=http_rl,
+    ))
     app.include_router(create_feedback_router(store=feedback_store, security_policy=shared_sec))
-    app.include_router(
-        create_preferences_router(
-            store=preferences_store, resolver=shared_resolver,
-            security_policy=shared_sec, rate_limiter=http_rl,
-        )
-    )
-    app.include_router(
-        create_content_studio_router(
-            gateway=gateway, resolver=shared_resolver, security_policy=shared_sec,
-            tone_adapter=shared_tone, gpu_semaphore=shared_gpu_sem,
-            rate_limiter=http_rl, state_store=state_store,
-        )
-    )
-    app.include_router(
-        create_voice_agents_router(
-            gateway=gateway, resolver=shared_resolver, security_policy=shared_sec,
-            store=agent_store, campaign_manager=campaign_manager,
-            monitoring_service=monitoring_service, gpu_semaphore=shared_gpu_sem,
-            rate_limiter=http_rl,
-        )
-    )
+    app.include_router(create_preferences_router(
+        store=preferences_store, resolver=shared_resolver,
+        security_policy=shared_sec, rate_limiter=http_rl,
+    ))
+    app.include_router(create_content_studio_router(
+        gateway=gateway, resolver=shared_resolver, security_policy=shared_sec,
+        tone_adapter=shared_tone, gpu_semaphore=shared_gpu_sem,
+        rate_limiter=http_rl, state_store=state_store,
+    ))
+    app.include_router(create_voice_agents_router(
+        gateway=gateway, resolver=shared_resolver, security_policy=shared_sec, store=agent_store,
+        campaign_manager=campaign_manager, monitoring_service=monitoring_service,
+        gpu_semaphore=shared_gpu_sem, rate_limiter=http_rl,
+    ))
     app.state.category_store = shared_cat_store
-    app.include_router(
-        create_document_ai_router(
-            runtime_getter=_get_runtime, resolver=shared_resolver, security_policy=shared_sec,
-            tone_adapter=shared_tone, processor=shared_doc_proc, category_store=shared_cat_store,
-            gpu_semaphore=shared_gpu_sem, stream_guard=shared_stream_guard,
-        )
-    )
+    app.state.opd_metering_store = shared_opd_store
+    app.include_router(create_document_ai_router(
+        runtime_getter=_get_runtime, resolver=shared_resolver, security_policy=shared_sec,
+        tone_adapter=shared_tone, processor=shared_doc_proc, category_store=shared_cat_store,
+        gpu_semaphore=shared_gpu_sem, stream_guard=shared_stream_guard,
+    ))
+    app.include_router(create_opd_public_router(
+        runtime_getter=_get_runtime, resolver=shared_resolver, security_policy=shared_sec,
+        processor=shared_doc_proc, gpu_semaphore=shared_gpu_sem, metering_store=shared_opd_store,
+    ))
     app.include_router(create_audio_translate_router(
         runtime_getter=_get_runtime, resolver=shared_resolver, security_policy=shared_sec,
         tone_adapter=shared_tone, gpu_semaphore=shared_gpu_sem, rate_limiter=http_rl,
@@ -380,10 +379,7 @@ def create_app(
         try:
             try:
                 initial_match, resolved_speaker = _resolve_target(
-                    shared_resolver,
-                    hometown=hometown,
-                    target_lang=target_lang,
-                    speaker=speaker,
+                    shared_resolver, hometown=hometown, target_lang=target_lang, speaker=speaker,
                 )
                 resolved_tone = shared_tone.parse_tone(tone).value
                 resolved_domain = shared_tone.parse_domain(domain).value

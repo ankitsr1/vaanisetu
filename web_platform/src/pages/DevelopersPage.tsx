@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Activity, CheckCircle2, Play, Terminal } from 'lucide-react';
 import { SdkQuickstart } from '../components/SdkQuickstart';
+import { OpdApiPricingSection } from '../components/opd/OpdApiPricingSection';
 import { usePlatform } from '../context/usePlatform';
 
 const STATIC_MODEL_FALLBACK = [
@@ -177,6 +178,11 @@ export const DevelopersPage: React.FC = () => {
             {playgroundRes}
           </pre>
         </div>
+      </div>
+
+      {/* Metered OPD API Quickstart & Pricing Schedule */}
+      <div className="mb-6">
+        <OpdApiPricingSection showCurlHint />
       </div>
 
       {/* Zero-Disk Governance Banner */}

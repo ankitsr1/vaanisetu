@@ -9,6 +9,16 @@ export interface MedicineCandidate {
   name_only?: boolean;
 }
 
+export type ScheduleClass = 'OTC' | 'H' | 'H1' | 'X' | 'UNVERIFIED';
+
+export interface DdiAdvisory {
+  type: string;
+  severity: string;
+  rows: number[];
+  message: string;
+  advisory_only: boolean;
+}
+
 export interface OpdMedicine {
   raw_line: string;
   matched_brand: string;
@@ -26,6 +36,10 @@ export interface OpdMedicine {
   context_recheck?: boolean;
   written_schedule?: string;
   reviewer_confirmed?: boolean;
+  bbox_norm?: [number, number, number, number];
+  schedule_class?: ScheduleClass;
+  schedule_h1_register_required?: boolean;
+  schedule_x_physical_copy_required?: boolean;
 }
 
 export interface OpdResult {
@@ -36,6 +50,10 @@ export interface OpdResult {
   doctor_clinic_details: Record<string, string>;
   diagnosis: string;
   follow_up_date: string;
+  vitals?: Record<string, string>;
+  lab_orders?: string[];
+  ddi_warnings?: DdiAdvisory[];
+  intended_use_notice?: string;
   medicines: OpdMedicine[];
   missing_fields: string[];
   full_page_preserved: true;
@@ -134,10 +152,25 @@ export function prescriptionSpeech(result: OpdResult, language: string): string 
 
 export function confirmMedicine(result: OpdResult, index: number, choice: MedicineCandidate): OpdResult {
   if (!choice.brand.trim()) return result;
-  const medicines = result.medicines.map((med, i) => i !== index ? med : {
-    ...med, reviewer_confirmed: true, matched_brand: choice.brand, generic_salt: choice.generic_salt,
-    visual_rerank_verified: med.visual_rerank_verified && med.top_candidate?.brand === choice.brand,
-    top_candidate: choice, alternatives: [], confidence: choice.name_only ? 0 : choice.similarity,
+  const medicines = result.medicines.map((med, i) => {
+    if (i !== index) return med;
+    const updated: OpdMedicine = {
+      ...med,
+      reviewer_confirmed: true,
+      matched_brand: choice.brand,
+      generic_salt: choice.generic_salt,
+      visual_rerank_verified: med.visual_rerank_verified && med.top_candidate?.brand === choice.brand,
+      top_candidate: choice,
+      alternatives: [],
+      confidence: choice.name_only ? 0 : choice.similarity,
+    };
+    const sched = inferScheduleClass(updated);
+    return {
+      ...updated,
+      schedule_class: sched,
+      schedule_h1_register_required: sched === 'H1' || sched === 'X',
+      schedule_x_physical_copy_required: sched === 'X',
+    };
   });
   const missing = result.missing_fields.filter((key) => key !== 'medicine_' + (index + 1) + '_matched_brand');
   return {
@@ -145,6 +178,118 @@ export function confirmMedicine(result: OpdResult, index: number, choice: Medici
     original_medicine_lines: result.original_medicine_lines ?? result.medicines.map((med) => med.raw_line),
     patient_voice_summary: reviewerSummary(medicines, result.clinical_safety_notice, result.patient_voice_summary),
   };
+}
+
+const SCH_X_TOKENS = ['morphine', 'fentanyl', 'oxycodone', 'ketamine', 'pethidine', 'methylphenidate'];
+const SCH_H1_TOKENS = [
+  'cefixime', 'cefpodoxime', 'ceftriaxone', 'levofloxacin', 'moxifloxacin',
+  'meropenem', 'linezolid', 'isoniazid', 'rifampicin', 'alprazolam',
+  'zolpidem', 'diazepam', 'clonazepam', 'tramadol', 'codeine',
+];
+const OTC_TOKENS = ['paracetamol', 'acetaminophen', 'calcium', 'vitamin', 'ors', 'zinc', 'folic'];
+
+export function inferScheduleClass(med: OpdMedicine): ScheduleClass {
+  if (med.schedule_class) return med.schedule_class;
+  const text = (med.generic_salt + ' ' + med.matched_brand).toLowerCase();
+  if (!text.trim()) return 'UNVERIFIED';
+  if (SCH_X_TOKENS.some((tok) => text.includes(tok))) return 'X';
+  if (SCH_H1_TOKENS.some((tok) => text.includes(tok))) return 'H1';
+  if (OTC_TOKENS.some((tok) => text.includes(tok)) && !text.includes('aceclofenac') && !text.includes('domperidone')) {
+    return 'OTC';
+  }
+  return med.matched_brand ? 'H' : 'UNVERIFIED';
+}
+
+export function detectClientDuplicateSalts(medicines: OpdMedicine[]): string[] {
+  const bySalt = new Map<string, number[]>();
+  medicines.forEach((med, idx) => {
+    const raw = (med.generic_salt || '').trim();
+    if (!raw) return;
+    raw.split('+').forEach((part) => {
+      const clean = part.replace(/\([^)]*\)/g, '').trim().toLowerCase();
+      if (clean.length < 3) return;
+      const list = bySalt.get(clean) ?? [];
+      list.push(idx + 1);
+      bySalt.set(clean, list);
+    });
+  });
+  const warnings: string[] = [];
+  bySalt.forEach((rows, salt) => {
+    if (rows.length >= 2) {
+      warnings.push('Duplicate ingredient advisory: ' + salt + ' appears on lines ' + rows.join(', ') + '.');
+    }
+  });
+  return warnings;
+}
+
+export function buildClientAbdmFhirBundle(result: OpdResult): Record<string, unknown> {
+  const allConfirmed = result.medicines.length > 0 && result.medicines.every((m) => Boolean(m.reviewer_confirmed));
+  const nowIso = new Date().toISOString();
+  const medEntries = result.medicines.map((med, idx) => ({
+    fullUrl: 'urn:uuid:medreq-' + (idx + 1),
+    resource: {
+      resourceType: 'MedicationRequest',
+      id: 'medreq-' + (idx + 1),
+      meta: { profile: ['https://nrces.in/ndhm/fhir/r4/StructureDefinition/MedicationRequest'] },
+      status: med.reviewer_confirmed ? 'active' : 'draft',
+      intent: med.reviewer_confirmed ? 'order' : 'proposal',
+      medicationCodeableConcept: {
+        text: [med.matched_brand || med.raw_line, med.generic_salt ? '(' + med.generic_salt + ')' : ''].filter(Boolean).join(' '),
+      },
+      dosageInstruction: [{
+        text: [med.dosage_form, med.strength, med.frequency || med.written_schedule, med.duration].filter(Boolean).join(' · ') || med.raw_line,
+      }],
+      note: [{ text: 'India D&C Schedule: ' + inferScheduleClass(med) }],
+    },
+  }));
+  return {
+    resourceType: 'Bundle',
+    meta: {
+      versionId: '6.5.0',
+      lastUpdated: nowIso,
+      profile: ['https://nrces.in/ndhm/fhir/r4/StructureDefinition/DocumentBundle'],
+    },
+    type: 'document',
+    timestamp: nowIso,
+    intended_use_notice: result.intended_use_notice ?? 'Pharmacist-in-the-Loop Data Management Co-Pilot — not an autonomous medical device.',
+    entry: [
+      {
+        fullUrl: 'urn:uuid:composition-rx',
+        resource: {
+          resourceType: 'Composition',
+          meta: { profile: ['https://nrces.in/ndhm/fhir/r4/StructureDefinition/PrescriptionRecord'] },
+          status: allConfirmed ? 'final' : 'preliminary',
+          type: {
+            coding: [{ system: 'http://snomed.info/sct', code: '440545006', display: 'Prescription record' }],
+            text: 'Prescription record',
+          },
+          date: nowIso,
+          title: 'OPD Prescription Record (VaaniSetu Co-Pilot)',
+          section: [{ title: 'Prescription Medications', entry: medEntries.map((m) => ({ reference: m.fullUrl })) }],
+        },
+      },
+      ...medEntries,
+    ],
+  };
+}
+
+export function scheduleH1CsvRows(result: OpdResult): string[][] {
+  const headers = ['Prescriber', 'Drug Brand', 'Generic Salt', 'Schedule', 'Dosage Form', 'Strength', 'Duration', 'Reviewer Confirmed'];
+  const rows = result.medicines.map((med) => [
+    result.doctor_clinic_details.doctor_name || 'On Sheet',
+    med.matched_brand || med.raw_line,
+    med.generic_salt,
+    inferScheduleClass(med),
+    med.dosage_form,
+    med.strength,
+    med.duration,
+    med.reviewer_confirmed ? 'TRUE' : 'FALSE',
+  ]);
+  return [headers, ...rows];
+}
+
+export function exportScheduleH1Csv(result: OpdResult): Blob {
+  return new Blob([scheduleH1CsvRows(result).map(formatCsvRow).join('\r\n')], { type: 'text/csv;charset=utf-8' });
 }
 
 export function visibleCatalogOptions(med: OpdMedicine): MedicineCandidate[] {

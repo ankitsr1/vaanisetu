@@ -18,6 +18,19 @@
 .opd-viewport { width:100%; overflow:auto; max-height:55vh; overscroll-behavior:contain; }
 .opd-viewport button,.opd-viewport img {display:block; margin:auto; width:100%;}
 .opd-viewport img {height:auto;max-height:none;object-fit:contain;}
+.opd-spotlight-band {
+  position: absolute;
+  pointer-events: none;
+  border: 2px solid #0d9488;
+  background: rgba(13, 148, 136, 0.16);
+  border-radius: 6px;
+  box-shadow: 0 0 0 9999px rgba(6, 10, 19, 0.14);
+  transition: top 180ms ease, height 180ms ease;
+}
+.has-result tbody tr[data-active-row="true"] {
+  border-color: var(--brand-emerald);
+  box-shadow: 0 0 0 2px rgba(13, 148, 136, 0.18);
+}
 .opd-controls,.opd-metadata {display:flex;flex-wrap:wrap;gap:.5rem;margin:.75rem 0;}
 .opd-controls button,.opd-metadata div {border:1px solid var(--border-hairline);padding:.5rem .8rem;border-radius:.75rem;}
 .opd-controls button {min-height:44px;background:var(--bg-canvas);}

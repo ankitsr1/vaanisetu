@@ -290,7 +290,16 @@ def create_document_ai_router(
             except DocumentValidationError as exc:
                 raise HTTPException(exc.status_code, sanitize_public_error(exc)) from exc
         text_fields = result.model_dump(mode='json', exclude={'enhanced_preview_b64'})
-        payload = sanitize_public_payload(text_fields)
+        from backend.opd_api.clinical_safety_rules import (  # noqa: PLC0415
+            apply_clinical_safety_enrichment,
+        )
+
+        enriched = apply_clinical_safety_enrichment(
+            text_fields,
+            page_width=result.original_dimensions[0],
+            page_height=result.original_dimensions[1],
+        )
+        payload = sanitize_public_payload(enriched)
         # The processor encodes a freshly generated JPEG. Text substitutions corrupt this field.
         payload['enhanced_preview_b64'] = result.enhanced_preview_b64
         return Response(

@@ -7,13 +7,15 @@ import { OpdCatalogLookup } from '../components/OpdCatalogLookup';
 import './opdReview.css';
 import { HttpStatusError } from '../lib/apiClient';
 import {
-  confirmedLine, confirmMedicine, exportOpdCsv, exportOpdXlsx, medicineHeaders, medicineRows,
-  missingSummary, opdReportJson, prescriptionSpeech, reviewerSummary, sampleImage, sampleResult, visibleCatalogOptions,
+  buildClientAbdmFhirBundle, confirmedLine, confirmMedicine, exportOpdCsv, exportOpdXlsx,
+  exportScheduleH1Csv, inferScheduleClass, medicineHeaders, medicineRows, missingSummary,
+  opdReportJson, prescriptionSpeech, reviewerSummary, sampleImage, sampleResult, visibleCatalogOptions,
 } from '../lib/opdPrescription';
+import { OpdClinicalSignalsBar, OpdGuidedStepper } from '../components/opd/OpdClinicalWorkbenchBars';
 import type { MedicineCandidate, OpdMedicine, OpdResult } from '../lib/opdPrescription';
 
-type View = 'Clean Text' | 'Key-Value' | 'JSON';
-const VIEWS: View[] = ['Clean Text', 'Key-Value', 'JSON'];
+type View = 'Clean Text' | 'Key-Value' | 'JSON' | 'FHIR R4';
+const VIEWS: View[] = ['Clean Text', 'Key-Value', 'JSON', 'FHIR R4'];
 const SUPPORTED_IMAGES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif', 'image/bmp', 'image/x-ms-bmp'];
 const primary = 'inline-flex min-h-11 items-center justify-center gap-2 rounded-xl bg-[var(--ink-primary)] px-4 py-2 text-sm font-bold text-[var(--bg-canvas)] disabled:opacity-50';
 const secondary = 'inline-flex min-h-10 items-center justify-center gap-2 rounded-xl border border-[var(--border-hairline)] px-3 py-2 text-sm font-semibold text-[var(--ink-primary)] disabled:opacity-50';
@@ -73,6 +75,7 @@ export function OpdPrescriptionPage() {
   const [language, setLanguage] = useState(targetLang);
   const [uploaded, setUploaded] = useState<{ url: string; name: string } | null>(null);
   const [showEnhanced, setShowEnhanced] = useState(false);
+  const [activeRow, setActiveRow] = useState<number | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const audioRef = useRef<AbortController | null>(null);
   const previewUrlRef = useRef<string | null>(null);
@@ -109,6 +112,7 @@ export function OpdPrescriptionPage() {
     setLineEdit(null);
     setReviewError('');
     setChecking(false);
+    setActiveRow(null);
     setView('Key-Value');
   };
 
@@ -243,8 +247,19 @@ export function OpdPrescriptionPage() {
   const transcript = original && result
     ? ['Edited transcription', ...result.medicines.map(confirmedLine), '', 'Original scan', original.clean_text, '', result.clinical_safety_notice].join('\n')
     : result?.clean_text;
-  const shownText = !result ? '' : view === 'JSON' ? opdReportJson(result) : view === 'Clean Text'
+  const shownText = !result ? '' : view === 'FHIR R4'
+    ? JSON.stringify(buildClientAbdmFhirBundle(result), null, 2)
+    : view === 'JSON' ? opdReportJson(result) : view === 'Clean Text'
     ? transcript ?? '' : fields.map(([key, value]) => fieldLabel(key) + ' — ' + (value || 'Unreadable')).join('\n');
+  const activeStep: 1 | 2 | 3 = audioReady ? 3 : result ? 2 : 1;
+  const activeBox = result && activeRow !== null && result.medicines[activeRow]
+    ? (result.medicines[activeRow].bbox_norm ?? [
+      70,
+      Math.min(860, 260 + Math.round((activeRow / Math.max(1, result.medicines.length)) * 560)),
+      930,
+      Math.min(940, 260 + Math.round(((activeRow + 0.8) / Math.max(1, result.medicines.length)) * 560)),
+    ])
+    : null;
   const enhancedPreview = result?.enhanced_preview_b64;
   const previewSource = showEnhanced && enhancedPreview ? 'data:image/jpeg;base64,' + enhancedPreview : uploaded?.url ?? sampleImage;
   const previewLabel = showEnhanced && enhancedPreview ? 'Enhanced full sheet' : uploaded ? 'Uploaded full sheet' : 'Synthetic low-resolution full-page OPD sample';
@@ -257,6 +272,7 @@ export function OpdPrescriptionPage() {
     <div className={result ? "opd-layout has-result" : "opd-layout"}><div className="opd-shell mx-auto max-w-6xl px-4 py-8 sm:px-6 sm:py-12 text-[var(--ink-primary)]">
       <div className="vs-card grid min-w-0 gap-6 p-5 sm:p-8 md:grid-cols-[minmax(0,1fr)_minmax(0,0.5fr)]">
         <section className="min-w-0 self-center" aria-labelledby="opd-title">
+          <OpdGuidedStepper activeStep={activeStep} />
           <div className="mb-3 inline-flex max-w-full items-center gap-2 rounded-lg bg-[var(--brand-emerald-soft)] px-3 py-2 text-xs font-semibold">
             <ScanLine className="h-4 w-4 shrink-0" aria-hidden="true" />
             <span>Vaani-Rx™ Vision · Full-Page Mode · No Cropping</span>
@@ -306,6 +322,18 @@ export function OpdPrescriptionPage() {
           <div className="opd-viewport"><div style={{position: 'relative', width: String(scale * 100) + '%', aspectRatio: turn % 180 ? 1 / aspect : aspect}}><button aria-label="Enlarge sheet" className="cursor-zoom-in" style={{position: 'absolute', left: '50%', top: '50%',
               maxWidth: 'none', width: String(turn % 180 ? aspect * 100 : 100) + '%', transform: 'translate(-50%, -50%) rotate(' + turn + 'deg)'}} onClick={() => zoom.current?.showModal()}>
             <img className="max-h-64 max-w-full rounded border border-[var(--border-hairline)] object-contain shadow-sm" src={previewSource} alt={previewLabel} onLoad={event => { const img = event.currentTarget; if (img.naturalHeight) setAspect(img.naturalWidth / img.naturalHeight); }} />
+            {activeBox && (
+              <span
+                aria-hidden="true"
+                className="opd-spotlight-band"
+                style={{
+                  left: (activeBox[0] / 10) + '%',
+                  top: (activeBox[1] / 10) + '%',
+                  width: Math.max(10, (activeBox[2] - activeBox[0]) / 10) + '%',
+                  height: Math.max(4, (activeBox[3] - activeBox[1]) / 10) + '%',
+                }}
+              />
+            )}
           </button>
           </div></div><div className="opd-controls">
             <button type="button" aria-label="Change zoom" onClick={() => setScale(scale === 3 ? 1 : scale + 1)}>{scale}×</button>
@@ -332,6 +360,7 @@ export function OpdPrescriptionPage() {
           <ClipboardCheck className="h-5 w-5 shrink-0" aria-hidden="true" />{sample ? 'Sample results' : 'Prescription review'}
         </h2>
         <p className="my-3 rounded-lg border border-[var(--brand-saffron)] bg-[var(--bg-subtle)] p-3 text-sm font-semibold">{result.clinical_safety_notice}</p>
+        <OpdClinicalSignalsBar result={result} />
         {draft === null && !result.medicines.length && <aside className="opd-recovery" role="status">
           <h3 className="font-bold">No readable medicine lines</h3>
           <p className="my-2 text-sm">{result.zero_row_reason === 'blank_or_unreadable'
@@ -401,8 +430,10 @@ export function OpdPrescriptionPage() {
             <thead className="sr-only bg-[var(--bg-subtle)] lg:not-sr-only">
               <tr>{headers.map((heading) => <th scope="col" className="break-words p-2" key={heading}>{heading}</th>)}</tr>
             </thead>
-            <tbody className="block lg:table-row-group">{medicineRows(result).map((row, index) => (
-              <tr data-reviewed-hidden={reviewOnly && result.medicines[index].reviewer_confirmed && !result.medicines[index].top_candidate?.name_only} className="grid grid-cols-2 border-t border-[var(--border-hairline)] p-2 lg:table-row" key={index}>
+            <tbody className="block lg:table-row-group">{medicineRows(result).map((row, index) => {
+              const schedCls = inferScheduleClass(result.medicines[index]);
+              return (
+              <tr data-active-row={activeRow === index ? 'true' : undefined} data-reviewed-hidden={reviewOnly && result.medicines[index].reviewer_confirmed && !result.medicines[index].top_candidate?.name_only} className="grid cursor-pointer grid-cols-2 border-t border-[var(--border-hairline)] p-2 lg:table-row" key={index} onClick={() => setActiveRow(index)}>
                 {row.map((cell, cellIndex) => <td key={cellIndex} className={'min-w-0 break-words p-2 align-top ' +
                   (cellIndex < 3 ? 'col-span-2 ' : '') + (!cell && cellIndex > 1 ? 'hidden lg:table-cell' : '')}>
                   <span aria-hidden="true" className="mb-1 block text-xs font-semibold text-[var(--ink-secondary)] lg:hidden">{headers[cellIndex]}</span>
@@ -417,7 +448,14 @@ export function OpdPrescriptionPage() {
                       form={result.medicines[index].dosage_form} line={index + 1} choose={choice => {
                         stopSpeech(); setOriginal(original ?? result); setResult(confirmMedicine(result, index, choice));
                       }} />}
-                  </fieldset> : cellIndex === 7 ? <span className="inline-block rounded-md bg-[var(--bg-subtle)] p-1 text-xs font-semibold">{cell}</span> : cell || '—'}
+                  </fieldset> : cellIndex === 7 ? <div className="flex flex-wrap gap-1">
+                    <span className="inline-block rounded-md bg-[var(--bg-subtle)] p-1 text-xs font-semibold">{cell}</span>
+                    {schedCls !== 'UNVERIFIED' && (
+                      <span className="inline-block rounded-md border border-[var(--border-hairline)] px-1.5 py-0.5 text-[11px] font-bold">
+                        {schedCls === 'OTC' ? 'OTC' : 'Sch ' + schedCls}
+                      </span>
+                    )}
+                  </div> : cell || '—'}
                   {cellIndex === 0 && (lineEdit?.index === index ? <form className="mt-2 grid gap-2" onSubmit={(event) => {
                     event.preventDefault(); void checkLines();
                   }}>
@@ -433,7 +471,8 @@ export function OpdPrescriptionPage() {
                   }}>Edit line {index + 1}</button>)}
                 </td>)}
               </tr>
-            ))}</tbody>
+              );
+            })}</tbody>
           </table>
         </div>}
         {missing.length > 0 && <div className="my-4 rounded-xl bg-[var(--bg-subtle)] p-4">
@@ -457,8 +496,10 @@ export function OpdPrescriptionPage() {
           <button type="button" className={secondary} onClick={() => void navigator.clipboard.writeText(shownText).then(() => toast('Copied'), () => toast('Clipboard is unavailable'))}>Copy</button>
           <button type="button" className={secondary} onClick={() => window.print()}>Print review</button>
           <button type="button" className={secondary} onClick={() => download(exportOpdCsv(result), 'csv')}>.csv</button>
+          <button type="button" className={secondary} onClick={() => download(exportScheduleH1Csv(result), 'h1-register.csv')}>Schedule H1 .csv</button>
           <button type="button" className={secondary} onClick={() => download(exportOpdXlsx(result), 'xlsx')}>.xlsx</button>
           <button type="button" className={secondary} onClick={() => download(new Blob([opdReportJson(result)], { type: 'application/json' }), 'json')}>.json</button>
+          <button type="button" className={secondary} onClick={() => download(new Blob([JSON.stringify(buildClientAbdmFhirBundle(result), null, 2)], { type: 'application/json' }), 'fhir-r4.json')}>ABDM FHIR R4</button>
         </div>
         <pre className="max-h-72 overflow-y-auto whitespace-pre-wrap break-words rounded-xl bg-[var(--bg-subtle)] p-4 text-xs">{shownText || 'No readable text.'}</pre>
         </>}

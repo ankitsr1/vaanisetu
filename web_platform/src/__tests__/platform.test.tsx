@@ -13,7 +13,11 @@ import {
   isAbortError,
   validateBackendUrl,
 } from '../lib/apiClient';
-import { confirmMedicine, opdExportRows, opdReportJson, prescriptionSpeech, sampleResult } from '../lib/opdPrescription';
+import {
+  buildClientAbdmFhirBundle, confirmMedicine, exportScheduleH1Csv,
+  opdExportRows, opdReportJson, prescriptionSpeech, sampleResult, scheduleH1CsvRows,
+} from '../lib/opdPrescription';
+import { formatCsvRow } from '../lib/csvSanitize';
 import { LANGUAGES_23, formatDropdownLanguageLabel, getLanguageMeta, resolveHometownOrPin } from '../data/languages';
 import {
   DOC_SAMPLES,
@@ -2244,6 +2248,47 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.2.0-web)', () => {
     expect(sumCard.textContent).toContain('Zero Disk Audio');
     expect(sumCard.textContent).not.toContain('9899346183');
     unmount();
+    expect(errSpy).not.toHaveBeenCalled();
+    errSpy.mockRestore();
+  });
+
+  it('Phase 58: renders 3-step OPD stepper, Ink-to-Card spotlight, ABDM FHIR R4, Schedule H1 CSV, and OPD API pricing', async () => {
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { unmount } = renderAt('/products/opd-prescription');
+    expect(await screen.findByText('1. Scan Full Sheet')).toBeVisible();
+    expect(screen.getByText('2. Tap-to-Highlight & Confirm')).toBeVisible();
+    fireEvent.click(screen.getByRole('button', { name: /show sample results/i }));
+
+    // Click row 1 to activate Ink-to-Card spotlight band on sheet
+    const rows = document.querySelectorAll('tbody tr');
+    expect(rows.length).toBeGreaterThanOrEqual(2);
+    fireEvent.click(rows[0]);
+    expect(rows[0].getAttribute('data-active-row')).toBe('true');
+    expect(document.querySelector('.opd-spotlight-band')).not.toBeNull();
+
+    // Switch to ABDM FHIR R4 view
+    fireEvent.click(screen.getByRole('button', { name: 'FHIR R4' }));
+    expect(screen.getByText(/440545006/)).toBeInTheDocument();
+
+    // Pure helper checks: ABDM FHIR R4 bundle + formula-safe Schedule H1 CSV
+    const bundle = buildClientAbdmFhirBundle(sampleResult);
+    expect(bundle.resourceType).toBe('Bundle');
+    const h1Input = { ...sampleResult, doctor_clinic_details: { doctor_name: '=CMD|calc' } };
+    const h1Blob = exportScheduleH1Csv(h1Input);
+    expect(h1Blob.type).toContain('text/csv');
+    const csvText = scheduleH1CsvRows(h1Input).map(formatCsvRow).join('\r\n');
+    expect(csvText).toContain("'=CMD|calc");
+    unmount();
+
+    // Developers page shows OPD Rx API + FHIR R4 tab & 4-tier OPD pricing estimator
+    const { unmount: unmountDev } = renderAt('/developers');
+    fireEvent.click(await screen.findByRole('button', { name: 'OPD Rx API + FHIR R4' }));
+    expect(
+      screen.getAllByText(/\/v1\/opd\/extract\?format=abdm_fhir_r4/).length,
+    ).toBeGreaterThanOrEqual(2);
+    expect(screen.getByText(/Per-Image OPD API Pricing/i)).toBeInTheDocument();
+    unmountDev();
+
     expect(errSpy).not.toHaveBeenCalled();
     errSpy.mockRestore();
   });

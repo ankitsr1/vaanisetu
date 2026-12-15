@@ -5,13 +5,13 @@ import { DEFAULT_PUBLIC_API_HTTP, DEFAULT_PUBLIC_API_WS } from '../lib/runtimeOr
 
 export const SdkQuickstart: React.FC = () => {
   const { toast } = usePlatform();
-  const [tab, setTab] = useState<'mcp' | 'smartframe' | 'python' | 'ts' | 'curl'>('mcp');
+  const [tab, setTab] = useState<'mcp' | 'opdApi' | 'smartframe' | 'python' | 'ts' | 'curl'>('mcp');
 
   const apiBase = DEFAULT_PUBLIC_API_HTTP;
   const wsBase = DEFAULT_PUBLIC_API_WS;
 
   const snippets = useMemo<
-    Record<'mcp' | 'smartframe' | 'python' | 'ts' | 'curl', { label: string; code: string }>
+    Record<'mcp' | 'opdApi' | 'smartframe' | 'python' | 'ts' | 'curl', { label: string; code: string }>
   >(
     () => ({
       mcp: {
@@ -28,6 +28,14 @@ export const SdkQuickstart: React.FC = () => {
     }
   }
 }`,
+      },
+      opdApi: {
+        label: 'OPD Rx API + FHIR R4',
+        code: `# Metered OPD Prescription API (0 B PHI Disk · Atomic Idempotency · ABDM FHIR R4 v6.5.0)
+curl -X POST "${apiBase}/v1/opd/extract?format=abdm_fhir_r4" \\
+  -H "X-API-Key: vs_live_YOUR_SCOPED_KEY" \\
+  -H "Idempotency-Key: rx-opd-2026-0001" \\
+  -F "file=@opd_prescription.jpg"`,
       },
       smartframe: {
         label: 'Smart AI Frame (AR HUD)',

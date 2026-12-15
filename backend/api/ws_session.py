@@ -683,10 +683,10 @@ class BodySizeLimitMiddleware:
 
         headers = {k.lower(): v for k, v in scope.get("headers", [])}
         ctype = headers.get(b"content-type", b"").decode("latin1").lower()
+        base_ctype = ctype.split(";")[0].strip()
+        req_path = str(scope.get("path") or "")
         limit = self.max_upload_bytes if "multipart/form-data" in ctype else self.max_json_bytes
-        if scope.get("path") == "/v1/documents/opd-prescription" and ctype.split(";")[
-            0
-        ].strip() in {
+        if req_path == "/v1/documents/opd-prescription" and base_ctype in {
             "application/octet-stream",
             "image/jpeg",
             "image/png",
@@ -696,6 +696,17 @@ class BodySizeLimitMiddleware:
             "image/x-ms-bmp",
         }:
             limit = min(self.max_upload_bytes, 15 * 1024 * 1024)
+        elif req_path == "/v1/opd/extract" and base_ctype in {
+            "application/octet-stream",
+            "application/pdf",
+            "application/json",
+            "image/jpeg",
+            "image/png",
+            "image/webp",
+        }:
+            limit = min(self.max_upload_bytes, 14 * 1024 * 1024)
+        elif req_path == "/v1/opd/batch" and base_ctype == "application/json":
+            limit = self.max_upload_bytes
         raw_cl = headers.get(b"content-length")
         if raw_cl is not None:
             try:
