@@ -238,3 +238,14 @@ def test_named_tunnel_converges_without_15s_stale_kv_and_scripts_hardened(monkey
     vc_ps1 = (ROOT_DIR / "scripts" / "start_vc_demo.ps1").read_text(encoding="utf-8")
     assert "Wait-TunnelHealthy" in vc_ps1
     assert "CLOUDFLARED_TUNNEL_TOKEN" in vc_ps1
+    assert "Start-CloudflareTunnelManaged" in vc_ps1
+    assert "Start-VaaniBackendPair" in vc_ps1
+    assert "OLLAMA_MAX_LOADED_MODELS" in vc_ps1
+    assert "-and ($null -eq $cfProc -or -not $cfProc.HasExited)" not in vc_ps1
+
+    start_bat_txt = (ROOT_DIR / "start_vaanisetu_gpu.bat").read_text(encoding="utf-8")
+    assert "--timeout 240" in start_bat_txt
+    assert "11436" in start_bat_txt
+    assert "OLLAMA_MAX_LOADED_MODELS=1" in start_bat_txt
+    restart_bat_txt = (ROOT_DIR / "restart_vaanisetu_gpu.bat").read_text(encoding="utf-8")
+    assert "--local" in restart_bat_txt

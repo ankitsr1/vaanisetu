@@ -87,6 +87,8 @@ $env:HF_HUB_DISABLE_XET = "1"
 $env:VAANISETU_PREWARM = "1"
 $env:VAANISETU_ALLOW_DOTENV_RELOAD = "1"
 if (-not $env:OLLAMA_KEEP_ALIVE) { $env:OLLAMA_KEEP_ALIVE = "30m" }
+if (-not $env:OLLAMA_MAX_LOADED_MODELS) { $env:OLLAMA_MAX_LOADED_MODELS = "1" }
+if (-not $env:OLLAMA_NUM_PARALLEL) { $env:OLLAMA_NUM_PARALLEL = "1" }
 if (-not $env:VAANISETU_ENABLE_OLLAMA_KEEPALIVE -and $Profile -ne "mock") {
     $env:VAANISETU_ENABLE_OLLAMA_KEEPALIVE = "1"
 }
@@ -152,9 +154,42 @@ if (-not (Get-Command cloudflared -ErrorAction SilentlyContinue)) {
 }
 
 $uvicornProc = $null
+$opdWorkerProc = $null
 $cfProc = $null
 $cfOutLog = [System.IO.Path]::GetTempFileName()
 $cfErrLog = [System.IO.Path]::GetTempFileName()
+
+function Stop-ProcSafely {
+    param($Proc)
+    if ($null -ne $Proc) {
+        try {
+            if (-not $Proc.HasExited) {
+                Stop-Process -Id $Proc.Id -Force -ErrorAction SilentlyContinue
+            }
+        } catch {
+            # Already exited
+        }
+    }
+}
+
+function Start-VaaniBackendPair {
+    param([int]$TargetPort, [bool]$EnableOpdWorker, [string]$PyPath, [string]$RootDir)
+    Get-CimInstance Win32_Process -Filter "Name='python.exe'" -ErrorAction SilentlyContinue |
+        Where-Object { $_.CommandLine -like '*start_opd_vision_worker*' } |
+        ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    Get-NetTCPConnection -LocalPort 11436 -State Listen -ErrorAction SilentlyContinue |
+        ForEach-Object { Stop-Process -Id $_.OwningProcess -Force -ErrorAction SilentlyContinue }
+    $uv = Start-Process -FilePath $PyPath `
+        -ArgumentList @("-m", "uvicorn", "backend.app:app", "--host", "127.0.0.1", "--port", "$TargetPort", "--log-level", "warning") `
+        -PassThru -NoNewWindow
+    $opd = $null
+    if ($EnableOpdWorker) {
+        $opd = Start-Process -FilePath $PyPath -WindowStyle Hidden -WorkingDirectory $RootDir -ArgumentList @(
+            "-m", "scripts.start_opd_vision_worker", [string]$uv.Id
+        ) -PassThru
+    }
+    return @{ Uvicorn = $uv; OpdWorker = $opd }
+}
 
 try {
     Write-Host "[VaaniSetu VC Demo] Starting FastAPI ($Profile / $LicenseMode) on 127.0.0.1:$Port..."
@@ -163,15 +198,9 @@ try {
         $env:VAANISETU_OPD_READER_KEY = [Guid]::NewGuid().ToString("N") + [Guid]::NewGuid().ToString("N")
         $env:VAANISETU_OPD_READER_ID = [Guid]::NewGuid().ToString("N")
     }
-    $uvicornProc = Start-Process -FilePath $PythonExe `
-        -ArgumentList @("-m", "uvicorn", "backend.app:app", "--host", "127.0.0.1", "--port", "$Port", "--log-level", "warning") `
-        -PassThru -NoNewWindow
-
-    if ($useOpdWorker) {
-        Start-Process -FilePath $PythonExe -WindowStyle Hidden -WorkingDirectory $RepoRoot -ArgumentList @(
-            "-m", "scripts.start_opd_vision_worker", [string]$uvicornProc.Id
-        ) | Out-Null
-    }
+    $pair = Start-VaaniBackendPair -TargetPort $Port -EnableOpdWorker $useOpdWorker -PyPath $PythonExe -RootDir $RepoRoot
+    $uvicornProc = $pair.Uvicorn
+    $opdWorkerProc = $pair.OpdWorker
     $healthReady = $false
     for ($i = 0; $i -lt 240; $i++) {
         if ($uvicornProc.HasExited) {
@@ -318,7 +347,11 @@ try {
         $prevEap = $ErrorActionPreference
         $ErrorActionPreference = "Continue"
         try {
-            $wranglerCmd = if (Get-Command wrangler -ErrorAction SilentlyContinue) { @("wrangler") }
+            $localWrangler = Join-Path $RepoRoot "web_platform\node_modules\.bin\wrangler.cmd"
+            $gwWrangler = Join-Path $RepoRoot "deploy\cf_worker_gateway\node_modules\.bin\wrangler.cmd"
+            $wranglerCmd = if (Test-Path $localWrangler) { @($localWrangler) }
+                           elseif (Test-Path $gwWrangler) { @($gwWrangler) }
+                           elseif (Get-Command wrangler -ErrorAction SilentlyContinue) { @("wrangler") }
                            elseif (Get-Command npx -ErrorAction SilentlyContinue) { @("npx", "--yes", "wrangler") }
                            else { @() }
             if ($wranglerCmd.Count -gt 0) {
@@ -331,13 +364,18 @@ try {
                     & $cmdExe @prefixArgs kv key put --namespace-id $KvNamespaceId --remote "active_backend_updated_at" "$nowUtc" 2>$null | Out-Null
                     $putTsExit = $LASTEXITCODE
                     if ($putWsExit -eq 0 -and $putTsExit -eq 0) {
-                        $verifiedVal = (& $cmdExe @prefixArgs kv key get --namespace-id $KvNamespaceId --remote "active_backend_ws" 2>$null | Out-String).Trim()
-                        if ($LASTEXITCODE -eq 0 -and $verifiedVal -eq $TargetWsUrl) {
-                            $synced = $true
-                            break
+                        # Allow Cloudflare KV edge write propagation before read-back verification
+                        for ($r = 0; $r -lt 3; $r++) {
+                            Start-Sleep -Seconds 2
+                            $verifiedVal = (& $cmdExe @prefixArgs kv key get --namespace-id $KvNamespaceId --remote "active_backend_ws" 2>$null | Out-String).Trim()
+                            if ($LASTEXITCODE -eq 0 -and $verifiedVal -match [regex]::Escape($TargetWsUrl)) {
+                                $synced = $true
+                                break
+                            }
                         }
+                        if ($synced) { break }
                     }
-                    Start-Sleep -Seconds 1
+                    Start-Sleep -Seconds 2
                 }
             }
         } catch {
@@ -378,11 +416,107 @@ try {
     Write-Host "  Scan the QR code on your phone to speak live! Press Ctrl+C to shut down cleanly." -ForegroundColor Yellow
     Write-Host "========================================================================" -ForegroundColor Cyan
 
+    function Start-CloudflareTunnelManaged {
+        Stop-ProcSafely $script:cfProc
+        Remove-Item -Path $script:cfOutLog, $script:cfErrLog -Force -ErrorAction SilentlyContinue
+        $script:cfOutLog = [System.IO.Path]::GetTempFileName()
+        $script:cfErrLog = [System.IO.Path]::GetTempFileName()
+        if ($UseNamedToken) {
+            $script:cfProc = Start-Process -FilePath "cloudflared" `
+                -ArgumentList @("tunnel", "--no-autoupdate", "run", "--token", $TunnelToken) `
+                -RedirectStandardOutput $script:cfOutLog -RedirectStandardError $script:cfErrLog `
+                -PassThru -NoNewWindow
+            $null = Wait-TunnelHealthy -HttpsBase $PublicHttpsUrl -MaxWaitSeconds 35
+            return $true
+        }
+        if ($HasLocalNamedConfig) {
+            $cfArgs = @("tunnel", "--no-autoupdate")
+            if (-not [string]::IsNullOrWhiteSpace($TunnelConfig) -and (Test-Path $TunnelConfig)) {
+                $cfArgs += @("--config", $TunnelConfig)
+            }
+            $cfArgs += @("run", $TunnelName)
+            $script:cfProc = Start-Process -FilePath "cloudflared" `
+                -ArgumentList $cfArgs `
+                -RedirectStandardOutput $script:cfOutLog -RedirectStandardError $script:cfErrLog `
+                -PassThru -NoNewWindow
+            $null = Wait-TunnelHealthy -HttpsBase $PublicHttpsUrl -MaxWaitSeconds 35
+            return $true
+        }
+        $script:cfProc = Start-Process -FilePath "cloudflared" `
+            -ArgumentList @("tunnel", "--no-autoupdate", "--url", "http://127.0.0.1:$Port") `
+            -RedirectStandardOutput $script:cfOutLog -RedirectStandardError $script:cfErrLog `
+            -PassThru -NoNewWindow
+        $newPublicUrl = ""
+        for ($wi = 0; $wi -lt 60; $wi++) {
+            if ($script:cfProc.HasExited) { break }
+            $wCombined = ""
+            if (Test-Path $script:cfOutLog) { $wCombined += (Get-Content $script:cfOutLog -Raw -ErrorAction SilentlyContinue) }
+            if (Test-Path $script:cfErrLog) { $wCombined += (Get-Content $script:cfErrLog -Raw -ErrorAction SilentlyContinue) }
+            if ($wCombined -match "https://([a-z0-9-]+)\.trycloudflare\.com") {
+                $newPublicUrl = $Matches[0].TrimEnd("/")
+                break
+            }
+            Start-Sleep -Milliseconds 500
+        }
+        if (-not [string]::IsNullOrWhiteSpace($newPublicUrl)) {
+            $script:PublicHttpsUrl = $newPublicUrl
+            $script:WsUrl = $newPublicUrl -replace "^https://", "wss://"
+            $null = Wait-TunnelHealthy -HttpsBase $script:PublicHttpsUrl -MaxWaitSeconds 35
+            $null = Publish-VaaniSetuKvBackend -TargetWsUrl $script:WsUrl
+            return $true
+        }
+        return $false
+    }
+
     $IsQuickTunnel = (-not $UseNamedToken) -and (-not $HasLocalNamedConfig)
     $lastWatchdogAt = [DateTime]::UtcNow
     $tunnelFailCount = 0
-    while (-not $uvicornProc.HasExited -and ($null -eq $cfProc -or -not $cfProc.HasExited)) {
+    $backendRestarts = [System.Collections.Generic.Queue[datetime]]::new()
+    while ($true) {
         Start-Sleep -Seconds 1
+
+        # 1. Self-heal FastAPI GPU server if it exited unexpectedly (never silently die)
+        if ($null -eq $uvicornProc -or $uvicornProc.HasExited) {
+            $nowUtc = [DateTime]::UtcNow
+            while ($backendRestarts.Count -gt 0 -and ($nowUtc - $backendRestarts.Peek()).TotalMinutes -gt 10) {
+                $null = $backendRestarts.Dequeue()
+            }
+            if ($backendRestarts.Count -ge 5) {
+                Write-Warning "[VaaniSetu VC Demo] FastAPI exited 5 times within 10 minutes; stopping supervisor."
+                break
+            }
+            $exitCode = if ($uvicornProc) { $uvicornProc.ExitCode } else { -1 }
+            Write-Warning "[VaaniSetu VC Demo] FastAPI exited (code=$exitCode). Auto-restarting GPU backend in 3s..."
+            $backendRestarts.Enqueue($nowUtc)
+            Stop-ProcSafely $opdWorkerProc
+            Start-Sleep -Seconds 3
+            $pair = Start-VaaniBackendPair -TargetPort $Port -EnableOpdWorker $useOpdWorker -PyPath $PythonExe -RootDir $RepoRoot
+            $uvicornProc = $pair.Uvicorn
+            $opdWorkerProc = $pair.OpdWorker
+            for ($ri = 0; $ri -lt 120; $ri++) {
+                if ($uvicornProc.HasExited) { break }
+                try {
+                    $rh = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/health" -TimeoutSec 2
+                    if ($rh.status -eq "ok") { break }
+                } catch {
+                    Start-Sleep -Milliseconds 500
+                }
+            }
+            continue
+        }
+
+        # 2. Never terminate GPU backend if cloudflared exits or restarts on transient network drop!
+        if (-not $SkipTunnel -and ($null -eq $cfProc -or $cfProc.HasExited)) {
+            Write-Warning "[VaaniSetu VC Demo] Cloudflare tunnel exited; respawning tunnel without stopping GPU backend..."
+            Start-Sleep -Seconds 2
+            if (Start-CloudflareTunnelManaged) {
+                Write-Host "[VaaniSetu VC Demo] Cloudflare tunnel restored -> $WsUrl" -ForegroundColor Green
+            }
+            $tunnelFailCount = 0
+            $lastWatchdogAt = [DateTime]::UtcNow
+            continue
+        }
+
         if (([DateTime]::UtcNow - $lastWatchdogAt).TotalSeconds -ge 45) {
             $lastWatchdogAt = [DateTime]::UtcNow
             $localHealthy = $false
@@ -392,7 +526,7 @@ try {
             } catch {
                 $localHealthy = $false
             }
-            if ($localHealthy -and -not [string]::IsNullOrWhiteSpace($PublicHttpsUrl)) {
+            if ($localHealthy -and -not $SkipTunnel -and -not [string]::IsNullOrWhiteSpace($PublicHttpsUrl)) {
                 $tunnelHealthyNow = $false
                 try {
                     $thNow = Invoke-RestMethod -Uri "$PublicHttpsUrl/health" -TimeoutSec 6
@@ -404,37 +538,11 @@ try {
                     $tunnelFailCount = 0
                 } else {
                     $tunnelFailCount += 1
-                    if ($IsQuickTunnel -and $tunnelFailCount -ge 2) {
-                        Write-Warning "[VaaniSetu VC Demo] Quick Tunnel unresponsive twice while local API healthy; restarting cloudflared and refreshing KV..."
+                    if ($tunnelFailCount -ge 2) {
+                        Write-Warning "[VaaniSetu VC Demo] Tunnel unresponsive twice while local API healthy; restarting cloudflared and refreshing KV..."
                         $tunnelFailCount = 0
-                        if ($cfProc -ne $null -and -not $cfProc.HasExited) {
-                            Stop-Process -Id $cfProc.Id -Force -ErrorAction SilentlyContinue
-                        }
-                        Remove-Item -Path $cfOutLog, $cfErrLog -Force -ErrorAction SilentlyContinue
-                        $cfOutLog = [System.IO.Path]::GetTempFileName()
-                        $cfErrLog = [System.IO.Path]::GetTempFileName()
-                        $cfProc = Start-Process -FilePath "cloudflared" `
-                            -ArgumentList @("tunnel", "--no-autoupdate", "--url", "http://127.0.0.1:$Port") `
-                            -RedirectStandardOutput $cfOutLog -RedirectStandardError $cfErrLog `
-                            -PassThru -NoNewWindow
-                        $newPublicUrl = ""
-                        for ($wi = 0; $wi -lt 60; $wi++) {
-                            if ($cfProc.HasExited) { break }
-                            $wCombined = ""
-                            if (Test-Path $cfOutLog) { $wCombined += (Get-Content $cfOutLog -Raw -ErrorAction SilentlyContinue) }
-                            if (Test-Path $cfErrLog) { $wCombined += (Get-Content $cfErrLog -Raw -ErrorAction SilentlyContinue) }
-                            if ($wCombined -match "https://([a-z0-9-]+)\.trycloudflare\.com") {
-                                $newPublicUrl = $Matches[0].TrimEnd("/")
-                                break
-                            }
-                            Start-Sleep -Milliseconds 500
-                        }
-                        if (-not [string]::IsNullOrWhiteSpace($newPublicUrl)) {
-                            $PublicHttpsUrl = $newPublicUrl
-                            $WsUrl = $PublicHttpsUrl -replace "^https://", "wss://"
-                            $null = Wait-TunnelHealthy -HttpsBase $PublicHttpsUrl -MaxWaitSeconds 35
-                            $null = Publish-VaaniSetuKvBackend -TargetWsUrl $WsUrl
-                            Write-Host "[VaaniSetu VC Demo] Quick Tunnel healed -> $WsUrl" -ForegroundColor Green
+                        if (Start-CloudflareTunnelManaged) {
+                            Write-Host "[VaaniSetu VC Demo] Tunnel healed -> $WsUrl" -ForegroundColor Green
                         }
                     }
                 }
@@ -449,11 +557,8 @@ try {
             Write-Host "[VaaniSetu VC Demo] Restored Cloudflare KV back to 24/7 permanent backend: $RestorePermanentUrl" -ForegroundColor Green
         }
     }
-    if ($cfProc -ne $null -and -not $cfProc.HasExited) {
-        Stop-Process -Id $cfProc.Id -Force -ErrorAction SilentlyContinue
-    }
-    if ($uvicornProc -ne $null -and -not $uvicornProc.HasExited) {
-        Stop-Process -Id $uvicornProc.Id -Force -ErrorAction SilentlyContinue
-    }
+    Stop-ProcSafely $cfProc
+    Stop-ProcSafely $opdWorkerProc
+    Stop-ProcSafely $uvicornProc
     Remove-Item -Path $cfOutLog, $cfErrLog -Force -ErrorAction SilentlyContinue
 }

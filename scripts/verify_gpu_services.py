@@ -150,7 +150,9 @@ def wait_for_services_ready(
 
     kv_body: dict[str, Any] = {}
     if check_kv:
-        propagation_budget = 90.0 if launcher_pid is not None else min(30.0, timeout_sec)
+        propagation_budget = (
+            max(120.0, timeout_sec * 0.6) if launcher_pid is not None else min(30.0, timeout_sec)
+        )
         kv_deadline = max(time.monotonic() + propagation_budget, deadline)
         kv_delay = 1.0
         kv_converged = False

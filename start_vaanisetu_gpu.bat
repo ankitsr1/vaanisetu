@@ -8,13 +8,13 @@ set "no_proxy=127.0.0.1,localhost,::1"
 REM ============================================================================
 REM  VaaniSetu (वाणीसेतु) — Sovereign RTX GPU & Website Services Launcher
 REM  Starts: (1) Ollama Local VLM (glm-ocr:q8_0), (2) FastAPI 8 GB RTX Engine,
-REM          (3) Cloudflare Tunnel + KV Sync for https://vaanisetu.pages.dev/
+REM          (3) OPD Vision Worker (11436), (4) Cloudflare Tunnel + KV Sync
 REM  Usage:
 REM    start_vaanisetu_gpu.bat           Interactive foreground launcher (Ctrl+C stops cleanly)
 REM    start_vaanisetu_gpu.bat --bg      Background launch + wait until all GPU endpoints pass
 REM    start_vaanisetu_gpu.bat --local   Background launch Ollama + RTX FastAPI locally (no tunnel)
-REM    start_vaanisetu_gpu.bat --restart Stop all running GPU/tunnel/Ollama services, then restart (--bg)
-REM    start_vaanisetu_gpu.bat --stop    Stop port 8000 backend, Cloudflare tunnel & Ollama cleanly
+REM    start_vaanisetu_gpu.bat --restart Stop all running GPU/tunnel/Ollama services, then restart
+REM    start_vaanisetu_gpu.bat --stop    Stop ports 8000/11436 backend, tunnel & Ollama cleanly
 REM    start_vaanisetu_gpu.bat --check   Verify running GPU, Ollama, KV & WebSocket endpoints
 REM    start_vaanisetu_gpu.bat --dry-run Inspect prerequisites & configuration without spawning
 REM ============================================================================
@@ -49,7 +49,9 @@ if /I "!ACTION!"=="restart" (
     if not "%~2"=="" (
         if /I not "%~2"=="--interactive" (
             if /I not "%~2"=="--bg" (
-                if /I not "%~2"=="-bg" goto :err_bad_arg2
+                if /I not "%~2"=="-bg" (
+                    if /I not "%~2"=="--local" goto :err_bad_arg2
+                )
             )
         )
     )
@@ -78,12 +80,12 @@ goto :start_gpu_and_services
 
 :err_bad_arg
 echo [ERROR] Unknown option: %~1
-echo Usage: start_vaanisetu_gpu.bat [--start ^| --bg ^| --restart ^| --stop ^| --check ^| --dry-run]
+echo Usage: start_vaanisetu_gpu.bat [--start ^| --bg ^| --local ^| --restart [--bg^|--interactive^|--local] ^| --stop ^| --check ^| --dry-run]
 exit /b 2
 
 :err_bad_arg2
 echo [ERROR] Unexpected option: %~2
-echo Usage: start_vaanisetu_gpu.bat [--start ^| --bg ^| --restart [--interactive ^| --bg] ^| --stop ^| --check ^| --dry-run]
+echo Usage: start_vaanisetu_gpu.bat [--start ^| --bg ^| --local ^| --restart [--interactive ^| --bg ^| --local] ^| --stop ^| --check ^| --dry-run]
 exit /b 2
 
 :resolve_python
@@ -165,7 +167,7 @@ if exist "%USERPROFILE%\.cloudflared\vaanisetu-rtx-config.yml" (
 ) else (
     echo   Tunnel    : Quick Tunnel fallback ^(run scripts\setup_named_tunnel.ps1 -Hostname api.^<domain^> to pin permanently^)
 )
-echo   Modes     : interactive default ^| --bg ^| --restart ^| --stop ^| --check ^| --dry-run
+echo   Modes     : interactive default ^| --bg ^| --local ^| --restart ^| --stop ^| --check ^| --dry-run
 echo   Script    : scripts\start_vc_demo.ps1 -Profile local_rtx_8gb -LicenseMode commercial_clean
 exit /b 0
 
@@ -174,6 +176,8 @@ echo [VaaniSetu GPU] Restarting all VaaniSetu GPU, Ollama, and Cloudflare servic
 call :stop_subroutine
 if /I "%~2"=="--interactive" (
     set "ACTION=interactive"
+) else if /I "%~2"=="--local" (
+    set "ACTION=local"
 ) else (
     set "ACTION=bg"
 )
@@ -188,13 +192,16 @@ if !ERRORLEVEL! EQU 0 (
     echo [WARN] nvidia-smi not detected; backend will select best available execution device.
 )
 
+set "OLLAMA_KEEP_ALIVE=30m"
+set "OLLAMA_MAX_LOADED_MODELS=1"
+set "OLLAMA_NUM_PARALLEL=1"
+set "VAANISETU_ENABLE_OLLAMA_KEEPALIVE=1"
+
 where ollama >nul 2>nul
 if !ERRORLEVEL! EQU 0 goto :ensure_ollama
 goto :reset_port_8000
 
 :ensure_ollama
-set "OLLAMA_KEEP_ALIVE=30m"
-set "VAANISETU_ENABLE_OLLAMA_KEEPALIVE=1"
 if not exist "!VC_LOG_DIR!" mkdir "!VC_LOG_DIR!"
 powershell -NoProfile -Command "try { $null = Invoke-RestMethod -Uri 'http://127.0.0.1:11434/api/tags' -TimeoutSec 2; exit 0 } catch { exit 1 }"
 if !ERRORLEVEL! EQU 0 (
@@ -202,11 +209,9 @@ if !ERRORLEVEL! EQU 0 (
     goto :reset_port_8000
 )
 echo [VaaniSetu GPU] Starting background Ollama VLM daemon on port 11434...
-powershell -NoProfile -Command "$logDir = $env:VC_LOG_DIR; Start-Process -FilePath 'ollama' -ArgumentList @('serve') -RedirectStandardOutput (Join-Path $logDir 'ollama_out.log') -RedirectStandardError (Join-Path $logDir 'ollama_err.log') -WindowStyle Hidden | Out-Null; for ($i = 0; $i -lt 20; $i++) { try { $null = Invoke-RestMethod -Uri 'http://127.0.0.1:11434/api/tags' -TimeoutSec 2; exit 0 } catch { Start-Sleep -Milliseconds 500 } }; exit 0"
+powershell -NoProfile -Command "$logDir = $env:VC_LOG_DIR; Start-Process -FilePath 'ollama' -ArgumentList @('serve') -RedirectStandardOutput (Join-Path $logDir 'ollama_out.log') -RedirectStandardError (Join-Path $logDir 'ollama_err.log') -WindowStyle Hidden | Out-Null; for ($i = 0; $i -lt 30; $i++) { try { $null = Invoke-RestMethod -Uri 'http://127.0.0.1:11434/api/tags' -TimeoutSec 2; exit 0 } catch { Start-Sleep -Milliseconds 500 } }; Write-Warning '[VaaniSetu GPU] Ollama did not respond on 11434 within 15s; continuing cleanly.'"
 
 :reset_port_8000
-set "OLLAMA_KEEP_ALIVE=30m"
-set "VAANISETU_ENABLE_OLLAMA_KEEPALIVE=1"
 call :stop_backend_only
 if /I "!ACTION!"=="bg" goto :launch_bg
 if /I "!ACTION!"=="local" goto :launch_local
@@ -223,11 +228,11 @@ if !ERRORLEVEL! NEQ 0 (
 )
 set "VC_BG_PID="
 if exist "!VC_LOG_DIR!\vc_demo.pid" set /p VC_BG_PID=<"!VC_LOG_DIR!\vc_demo.pid"
-echo [VaaniSetu GPU] Waiting for RTX GPU warmup and local endpoint checks...
+echo [VaaniSetu GPU] Waiting for RTX GPU warmup and local endpoint checks (timeout 240s)...
 if defined VC_BG_PID (
-    "!PYTHON_EXE!" -m scripts.verify_gpu_services --wait-ready --skip-kv --timeout 150 --launcher-pid !VC_BG_PID! --require-cuda
+    "!PYTHON_EXE!" -m scripts.verify_gpu_services --wait-ready --skip-kv --timeout 240 --launcher-pid !VC_BG_PID! --require-cuda
 ) else (
-    "!PYTHON_EXE!" -m scripts.verify_gpu_services --wait-ready --skip-kv --timeout 150 --require-cuda
+    "!PYTHON_EXE!" -m scripts.verify_gpu_services --wait-ready --skip-kv --timeout 240 --require-cuda
 )
 set "V_CODE=!ERRORLEVEL!"
 if !V_CODE! NEQ 0 (
@@ -250,11 +255,11 @@ if !ERRORLEVEL! NEQ 0 (
 )
 set "VC_BG_PID="
 if exist "!VC_LOG_DIR!\vc_demo.pid" set /p VC_BG_PID=<"!VC_LOG_DIR!\vc_demo.pid"
-echo [VaaniSetu GPU] Waiting for RTX GPU warmup, Cloudflare KV sync, and live endpoint checks...
+echo [VaaniSetu GPU] Waiting for RTX GPU warmup, Cloudflare KV sync, and live endpoint checks (timeout 240s)...
 if defined VC_BG_PID (
-    "!PYTHON_EXE!" -m scripts.verify_gpu_services --wait-ready --timeout 150 --launcher-pid !VC_BG_PID! --require-cuda
+    "!PYTHON_EXE!" -m scripts.verify_gpu_services --wait-ready --timeout 240 --launcher-pid !VC_BG_PID! --require-cuda
 ) else (
-    "!PYTHON_EXE!" -m scripts.verify_gpu_services --wait-ready --timeout 150 --require-cuda
+    "!PYTHON_EXE!" -m scripts.verify_gpu_services --wait-ready --timeout 240 --require-cuda
 )
 set "V_CODE=!ERRORLEVEL!"
 if !V_CODE! NEQ 0 (
@@ -281,19 +286,19 @@ exit /b !ERRORLEVEL!
 
 :stop_only
 call :stop_subroutine
-echo [VaaniSetu GPU] All GPU, backend, Cloudflare tunnel, and Ollama services stopped cleanly.
+echo [VaaniSetu GPU] All GPU, backend (8000/11436), Cloudflare tunnel, and Ollama services stopped cleanly.
 exit /b 0
 
 :stop_backend_only
-powershell -NoProfile -Command "$wrappers = Get-CimInstance Win32_Process -Filter \"Name='powershell.exe' OR Name='pwsh.exe'\" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -like '*start_vc_demo.ps1*' }; Get-NetTCPConnection -LocalPort 8000 -State Listen -ErrorAction SilentlyContinue | ForEach-Object { Stop-Process -Id $_.OwningProcess -Force -ErrorAction SilentlyContinue }; Get-Process cloudflared -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue; if ($wrappers) { foreach ($w in $wrappers) { try { Wait-Process -Id $w.ProcessId -Timeout 8 -ErrorAction SilentlyContinue } catch {} ; Stop-Process -Id $w.ProcessId -Force -ErrorAction SilentlyContinue } }; for ($i = 0; $i -lt 20; $i++) { $stillOpen = Get-NetTCPConnection -LocalPort 8000 -State Listen -ErrorAction SilentlyContinue; if (-not $stillOpen) { break }; Start-Sleep -Milliseconds 200 }"
+powershell -NoProfile -Command "$pidFile = Join-Path $env:VC_LOG_DIR 'vc_demo.pid'; if (Test-Path $pidFile) { $rawPid = (Get-Content $pidFile -ErrorAction SilentlyContinue | Select-Object -First 1).Trim(); if ($rawPid -match '^\d+$') { Stop-Process -Id ([int]$rawPid) -Force -ErrorAction SilentlyContinue }; Remove-Item -Path $pidFile -Force -ErrorAction SilentlyContinue }; $wrappers = Get-CimInstance Win32_Process -Filter \"Name='powershell.exe' OR Name='pwsh.exe'\" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -like '*start_vc_demo.ps1*' }; $opdWorkers = Get-CimInstance Win32_Process -Filter \"Name='python.exe'\" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -like '*start_opd_vision_worker*' }; foreach ($ow in $opdWorkers) { Stop-Process -Id $ow.ProcessId -Force -ErrorAction SilentlyContinue }; Get-NetTCPConnection -LocalPort 8000,11436 -State Listen -ErrorAction SilentlyContinue | ForEach-Object { Stop-Process -Id $_.OwningProcess -Force -ErrorAction SilentlyContinue }; Get-Process cloudflared -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue; if ($wrappers) { foreach ($w in $wrappers) { try { Wait-Process -Id $w.ProcessId -Timeout 8 -ErrorAction SilentlyContinue } catch {} ; Stop-Process -Id $w.ProcessId -Force -ErrorAction SilentlyContinue } }; for ($i = 0; $i -lt 25; $i++) { $stillOpen = Get-NetTCPConnection -LocalPort 8000,11436 -State Listen -ErrorAction SilentlyContinue; if (-not $stillOpen) { break }; Start-Sleep -Milliseconds 200 }"
 exit /b 0
 
 :stop_subroutine
-echo [VaaniSetu GPU] Stopping FastAPI backend (port 8000), Cloudflare tunnel, and Ollama VLM...
+echo [VaaniSetu GPU] Stopping FastAPI backend (8000), OPD vision worker (11436), Cloudflare tunnel, and Ollama VLM...
 call :stop_backend_only
-powershell -NoProfile -Command "Get-Process -Name 'ollama','ollama_llama_server' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue"
+powershell -NoProfile -Command "Get-Process -Name 'ollama','ollama_llama_server','llama-server' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue"
 exit /b 0
 
 :show_help
-echo Usage: start_vaanisetu_gpu.bat [--start ^| --bg ^| --restart [--interactive ^| --bg] ^| --stop ^| --check ^| --dry-run]
+echo Usage: start_vaanisetu_gpu.bat [--start ^| --bg ^| --local ^| --restart [--interactive ^| --bg ^| --local] ^| --stop ^| --check ^| --dry-run]
 exit /b 0
