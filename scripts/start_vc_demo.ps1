@@ -85,6 +85,7 @@ $env:TORCH_HOME = $TorchCache
 $env:VAANISETU_DEVICE = "auto"
 $env:HF_HUB_DISABLE_XET = "1"
 $env:VAANISETU_PREWARM = "1"
+$env:VAANISETU_ALLOW_DOTENV_RELOAD = "1"
 if (-not $env:OLLAMA_KEEP_ALIVE) { $env:OLLAMA_KEEP_ALIVE = "30m" }
 if (-not $env:VAANISETU_ENABLE_OLLAMA_KEEPALIVE -and $Profile -ne "mock") {
     $env:VAANISETU_ENABLE_OLLAMA_KEEPALIVE = "1"

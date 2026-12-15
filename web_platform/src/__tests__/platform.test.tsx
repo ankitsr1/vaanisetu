@@ -2217,4 +2217,28 @@ describe('VaaniSetu Flagship Multi-Page Web Platform (v2.2.0-web)', () => {
     expect(errSpy).not.toHaveBeenCalled();
     errSpy.mockRestore();
   });
+
+  it('Phase 56: distinguishes open BPO Hindi queries from confirm and supports smooth chip initiation without false escalation', async () => {
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { mapShortReplyIntent } = await import('../components/voice/liveTelephonyPresets');
+    expect(mapShortReplyIntent('डॉक्टर वर्मा से')).toBe('query');
+    expect(mapShortReplyIntent('open_utterance_route')).toBe('query');
+    expect(mapShortReplyIntent('Haan ji')).toBe('confirm');
+    expect(mapShortReplyIntent('Kal baat karna')).toBe('reschedule');
+    expect(mapShortReplyIntent('Transfer to human')).toBe('escalate');
+
+    const { unmount } = renderAt('/products/voice-agents');
+    await screen.findByTestId('live-telephony-desk');
+    fireEvent.click(screen.getByTestId('desk-preset-hospital_opd_rx'));
+    fireEvent.click(screen.getByTestId('desk-mode-browser'));
+    fireEvent.click(screen.getByRole('button', { name: 'Cardiology OPD timings kya hain?' }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('desk-transcript-feed').textContent).toContain('Token OPD-42');
+      expect(screen.getByTestId('desk-call-status-pill').textContent).toBe('Connected');
+    });
+    unmount();
+    expect(errSpy).not.toHaveBeenCalled();
+    errSpy.mockRestore();
+  });
 });

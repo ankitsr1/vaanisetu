@@ -17,7 +17,12 @@ from backend.security.guard import is_safe_outbound_http_url
 from backend.security.ip_stealth import sanitize_public_payload, sanitize_public_text
 
 OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://127.0.0.1:11434").strip().rstrip("/")
-LIVE_LLM_MODEL = os.getenv("VAANISETU_LIVE_CALL_LLM", "qwen3.5:9b").strip()
+_DEFAULT_CALL_LLM = (
+    "qwen3-vl:4b-instruct"
+    if os.getenv("VAANISETU_PROFILE", "").strip() == "local_rtx_8gb"
+    else "qwen3.5:9b"
+)
+LIVE_LLM_MODEL = os.getenv("VAANISETU_LIVE_CALL_LLM", _DEFAULT_CALL_LLM).strip()
 MIN_ANSWER_CONFIDENCE = 0.65
 MAX_UNRESOLVED_TURNS = 2
 
@@ -37,7 +42,14 @@ _TRANSFER_TRIGGERS = frozenset(
         "human agent",
         "transfer",
         "transfer to human",
-        "baat karni hai",
+        "agent se",
+        "कस्टमर केयर",
+        "एजेंट से बात",
+        "इंसान से बात",
+        "मैनेजर",
+        "अधिकारी",
+        "सुपरवाइजर",
+        "ट्रांसफर",
         "real person",
         "specialist",
     }
@@ -53,6 +65,28 @@ _DND_TRIGGERS = frozenset(
         "band karo",
         "remove my number",
         "mat call",
+        "कॉल मत करो",
+        "बंद करो",
+        "डीएनडी",
+        "मत कॉल",
+    }
+)
+_CLOSING_TRIGGERS = frozenset(
+    {
+        "thank you",
+        "thanks",
+        "bye",
+        "goodbye",
+        "bas itna hi",
+        "ho gaya",
+        "shukriya",
+        "dhanyawad",
+        "धन्यवाद",
+        "शुक्रिया",
+        "बस इतना ही",
+        "हो गया",
+        "रखता हूँ",
+        "रखती हूँ",
     }
 )
 _AFFIRM_SHORTCUTS = frozenset(
@@ -60,6 +94,8 @@ _AFFIRM_SHORTCUTS = frozenset(
         "haan",
         "haan ji",
         "haanji",
+        "ji haan",
+        "ji",
         "yes",
         "ok",
         "okay",
@@ -67,7 +103,18 @@ _AFFIRM_SHORTCUTS = frozenset(
         "sari",
         "aam",
         "avunu",
-        "ji",
+        "book kar do",
+        "kar do",
+        "kar dijiye",
+        "हाँ",
+        "हाँ जी",
+        "जी",
+        "जी हाँ",
+        "ठीक है",
+        "ओके",
+        "बुक कर दो",
+        "कर दो",
+        "कर दीजिए",
     }
 )
 _RESCHEDULE_SHORTCUTS = frozenset(
@@ -82,6 +129,11 @@ _RESCHEDULE_SHORTCUTS = frozenset(
         "call later",
         "later",
         "reschedule",
+        "कल",
+        "बाद में",
+        "व्यस्त",
+        "कल बात करना",
+        "अभी व्यस्त हूँ",
     }
 )
 _STOP_WORDS = frozenset(
@@ -124,6 +176,23 @@ _STOP_WORDS = frozenset(
         "when",
         "you",
         "your",
+        "से",
+        "को",
+        "का",
+        "की",
+        "के",
+        "में",
+        "है",
+        "हैं",
+        "हूँ",
+        "क्या",
+        "मेरा",
+        "मेरी",
+        "मुझे",
+        "और",
+        "या",
+        "पर",
+        "लिए",
     }
 )
 _FORBIDDEN_OUTPUT_RE = re.compile(
@@ -131,97 +200,168 @@ _FORBIDDEN_OUTPUT_RE = re.compile(
     r"cvv\s+number|card\s+password|ollama|qwen3(?:\.5)?|deepseek|xtragpt|rtx\s*4060)\b",
     re.IGNORECASE,
 )
-_TOKEN_RE = re.compile(r"[a-z0-9\u0900-\u097f]+", re.IGNORECASE)
+_TOKEN_RE = re.compile(r"[a-z0-9\u0900-\u0d7f]+", re.IGNORECASE)
 
 DOMAIN_KB_BY_AGENT: dict[str, list[dict[str, str]]] = {
     "agent_bfsi_trai": [
         {
-            "q": "Mera EMI due date aur amount kya hai? EMI schedule kab hai?",
-            "a": (
-                "Aapka verified monthly EMI Rs. 4,250 har mahine ki 10 तारीख (10th) ko "
-                "due hota hai. Aap UPI autopay ya netbanking se bina extra fee bhugtaan "
-                "kar sakte hain."
+            "q": (
+                "Mera EMI due date aur amount kya hai? EMI schedule kab hai? "
+                "ईएमआई किस्त कितनी तारीख?"
             ),
-            "tags": "emi due date amount schedule 4250 mahine 10th bhugtaan payment",
+            "a": (
+                "आपकी वेरिफाइड मासिक ई.एम.आई. ₹4,250 हर महीने की 10 तारीख को देय होती है। "
+                "आप यू.पी.आई. ऑटोपे या नेटबैंकिंग से बिना किसी अतिरिक्त शुल्क के भुगतान कर सकते हैं।"
+            ),
+            "tags": (
+                "emi due date amount schedule 4250 mahine 10th bhugtaan payment "
+                "ईएमआई किस्त राशि तारीख देय भुगतान लोन कर्ज"
+            ),
         },
         {
-            "q": "Foreclosure ya pre-closure charges kitne hain? Loan close kaise karein?",
+            "q": "Foreclosure ya pre-closure charges kitne hain? लोन बंद कैसे करें फोरक्लोजर शुल्क",
             "a": (
-                "Floating-rate retail loans par zero foreclosure charge lagta hai, aur "
-                "fixed-rate loans par 2% plus GST schedule applicable hota hai. "
-                "Pre-closure statement aapke registered email par bheja jaata hai."
+                "फ्लोटिंग-रेट रिटेल लोन पर शून्य फोरक्लोजर शुल्क है, और फिक्स्ड-रेट लोन पर 2% प्लस "
+                "जी.एस.टी. लागू होता है। प्री-क्लोज़र स्टेटमेंट आपके रजिस्टर्ड ईमेल पर भेजा जाता है।"
             ),
-            "tags": "foreclosure preclosure close pre-closure charges loan penalty fee",
+            "tags": (
+                "foreclosure preclosure close pre-closure charges loan penalty fee "
+                "फोरक्लोजर क्लोज बंद शुल्क ब्याज लोन"
+            ),
         },
         {
-            "q": "KYC documents aur grievance officer contact kaise milega?",
+            "q": "KYC documents aur grievance officer contact kaise milega? केवाईसी पैन आधार शिकायत",
             "a": (
-                "KYC update ke liye PAN ya Aadhaar DPDP-masked mode mein accept hota hai. "
-                "Grievance officer ke liye 1800-103-2027 ya "
-                "grievance@vaanisetu-bfsi.in par sampark karein."
+                "के.वाई.सी. अपडेट के लिए डी.पी.डी.पी.-मास्क्ड पैन या आधार स्वीकार किया जाता है। "
+                "ग्रीयेंस अधिकारी से 1800-103-2027 या grievance@vaanisetu-bfsi.in पर संपर्क करें।"
             ),
-            "tags": "kyc documents pan aadhaar grievance officer complaint helpline 1800",
+            "tags": (
+                "kyc documents pan aadhaar grievance officer complaint helpline 1800 "
+                "केवाईसी पैन आधार शिकायत दस्तावेज"
+            ),
         },
         {
-            "q": "Bounce charges ya late fee kaise check karein ya callback schedule?",
-            "a": (
-                "Hum RBI 08:00 se 19:00 IST window ke andar hi callback schedule karte "
-                "hain. Agar chaahein toh abhi 0 dabakar live specialist se baat karein."
+            "q": (
+                "Bounce charges ya late fee kaise check karein ya callback schedule? "
+                "बाउंस चार्ज कॉलबैक"
             ),
-            "tags": "bounce late fee callback schedule rbi window specialist",
+            "a": (
+                "हम आर.बी.आई. की 08:00 से 19:00 आई.एस.टी. समय-सीमा के अंदर कॉलबैक शेड्यूल करते हैं। "
+                "तुरंत लाइव विशेषज्ञ से बात करने के लिए 0 दबाएं या भुगतान तिथि बताएं।"
+            ),
+            "tags": (
+                "bounce late fee callback schedule rbi window specialist promise pay "
+                "बाउंस लेट फीस जुर्माना कॉलबैक भुगतान"
+            ),
         },
     ],
     "agent_logistics_pod": [
         {
-            "q": "Mera COD parcel kab deliver hoga? Delivery reschedule karna hai",
-            "a": (
-                "Aapka COD parcel Rs. 1,490 dispatch slot agle 2 ghante mein scheduled "
-                "hai. Kal subah 10 AM se 12 PM slot ke liye bhi reschedule kar sakte hain."
+            "q": (
+                "Mera COD parcel kab deliver hoga? Delivery reschedule karna hai "
+                "पार्सल ऑर्डर डिलीवरी कब आएगा"
             ),
-            "tags": "cod parcel delivery reschedule slot time address dispatch ndr",
+            "a": (
+                "आपका ₹1,490 का सी.ओ.डी. पार्सल अगले 2 घंटे के डिस्पैच स्लॉट में तय है। "
+                "आप चाहें तो इसे कल सुबह 10 AM से 12 PM या शाम 4 PM से 6 PM के स्लॉट में रीशेड्यूल कर सकते हैं।"
+            ),
+            "tags": (
+                "cod parcel delivery reschedule slot time address dispatch ndr "
+                "पार्सल ऑर्डर डिलीवरी स्लॉट पता समय कल कूरियर सीओडी டெலிவரி ஆர்டர்"
+            ),
         },
         {
-            "q": "OTP ya POD verification bina shared kiye parcel kaise milega?",
+            "q": "OTP ya POD verification kaise hoga? डिलीवरी कोड पिन सुरक्षा",
             "a": (
-                "Suraksha ke liye doorstep par sirf SMS mein aaya 4-digit delivery "
-                "confirmation batayein; hamare executive kabhi UPI PIN ya CVV nahi "
-                "poochte."
+                "डोरस्टेप डिलीवरी के लिए केवल एस.एम.एस. में आया 4-अंकीय कन्फर्मेशन कोड बताएं; "
+                "हमारे डिलीवरी पार्टनर कभी भी यू.पी.आई. पिन या बैंक ओ.टी.पी. नहीं पूछते।"
             ),
-            "tags": "otp pod delivery executive verification pin safety",
+            "tags": (
+                "otp pod delivery executive verification pin safety "
+                "ओटीपी कोड डिलीवरी सुरक्षा पिन वेरिफिकेशन"
+            ),
         },
         {
-            "q": "Parcel cancel ya refund return desk se contact kaise karein?",
+            "q": "Parcel cancel ya refund return desk? ऑर्डर कैंसिल रिफंड रिटर्न",
             "a": (
-                "NDR helpdesk ke liye 1800-204-8820 par sampark karein ya hub "
-                "coordinator se jodne ke liye 0 dabayein."
+                "एन.डी.आर. या रिफंड सहायता के लिए 1800-204-8820 पर संपर्क करें, या यदि आप "
+                "ऑर्डर रीशेड्यूल या रद्द करना चाहें तो कृपया अपना स्लॉट या कारण बताएं।"
             ),
-            "tags": "cancel refund return desk hub grievance 1800",
+            "tags": (
+                "cancel refund return desk hub grievance 1800 "
+                "कैंसिल रद्द रिफंड वापसी रिटर्न ऑर्डर"
+            ),
         },
     ],
     "agent_hospital_opd": [
         {
-            "q": "Cardiology ya General Medicine OPD timings aur appointment slot kya hain?",
-            "a": (
-                "OPD desk subah 9:00 AM se shaam 6:00 PM tak khula rehta hai. Kal "
-                "subah 10:30 AM Cardiology OPD slot available hai (Token OPD-42)."
+            "q": (
+                "Cardiology General Medicine Orthopedics Dr Verma Sharma Nair "
+                "OPD timings appointment slot डॉक्टर अपॉइंटमेंट"
             ),
-            "tags": "opd timings cardiology medicine doctor appointment slot token",
+            "a": (
+                "ओ.पी.डी. डेस्क सुबह 9:00 AM से शाम 6:00 PM तक खुला रहता है। कार्डियोलॉजी में डॉ. वर्मा "
+                "(10:30 AM, 12:00 PM), जनरल मेडिसिन में डॉ. शर्मा (11:00 AM, 4:00 PM) और "
+                "ऑर्थोपेडिक्स में डॉ. नायर उपलब्ध हैं।"
+            ),
+            "tags": (
+                "opd timings cardiology medicine orthopedics doctor verma sharma nair "
+                "appointment slot token morning evening fee fees "
+                "ओपीडी डॉक्टर वर्मा शर्मा नायर कार्डियोलॉजी हृदय सामान्य हड्डी "
+                "अपॉइंटमेंट स्लॉट समय फीस बुकिंग बुक नंबर टोकन सुबह शाम"
+            ),
         },
         {
-            "q": "Prescription refill aur DPDP privacy summary kaise milegi?",
-            "a": (
-                "Aapke prescription aur follow-up visit ki masked summary SMS par bheji "
-                "jaati hai, aur hamare compute server par 0 bytes audio store hota hai."
+            "q": (
+                "Prescription refill medicines report follow up DPDP privacy "
+                "दवा रिफिल रिपोर्ट पर्ची"
             ),
-            "tags": "prescription rx refill summary report dpdp privacy",
+            "a": (
+                "आपके प्रिस्क्रिप्शन रिफिल और फॉलो-अप विज़िट की डी.पी.डी.पी.-मास्क्ड समरी तुरंत एस.एम.एस. "
+                "पर भेजी जाती है, और हमारे सर्वर पर 0 बाइट्स ऑडियो सेव होता है।"
+            ),
+            "tags": (
+                "prescription rx refill summary report dpdp privacy medicine "
+                "दवा दवाई रिफिल पर्ची रिपोर्ट प्रिस्क्रिप्शन फॉलोअप"
+            ),
         },
     ],
 }
 
 
+@dataclass(slots=True)
+class CallSessionState:
+    """Multi-turn BPO dialogue slot state held cleanly in RAM for one call."""
+
+    agent_id: str = "agent_bfsi_trai"
+    stage: str = "greeting"
+    selected_doctor: str = ""
+    selected_department: str = ""
+    selected_slot: str = ""
+    confirmed_token: str = ""
+    ptp_committed: str = ""
+    delivery_slot: str = ""
+    unresolved_turns: int = 0
+    history: list[dict[str, str]] | None = None
+
+    def append_history(self, role: str, text: str) -> None:
+        if self.history is None:
+            self.history = []
+        self.history.append({"role": role, "content": text[:280]})
+        if len(self.history) > 8:
+            del self.history[0]
+
+
 def get_domain_kb_for_agent(agent_id: str) -> list[dict[str, str]]:
     """Return curated KB facts for a seeded or custom voice agent ID."""
-    return DOMAIN_KB_BY_AGENT.get(agent_id, DOMAIN_KB_BY_AGENT["agent_bfsi_trai"])
+    if agent_id in DOMAIN_KB_BY_AGENT:
+        return DOMAIN_KB_BY_AGENT[agent_id]
+    low = (agent_id or "").lower()
+    if any(k in low for k in ("opd", "hosp", "clinic", "med")):
+        return DOMAIN_KB_BY_AGENT["agent_hospital_opd"]
+    if any(k in low for k in ("log", "ecom", "cod", "ndr", "order", "ship")):
+        return DOMAIN_KB_BY_AGENT["agent_logistics_pod"]
+    return DOMAIN_KB_BY_AGENT["agent_bfsi_trai"]
 
 
 @dataclass(slots=True)
@@ -354,17 +494,224 @@ def _elapsed_ms(t0: float) -> float:
     return round((time.perf_counter() - t0) * 1000.0, 2)
 
 
+def _infer_caller_is_indic(text: str, language_hint: str) -> bool:
+    if any("\u0900" <= ch <= "\u0d7f" for ch in text):
+        return True
+    low = text.lower()
+    hints = (
+        "haan",
+        "kya",
+        "mera",
+        "meri",
+        "kal",
+        "subah",
+        "shaam",
+        "kar do",
+        "batao",
+        "kitne",
+        "kab",
+    )
+    if any(w in low for w in hints):
+        return True
+    return language_hint != "en"
+
+
+def _resolve_bpo_slot_turn(
+    clean: str,
+    lower: str,
+    language_hint: str,
+    session_state: CallSessionState,
+    t0: float,
+) -> CallTurnDecision | None:
+    """Resolve stateful BPO appointment, Promise-to-Pay, and COD slots in < 1 ms."""
+    agent_id = (session_state.agent_id or "").lower()
+    use_hi = _infer_caller_is_indic(clean, language_hint)
+
+    if "opd" in agent_id or "hosp" in agent_id or "clinic" in agent_id:
+        doc_match: tuple[str, str, str, str] | None = None
+        if any(k in lower for k in ("verma", "वर्मा", "cardio", "कार्डियो", "heart", "हृदय")):
+            doc_match = ("डॉ. वर्मा", "कार्डियोलॉजी", "10:30 AM", "₹800")
+        elif any(
+            k in lower
+            for k in ("sharma", "शर्मा", "general", "सामान्य", "जनरल", "fever", "बुखार")
+        ):
+            doc_match = ("डॉ. शर्मा", "जनरल मेडिसिन", "11:00 AM", "₹500")
+        elif any(k in lower for k in ("nair", "नायर", "ortho", "हड्डी", "ऑर्थो", "knee")):
+            doc_match = ("डॉ. नायर", "ऑर्थोपेडिक्स", "11:30 AM", "₹700")
+
+        slot_tokens = (
+            "10:30",
+            "10 30",
+            "11:00",
+            "11 00",
+            "12:00",
+            "4:00",
+            "सुबह",
+            "दोपहर",
+            "शाम",
+            "morning",
+            "evening",
+            "कल",
+            "kal",
+        )
+        slot_req = any(k in lower for k in slot_tokens)
+        confirm_tokens = ("बुक", "book", "confirm", "कन्फर्म", "fix", "slot")
+        confirm_req = any(k in lower for k in _AFFIRM_SHORTCUTS) or any(
+            k in lower for k in confirm_tokens
+        )
+
+        if doc_match is not None:
+            doc_hi, dept_hi, def_slot, fee = doc_match
+            session_state.selected_doctor = doc_hi
+            session_state.selected_department = dept_hi
+            session_state.selected_slot = def_slot
+            if confirm_req and slot_req:
+                session_state.stage = "confirmed"
+                session_state.confirmed_token = "OPD-42"
+                reply = (
+                    f"बिल्कुल! {doc_hi} ({dept_hi}) के साथ कल {def_slot} का स्लॉट कन्फर्म हो "
+                    "गया है। आपका टोकन नंबर OPD-42 एस.एम.एस. पर भेज दिया गया है। "
+                    "क्या कोई और सहायता चाहिए?"
+                    if use_hi
+                    else (
+                        f"Confirmed! Your slot with {doc_hi} ({dept_hi}) at {def_slot} is "
+                        "booked under Token OPD-42. Can I help with anything else?"
+                    )
+                )
+                return CallTurnDecision(
+                    "answer", reply, 0.98, "bpo_slot_confirmed", latency_ms=_elapsed_ms(t0)
+                )
+
+            session_state.stage = "slot_offered"
+            reply = (
+                f"जी ज़रूर, {doc_hi} ({dept_hi}) कल सुबह {def_slot} और दोपहर बाद उपलब्ध हैं; "
+                f"परामर्श शुल्क {fee} है। क्या मैं कल {def_slot} का स्लॉट आपके नाम पर बुक कर दूँ?"
+                if use_hi
+                else (
+                    f"Certainly, {doc_hi} ({dept_hi}) is available tomorrow at {def_slot} "
+                    f"with fee {fee}. Shall I lock {def_slot} for you?"
+                )
+            )
+            return CallTurnDecision(
+                "answer", reply, 0.96, "bpo_slot_offer", latency_ms=_elapsed_ms(t0)
+            )
+
+        if session_state.stage == "slot_offered" and (confirm_req or slot_req):
+            chosen_slot = (
+                "4:00 PM"
+                if ("शाम" in lower or "evening" in lower or "4" in lower)
+                else (session_state.selected_slot or "10:30 AM")
+            )
+            chosen_doc = session_state.selected_doctor or "डॉ. वर्मा"
+            session_state.selected_slot = chosen_slot
+            session_state.stage = "confirmed"
+            session_state.confirmed_token = "OPD-42"
+            reply = (
+                f"आपका अपॉइंटमेंट {chosen_doc} के लिए कल {chosen_slot} पर कन्फर्म हो गया है "
+                "(टोकन OPD-42)। कृपया 15 मिनट पहले डेस्क पर पहुँचें। क्या आपको प्रिस्क्रिप्शन रिफिल "
+                "या कोई अन्य जानकारी चाहिए?"
+                if use_hi
+                else (
+                    f"Your OPD slot with {chosen_doc} at {chosen_slot} is confirmed under "
+                    "Token OPD-42. Need prescription refill or directions?"
+                )
+            )
+            return CallTurnDecision(
+                "answer", reply, 0.98, "bpo_slot_confirmed", latency_ms=_elapsed_ms(t0)
+            )
+
+    if "bfsi" in agent_id or "trai" in agent_id or "bank" in agent_id:
+        ptp_tokens = (
+            "bhar dunga",
+            "pay kar",
+            "de dunga",
+            "भर दूँगा",
+            "कर दूँगा",
+            "जमा",
+            "upi",
+            "ऑनलाइन",
+        )
+        if any(k in lower for k in ptp_tokens):
+            session_state.stage = "ptp_logged"
+            session_state.ptp_committed = "अगले 24 घंटे / 10 तारीख"
+            reply = (
+                "बहुत धन्यवाद! आपका ₹4,250 ई.एम.आई. भुगतान वादा सुरक्षित दर्ज कर लिया गया है "
+                "और यू.पी.आई. लिंक एस.एम.एस. पर भेज दिया गया है। क्या लोन से जुड़ा कोई अन्य प्रश्न है?"
+                if use_hi
+                else (
+                    "Thank you! Your EMI Promise-to-Pay for Rs. 4,250 is logged and a "
+                    "secure UPI link has been sent via SMS. Anything else?"
+                )
+            )
+            return CallTurnDecision(
+                "answer", reply, 0.97, "bpo_ptp_logged", latency_ms=_elapsed_ms(t0)
+            )
+
+    if "log" in agent_id or "cod" in agent_id or "ecom" in agent_id:
+        slot_cues = (
+            "10 am",
+            "12 pm",
+            "4 pm",
+            "6 pm",
+            "सुबह",
+            "शाम",
+            "kal",
+            "कल",
+            "morning",
+            "evening",
+        )
+        action_cues = (
+            "slot",
+            "reschedule",
+            "kar do",
+            "स्लॉट",
+            "बदल",
+            "भेज",
+            "बुक",
+            "ठीक",
+            "haan",
+            "हाँ",
+        )
+        if any(k in lower for k in slot_cues) and any(k in lower for k in action_cues):
+            slot = (
+                "4:00 PM–6:00 PM"
+                if ("शाम" in lower or "evening" in lower or "4" in lower)
+                else "कल सुबह 10:00 AM–12:00 PM"
+            )
+            session_state.delivery_slot = slot
+            session_state.stage = "delivery_rescheduled"
+            reply = (
+                f"बिल्कुल! आपका ₹1,490 का सी.ओ.डी. पार्सल {slot} स्लॉट के लिए रीशेड्यूल हो गया है। "
+                "डिलीवरी के समय केवल एस.एम.एस. का 4-अंकीय कोड साझा करें। क्या कोई और सहायता चाहिए?"
+                if use_hi
+                else (
+                    f"Done! Your Rs. 1,490 COD parcel is rescheduled to {slot}. Please share "
+                    "only the 4-digit SMS delivery code at doorstep."
+                )
+            )
+            return CallTurnDecision(
+                "answer", reply, 0.97, "bpo_slot_confirmed", latency_ms=_elapsed_ms(t0)
+            )
+
+    return None
+
+
 def resolve_customer_query(
     caller_text: str,
     domain_kb: list[dict[str, str]],
     language_hint: str = "hi",
     unresolved_turns: int = 0,
-    timeout_s: float = 4.5,
+    timeout_s: float = 6.5,
+    *,
+    session_state: CallSessionState | None = None,
 ) -> CallTurnDecision:
-    """Solve caller query accurately or deterministically transfer to a human specialist."""
+    """Solve caller query smoothly like a BPO agent or transfer on explicit/policy triggers."""
     t0 = time.perf_counter()
     clean = (caller_text or "").strip()
     lower = clean.lower()
+
+    if session_state is not None:
+        session_state.append_history("user", clean)
 
     if any(phrase in lower for phrase in _DND_TRIGGERS):
         reply = (
@@ -395,22 +742,42 @@ def resolve_customer_query(
             latency_ms=_elapsed_ms(t0),
         )
 
+    if session_state is not None:
+        bpo_hit = _resolve_bpo_slot_turn(clean, lower, language_hint, session_state, t0)
+        if bpo_hit is not None:
+            session_state.unresolved_turns = 0
+            session_state.append_history("assistant", bpo_hit.reply_text)
+            return bpo_hit
+
+    if any(
+        phrase == lower or (len(lower) <= 32 and phrase in lower)
+        for phrase in _CLOSING_TRIGGERS
+    ):
+        use_hi = _infer_caller_is_indic(clean, language_hint)
+        reply = (
+            "वाणीसेतु से संपर्क करने के लिए बहुत धन्यवाद! आपका दिन शुभ हो। नमस्ते।"
+            if use_hi
+            else "Thank you for speaking with VaaniSetu! Have a great day ahead."
+        )
+        if session_state is not None:
+            session_state.append_history("assistant", reply)
+        return CallTurnDecision("answer", reply, 0.99, "fast_path", latency_ms=_elapsed_ms(t0))
+
     if lower in _RESCHEDULE_SHORTCUTS:
         reply = (
             "जी बिल्कुल, आपका कॉलबैक अगले सक्रिय समय के लिए सुरक्षित कर लिया गया है। धन्यवाद।"
             if language_hint == "hi"
             else "Noted — callback scheduled within the permitted calling window. Thank you."
         )
+        if session_state is not None:
+            session_state.append_history("assistant", reply)
         return CallTurnDecision("answer", reply, 0.96, "fast_path", latency_ms=_elapsed_ms(t0))
 
     if lower in _AFFIRM_SHORTCUTS and domain_kb:
-        return CallTurnDecision(
-            "answer",
-            sanitize_public_text(domain_kb[0]["a"]),
-            0.92,
-            "fast_path",
-            latency_ms=_elapsed_ms(t0),
-        )
+        ans = sanitize_public_text(domain_kb[0]["a"])
+        if session_state is not None:
+            session_state.append_history("assistant", ans)
+        return CallTurnDecision("answer", ans, 0.92, "fast_path", latency_ms=_elapsed_ms(t0))
 
     top_facts = retrieve_top_kb_facts(clean, domain_kb, limit=3)
     if not top_facts:
@@ -432,10 +799,16 @@ def resolve_customer_query(
                 latency_ms=_elapsed_ms(t0),
             )
         reply = (
-            "कृपया अपना प्रश्न थोड़ा और स्पष्ट बताएं, या लाइव एजेंट से बात करने के लिए 0 दबाएं।"
+            "जी, कृपया बताएं कि आपको किस डॉक्टर, ई.एम.आई. या ऑर्डर के बारे में सहायता चाहिए, "
+            "या लाइव एजेंट से जुड़ने के लिए 0 दबाएं।"
             if language_hint == "hi"
-            else "Could you clarify your question briefly, or press 0 to speak to a live agent?"
+            else (
+                "Could you share a bit more detail on the appointment, EMI, or order you need "
+                "help with, or press 0 for a live agent?"
+            )
         )
+        if session_state is not None:
+            session_state.append_history("assistant", reply)
         return CallTurnDecision(
             "clarify",
             reply,
@@ -447,24 +820,27 @@ def resolve_customer_query(
 
     chat_url = f"{OLLAMA_BASE_URL}/api/chat"
     if not is_safe_outbound_http_url(chat_url):
-        return CallTurnDecision(
-            "answer",
-            sanitize_public_text(top_facts[0]["a"]),
-            0.85,
-            "kb_exact",
-            latency_ms=_elapsed_ms(t0),
-        )
+        best_a = sanitize_public_text(top_facts[0]["a"])
+        if session_state is not None:
+            session_state.append_history("assistant", best_a)
+        return CallTurnDecision("answer", best_a, 0.85, "kb_exact", latency_ms=_elapsed_ms(t0))
 
     kb_context = "\n".join(f"- Q: {f['q']} | A: {f['a']}" for f in top_facts)
     sys_prompt = (
-        "You are VaaniSetu, a polite sovereign Indian enterprise voice assistant.\n"
-        "Answer ONLY using Verified Knowledge in 1-2 short spoken sentences matching the "
-        "caller language.\n"
+        "You are VaaniSetu, a polite sovereign Indian enterprise BPO voice assistant.\n"
+        "Answer ONLY using Verified Knowledge in 1-2 short natural spoken sentences matching "
+        "the caller language.\n"
+        "End with a helpful next-step question like a trained BPO agent when confirming slots.\n"
         "NEVER ask for OTP, PIN, or CVV. NEVER invent amounts, dates, or policies.\n"
         "If Verified Knowledge cannot clearly answer, set action='transfer_human' "
         "and confidence=0.3.\n"
         'Return strict JSON: {"action":"answer"|"clarify"|"transfer_human",'
         '"confidence":0.0,"reply_text":"...","transfer_reason":""}'
+    )
+    history_msgs = (
+        list((session_state.history or [])[-5:-1])
+        if session_state is not None and session_state.history
+        else []
     )
     user_prompt = f"Verified Knowledge:\n{kb_context}\n\nCaller ({language_hint}): {clean}"
 
@@ -478,9 +854,10 @@ def resolve_customer_query(
                     "stream": False,
                     "format": "json",
                     "keep_alive": "15m",
-                    "options": {"temperature": 0.0, "num_ctx": 2048, "num_predict": 140},
+                    "options": {"temperature": 0.1, "num_ctx": 1536, "num_predict": 140},
                     "messages": [
                         {"role": "system", "content": sys_prompt},
+                        *history_msgs,
                         {"role": "user", "content": user_prompt},
                     ],
                 },
@@ -515,6 +892,8 @@ def resolve_customer_query(
                 )
 
             if action in {"answer", "clarify"}:
+                if session_state is not None:
+                    session_state.append_history("assistant", reply)
                 return CallTurnDecision(
                     action,
                     reply,
@@ -525,10 +904,13 @@ def resolve_customer_query(
     except (httpx.HTTPError, ValueError, TypeError, json.JSONDecodeError):
         pass
 
+    fallback_ans = sanitize_public_text(top_facts[0]["a"])
+    if session_state is not None:
+        session_state.append_history("assistant", fallback_ans)
     return CallTurnDecision(
         "answer",
-        sanitize_public_text(top_facts[0]["a"]),
-        0.80,
+        fallback_ans,
+        0.84,
         "kb_exact",
         latency_ms=_elapsed_ms(t0),
     )

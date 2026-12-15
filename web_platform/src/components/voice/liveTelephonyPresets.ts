@@ -6,7 +6,7 @@ export type TelephonyCallStatus =
   | 'Escalated to Human'
   | 'DND Opted Out';
 
-export type ShortReplyCategory = 'confirm' | 'reschedule' | 'escalate' | 'opt_out';
+export type ShortReplyCategory = 'confirm' | 'reschedule' | 'escalate' | 'opt_out' | 'query';
 
 export interface VoiceScenarioPreset {
   id: 'bfsi_rbi_2027' | 'ecommerce_cod_ndr' | 'hospital_opd_rx';
@@ -211,11 +211,17 @@ export function mapShortReplyIntent(rawTextOrIntent: string): ShortReplyCategory
   if (/opt_out|dnd|stop|mat call|unsubscribe|\b9\b/.test(low)) {
     return 'opt_out';
   }
-  if (/escalate|human|agent|manager|transfer|\b0\b/.test(low)) {
+  if (/escalate|human|agent|manager|supervisor|transfer|\b0\b/.test(low)) {
     return 'escalate';
   }
   if (/schedule|callback|kal|baad|later|busy|\b3\b/.test(low)) {
     return 'reschedule';
   }
-  return 'confirm';
+  if (
+    /^(?:confirm|haan(?:\s+ji)?|yes|ok(?:ay)?|ji|theek hai|sari|aam|avunu|1)$/.test(low) ||
+    low.includes('confirm_agree')
+  ) {
+    return 'confirm';
+  }
+  return 'query';
 }

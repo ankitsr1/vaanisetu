@@ -26,6 +26,7 @@ from backend.agents.compliance import (
 )
 from backend.agents.graph_engine import AgentGraphRunner, validate_agent_graph
 from backend.agents.live_call_orchestrator import (
+    CallSessionState,
     get_domain_kb_for_agent,
     resolve_customer_query,
 )
@@ -342,6 +343,7 @@ def create_voice_agents_router(
         call_completed = False
         unresolved_turns = 0
         domain_kb = get_domain_kb_for_agent(agent_id)
+        session_state = CallSessionState(agent_id=agent_id)
         logger = logging.getLogger(__name__)
 
         def _trigger_call_barge_in() -> None:
@@ -419,6 +421,7 @@ def create_voice_agents_router(
                     domain_kb,
                     language_hint=tgt.code,
                     unresolved_turns=unresolved_turns,
+                    session_state=session_state,
                 )
                 unresolved_turns = unresolved_turns + 1 if decision.action == "clarify" else 0
                 raw_reply = decision.reply_text
@@ -454,6 +457,8 @@ def create_voice_agents_router(
                     src_flores=en_lang.flores_code,
                     tgt_flores=tgt.flores_code,
                 )
+            if not bounded_user and final_reply:
+                session_state.append_history("assistant", final_reply)
             tts_ttfa_est = round(max(1.0, mt_ms + orchestrator_ms * 0.4), 2)
             total_turn_est = round(asr_ms + orchestrator_ms + mt_ms + tts_ttfa_est, 2)
             waterfall = {
@@ -470,6 +475,11 @@ def create_voice_agents_router(
                 transcript_log.append({"role": "user", "text": bounded_user})
             transcript_log.append({"role": "agent", "node_id": node_id, "text": final_reply})
             default_sr = int(getattr(gateway.runtime_getter().tts, "sample_rate", 24_000))
+            short_intent_tag = (
+                short_info["intent"]
+                if short_info and short_info.get("matched")
+                else ("query" if short_info else None)
+            )
             await websocket.send_text(
                 json.dumps(
                     {
@@ -478,7 +488,7 @@ def create_voice_agents_router(
                         "node_id": node_id,
                         "node_kind": node_kind,
                         "user_text": bounded_user,
-                        "short_reply_intent": short_info["intent"] if short_info else None,
+                        "short_reply_intent": short_intent_tag,
                         "text": final_reply,
                         "action": action_tag,
                         "confidence": conf_score,

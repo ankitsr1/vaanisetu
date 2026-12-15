@@ -40,6 +40,7 @@ from backend.agents.compliance import (
 from backend.agents.graph_engine import AgentGraphRunner
 from backend.agents.live_call_orchestrator import (
     BoundedCallEventHub,
+    CallSessionState,
     get_domain_kb_for_agent,
     mask_phone_dpdp,
     resolve_customer_query,
@@ -48,6 +49,7 @@ from backend.agents.live_call_orchestrator import (
 from backend.agents.monitoring_and_workflows import AgentMonitoringService
 from backend.agents.telephony import CampaignManager
 from backend.api.telephony_carrier_auth import (
+    get_runtime_env,
     has_trusted_webhook_header,
     read_carrier_form,
     verify_plivo_signature,
@@ -124,6 +126,8 @@ class CarrierEvent(BaseModel):
     event: str = Field(max_length=30)
     stream_sid: str = Field(default="", max_length=128)
     streamId: str = Field(default="", max_length=128)
+    digit: str = Field(default="", max_length=16)
+    reason: str = Field(default="", max_length=80)
     start: dict[str, Any] = Field(default_factory=dict)
     media: dict[str, Any] = Field(default_factory=dict)
     dtmf: dict[str, Any] = Field(default_factory=dict)
@@ -154,7 +158,7 @@ def _normalize_e164_phone(raw: str) -> str:
 
 
 def _parse_demo_allowlist() -> list[str]:
-    raw = os.environ.get("VAANISETU_DEMO_ALLOWED_NUMBERS", "").strip()
+    raw = get_runtime_env("VAANISETU_DEMO_ALLOWED_NUMBERS", "").strip()
     if not raw:
         return []
     out: list[str] = []
@@ -167,13 +171,13 @@ def _parse_demo_allowlist() -> list[str]:
 
 def _resolve_demo_carrier_creds(provider: Provider) -> dict[str, str]:
     if provider == "plivo":
-        auth_id = os.environ.get("PLIVO_AUTH_ID", "").strip()
+        auth_id = get_runtime_env("PLIVO_AUTH_ID", "").strip()
         auth_token = (
-            os.environ.get("VAANISETU_PLIVO_AUTH_TOKEN")
-            or os.environ.get("PLIVO_AUTH_TOKEN")
+            get_runtime_env("VAANISETU_PLIVO_AUTH_TOKEN")
+            or get_runtime_env("PLIVO_AUTH_TOKEN")
             or ""
         ).strip()
-        from_num = _normalize_e164_phone(os.environ.get("PLIVO_FROM_NUMBER", ""))
+        from_num = _normalize_e164_phone(get_runtime_env("PLIVO_FROM_NUMBER", ""))
         if (
             re.fullmatch(r"[A-Za-z0-9]{10,64}", auth_id)
             and len(auth_token) >= 12
@@ -181,11 +185,11 @@ def _resolve_demo_carrier_creds(provider: Provider) -> dict[str, str]:
         ):
             return {"auth_id": auth_id, "auth_token": auth_token, "from_number": from_num}
         return {}
-    sid = os.environ.get("EXOTEL_ACCOUNT_SID", "").strip()
-    api_key = os.environ.get("EXOTEL_API_KEY", "").strip()
-    api_token = os.environ.get("EXOTEL_API_TOKEN", "").strip()
-    exophone = _normalize_e164_phone(os.environ.get("EXOTEL_EXOPHONE", ""))
-    subdomain = (os.environ.get("EXOTEL_SUBDOMAIN", "api.exotel.com").strip() or "api.exotel.com")
+    sid = get_runtime_env("EXOTEL_ACCOUNT_SID", "").strip()
+    api_key = get_runtime_env("EXOTEL_API_KEY", "").strip()
+    api_token = get_runtime_env("EXOTEL_API_TOKEN", "").strip()
+    exophone = _normalize_e164_phone(get_runtime_env("EXOTEL_EXOPHONE", ""))
+    subdomain = (get_runtime_env("EXOTEL_SUBDOMAIN", "api.exotel.com").strip() or "api.exotel.com")
     if subdomain not in {"api.exotel.com", "api.in.exotel.com"}:
         return {}
     if re.fullmatch(r"[A-Za-z0-9_-]{2,64}", sid) and api_key and api_token and exophone:
@@ -272,7 +276,7 @@ class Ticket:
 
 
 def _public_base() -> str:
-    raw = os.environ.get("VAANISETU_PUBLIC_TELEPHONY_WSS", "").strip().rstrip("/")
+    raw = get_runtime_env("VAANISETU_PUBLIC_TELEPHONY_WSS", "").strip().rstrip("/")
     try:
         base = urlsplit(raw)
     except ValueError as exc:
@@ -375,6 +379,7 @@ async def _serve_call(
     count = 0
     call_key = ticket.call_id or ticket.agent_id
     domain_kb = get_domain_kb_for_agent(ticket.agent_id)
+    session_state = CallSessionState(agent_id=ticket.agent_id)
 
     def _emit_hub(event: dict[str, Any]) -> None:
         if call_hub is not None and ticket.call_id:
@@ -390,7 +395,9 @@ async def _serve_call(
         }
     )
 
-    async def send_turn(segment: VADSegment | None = None) -> None:
+    async def send_turn(
+        segment: VADSegment | None = None, *, override_text: str = ""
+    ) -> None:
         nonlocal active_mark, count, last_turn, transfer_triggered, unresolved_turns
         turn_t0 = time.perf_counter()
         asr_ms = 0.0
@@ -404,7 +411,18 @@ async def _serve_call(
         async with semaphore:
             if cancel.is_set():
                 return
-            if segment is not None:
+            if override_text:
+                caller = override_text.strip()
+                _emit_hub(
+                    {
+                        "type": "caller_turn",
+                        "call_id": call_key,
+                        "text": caller,
+                        "confidence": 1.0,
+                        "asr_ms": 0.1,
+                    }
+                )
+            elif segment is not None:
                 result = await asyncio.to_thread(
                     rt.asr.transcribe_pcm16,
                     segment.pcm16_bytes,
@@ -426,7 +444,7 @@ async def _serve_call(
                         "asr_ms": asr_ms,
                     }
                 )
-            if recovery and segment is None:
+            if recovery and segment is None and not caller:
                 reply = recovery_opening_disclosure(config)
                 await asyncio.to_thread(graph.step)
                 if language != "en":
@@ -434,11 +452,12 @@ async def _serve_call(
                     reply = await asyncio.to_thread(rt.mt.translate, reply, "eng_Latn", target)
                     if not reply.strip():
                         raise RuntimeError("Recovery opening speech unavailable")
-            elif segment is None:
+            elif segment is None and not caller:
                 step = graph.step("")
                 reply, _ = evaluate_turn_guardrails(
                     step.reply_text, config, turn_index=step.turn_count
                 )
+                session_state.append_history("assistant", reply)
                 last_turn = step.should_end or step.turn_count >= config.max_turns
             else:
                 if recovery and (
@@ -469,6 +488,7 @@ async def _serve_call(
                         domain_kb,
                         language_hint=language,
                         unresolved_turns=unresolved_turns,
+                        session_state=session_state,
                     )
                     orchestrator_ms = decision.latency_ms
                     decision_source = decision.source
@@ -562,11 +582,19 @@ async def _serve_call(
                 if isinstance(media_format, dict):
                     if str(media_format.get(rate_key, ticket.rate)) != str(ticket.rate):
                         raise ValueError("Unexpected carrier sample rate")
-                    if (
-                        ticket.provider == "plivo"
-                        and media_format.get("encoding", ticket.codec) != ticket.codec
-                    ):
-                        raise ValueError("Unexpected carrier codec")
+                    enc_raw = (
+                        str(media_format.get("encoding", ticket.codec))
+                        .split(";", 1)[0]
+                        .strip()
+                        .lower()
+                    )
+                    valid_encodings = (
+                        {PCM, "l16", "pcm", "linear16", "raw"}
+                        if ticket.codec == PCM
+                        else {MULAW, "mulaw", "pcmu"}
+                    )
+                    if ticket.provider == "plivo" and enc_raw not in valid_encodings:
+                        raise ValueError(f"Unexpected carrier codec: {enc_raw}")
                 sid = (
                     event.start.get("stream_sid")
                     or event.start.get("streamId")
@@ -588,26 +616,46 @@ async def _serve_call(
                     opening_pending = False
                     if last_turn:
                         return
-            elif kind == "clear":
+            elif kind in {"clear", "clearedaudio"}:
                 if not opening_pending:
                     cancel.set()
                     vad.reset()
                     active_mark = ""
-            elif kind == "dtmf" and event.dtmf.get("digit") in ("0", "9"):
-                cancel.set()
-                opted_out = False
-                if event.dtmf["digit"] == "9" and ticket.borrower:
-                    opted_out = await asyncio.to_thread(campaigns.opt_out, ticket.borrower)
-                if event.dtmf["digit"] == "0":
-                    transfer_requested()
-                await ws.send_json(_carrier_clear(ticket.provider, stream_id))
-                if event.dtmf["digit"] == "0":
-                    await ws.close(code=1000, reason="human_transfer")
-                elif opted_out:
-                    await ws.close(code=1000, reason="opt_out")
-                else:
-                    await ws.close(code=1011, reason="opt_out_not_recorded")
-                return
+            elif kind == "dtmf":
+                dtmf_digit = str(event.dtmf.get("digit") or event.digit or "").strip()
+                if dtmf_digit in ("0", "9"):
+                    cancel.set()
+                    opted_out = False
+                    if dtmf_digit == "9" and ticket.borrower:
+                        opted_out = await asyncio.to_thread(campaigns.opt_out, ticket.borrower)
+                    if dtmf_digit == "0":
+                        transfer_requested()
+                        _emit_hub(
+                            {
+                                "type": "handoff_summary",
+                                "call_id": call_key,
+                                "reason": "dtmf_0_transfer",
+                                "last_caller_query": "Caller pressed DTMF 0",
+                                "masked_phone": mask_phone_dpdp(ticket.borrower),
+                            }
+                        )
+                    await ws.send_json(_carrier_clear(ticket.provider, stream_id))
+                    if dtmf_digit == "0":
+                        if ticket.provider == "plivo" and ticket.call_id and https_base:
+                            await trigger_plivo_live_transfer(
+                                ticket.call_id, f"{https_base}/api/v1/telephony/plivo/transfer-xml"
+                            )
+                        await ws.close(code=1000, reason="human_transfer")
+                    elif opted_out:
+                        await ws.close(code=1000, reason="opt_out")
+                    else:
+                        await ws.close(code=1011, reason="opt_out_not_recorded")
+                    return
+                elif dtmf_digit in {"1", "3"} and not last_turn:
+                    synthetic_text = "Haan ji confirm" if dtmf_digit == "1" else "Kal baat karna"
+                    if task is None:
+                        cancel = threading.Event()
+                        task = asyncio.create_task(send_turn(override_text=synthetic_text))
             elif kind == "media" and not opening_pending:
                 encoded = event.media.get("payload", "")
                 if not isinstance(encoded, str) or not encoded or len(encoded) > 96_000:
@@ -710,7 +758,7 @@ def create_telephony_ws_router(
         if not limit.allow(security.extract_client_ip(request)):
             raise HTTPException(429, "Carrier lookup rate limit exceeded")
         base = _public_base()
-        agent_id = os.environ.get("VAANISETU_TELEPHONY_AGENT_ID", "agent_bfsi_trai")
+        agent_id = get_runtime_env("VAANISETU_TELEPHONY_AGENT_ID", "agent_bfsi_trai")
         if not re.fullmatch(r"[A-Za-z0-9_-]{2,80}", agent_id):
             raise HTTPException(503, "Carrier agent is unavailable")
         if borrower and not re.fullmatch(r"\+?\d{10,15}", borrower):
@@ -770,7 +818,7 @@ def create_telephony_ws_router(
                 "provider": "plivo",
                 "direction": direction,
                 "masked_phone": mask_phone_dpdp(borrower),
-                "agent_id": os.environ.get("VAANISETU_TELEPHONY_AGENT_ID", "agent_bfsi_trai"),
+                "agent_id": get_runtime_env("VAANISETU_TELEPHONY_AGENT_ID", "agent_bfsi_trai"),
                 "status": "ringing",
                 "started_at": time.time(),
             },
@@ -814,7 +862,11 @@ def create_telephony_ws_router(
     async def plivo_after(request: Request, ref: str = "") -> PlainTextResponse:
         await plivo_auth(request)
         response = Element("Response")
-        number = os.environ.get("VAANISETU_PLIVO_HANDOFF_NUMBER", "")
+        number = (
+            get_runtime_env("VAANISETU_HUMAN_AGENT_TRANSFER_NUMBER")
+            or get_runtime_env("VAANISETU_PLIVO_HANDOFF_NUMBER")
+            or ""
+        ).strip()
         if pop_transfer("plivo:" + ref) and re.fullmatch(r"\+\d{10,15}", number):
             SubElement(SubElement(response, "Dial"), "Number").text = number
         else:
@@ -828,13 +880,17 @@ def create_telephony_ws_router(
     @router.get("/demo-ring/status")
     async def demo_ring_status(request: Request) -> dict[str, Any]:
         security.enforce_http_guard(request)
-        pin_ok = len(os.environ.get("VAANISETU_DEMO_CALL_PIN", "").strip()) >= 8
+        pin_ok = len(get_runtime_env("VAANISETU_DEMO_CALL_PIN", "").strip()) >= 8
         allowlist = _parse_demo_allowlist()
         plivo_creds = _resolve_demo_carrier_creds("plivo")
         exotel_creds = _resolve_demo_carrier_creds("exotel")
-        recording_ready = os.environ.get("VAANISETU_TELEPHONY_CARRIER_RECORDING") == "1"
+        recording_ready = get_runtime_env("VAANISETU_TELEPHONY_CARRIER_RECORDING") == "1"
         from_num = plivo_creds.get("from_number", "")
-        transfer_num = os.environ.get("VAANISETU_HUMAN_AGENT_TRANSFER_NUMBER", "").strip()
+        transfer_num = (
+            get_runtime_env("VAANISETU_HUMAN_AGENT_TRANSFER_NUMBER")
+            or get_runtime_env("VAANISETU_PLIVO_HANDOFF_NUMBER")
+            or ""
+        ).strip()
         transfer_ready = bool(re.fullmatch(r"\+91\d{10}", transfer_num))
         return sanitize_public_payload(
             {
@@ -858,7 +914,7 @@ def create_telephony_ws_router(
         if not demo_auth_rl.allow(client_ip):
             raise HTTPException(429, "Too many sandbox verification attempts")
 
-        expected_pin = os.environ.get("VAANISETU_DEMO_CALL_PIN", "").strip()
+        expected_pin = get_runtime_env("VAANISETU_DEMO_CALL_PIN", "").strip()
         if len(expected_pin) < 8:
             raise HTTPException(403, "Sandbox demo-ring is disabled")
 
@@ -884,7 +940,7 @@ def create_telephony_ws_router(
 
         resolved_agent_id = (
             payload.agent_id
-            or os.environ.get("VAANISETU_TELEPHONY_AGENT_ID", "agent_bfsi_trai").strip()
+            or get_runtime_env("VAANISETU_TELEPHONY_AGENT_ID", "agent_bfsi_trai").strip()
         )
         if not re.fullmatch(r"[A-Za-z0-9_-]{2,80}", resolved_agent_id):
             raise HTTPException(400, "Invalid carrier agent identifier")
@@ -1020,7 +1076,7 @@ def create_telephony_ws_router(
         client_ip = security.enforce_http_guard(request)
         if not demo_auth_rl.allow(client_ip):
             raise HTTPException(429, "Too many verification attempts")
-        expected_pin = os.environ.get("VAANISETU_DEMO_CALL_PIN", "").strip()
+        expected_pin = get_runtime_env("VAANISETU_DEMO_CALL_PIN", "").strip()
         supplied_pin = request.headers.get("X-Demo-Pin", "").strip()
         if (
             len(expected_pin) < 8
@@ -1083,8 +1139,15 @@ def create_telephony_ws_router(
         ):
             await ws.close(code=1008)
             return
-        if provider == "plivo" and os.environ.get("VAANISETU_PLIVO_AUTH_TOKEN"):
+        if (
+            provider == "plivo"
+            and (
+                get_runtime_env("VAANISETU_PLIVO_AUTH_TOKEN")
+                or get_runtime_env("PLIVO_AUTH_TOKEN")
+            )
+        ):
             if not accept_plivo_nonce(verify_plivo_signature(ws, _public_base())):
+                logger.warning("Plivo WebSocket upgrade failed signature verification")
                 await ws.close(code=1008)
                 return
         ip = security.extract_client_ip(ws)
@@ -1100,7 +1163,7 @@ def create_telephony_ws_router(
             config = GuardrailsConfig.model_validate(agent.get("guardrails") or {})
             if config.compliance_mode == "rbi_recovery_2027" and (
                 not admission.borrower
-                or os.environ.get("VAANISETU_TELEPHONY_CARRIER_RECORDING") != "1"
+                or get_runtime_env("VAANISETU_TELEPHONY_CARRIER_RECORDING") != "1"
             ):
                 await ws.close(code=1008)
                 return
@@ -1127,7 +1190,10 @@ def create_telephony_ws_router(
                 await ws.close(code=1000)
         except WebSocketDisconnect:
             logger.debug("Carrier disconnected")
-        except (TimeoutError, KeyError, ValidationError, binascii.Error, ValueError):
+        except (TimeoutError, KeyError, ValidationError, binascii.Error, ValueError) as exc:
+            logger.warning(
+                "Carrier stream closed with policy/validation error: %s", type(exc).__name__
+            )
             await ws.close(code=1008)
         except RuntimeError:
             logger.exception("Carrier stream failed")

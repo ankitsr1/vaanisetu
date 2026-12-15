@@ -4,21 +4,23 @@ from __future__ import annotations
 
 import hashlib
 import hmac
-import os
 import re
 import time
 from xml.sax.saxutils import escape
 
 import httpx
 
+from backend.api.telephony_carrier_auth import get_runtime_env
+
 _INDIAN_E164_RE = re.compile(r"^\+91[6-9]\d{9}$|^\+91\d{10}$")
 
 
 def _token_secret() -> bytes:
     secret = (
-        os.getenv("VAANISETU_TELEPHONY_TOKEN_SECRET")
-        or os.getenv("VAANISETU_PLIVO_AUTH_TOKEN")
-        or os.getenv("VAANISETU_TELEPHONY_WEBHOOK_KEY")
+        get_runtime_env("VAANISETU_TELEPHONY_TOKEN_SECRET")
+        or get_runtime_env("VAANISETU_PLIVO_AUTH_TOKEN")
+        or get_runtime_env("PLIVO_AUTH_TOKEN")
+        or get_runtime_env("VAANISETU_TELEPHONY_WEBHOOK_KEY")
         or "local-dev"
     )
     return secret.encode("utf-8")
@@ -50,8 +52,8 @@ def build_safe_plivo_transfer_xml() -> str:
 
     NEVER accepts destination numbers from client/LLM input (prevents CWE-20 toll fraud).
     """
-    caller_id = os.getenv("PLIVO_FROM_NUMBER", "+918064342356").strip()
-    human_agent = os.getenv("VAANISETU_HUMAN_AGENT_TRANSFER_NUMBER", "").strip()
+    caller_id = get_runtime_env("PLIVO_FROM_NUMBER", "+918064342356").strip()
+    human_agent = get_runtime_env("VAANISETU_HUMAN_AGENT_TRANSFER_NUMBER", "").strip()
     if not _INDIAN_E164_RE.match(human_agent):
         return (
             '<?xml version="1.0" encoding="UTF-8"?>'
@@ -68,9 +70,9 @@ def build_safe_plivo_transfer_xml() -> str:
 
 async def trigger_plivo_live_transfer(call_uuid: str, transfer_xml_url: str) -> bool:
     """Redirect an in-progress Plivo call directly to the human agent transfer XML."""
-    auth_id = os.getenv("PLIVO_AUTH_ID", "").strip()
+    auth_id = get_runtime_env("PLIVO_AUTH_ID", "").strip()
     auth_token = (
-        os.getenv("VAANISETU_PLIVO_AUTH_TOKEN") or os.getenv("PLIVO_AUTH_TOKEN") or ""
+        get_runtime_env("VAANISETU_PLIVO_AUTH_TOKEN") or get_runtime_env("PLIVO_AUTH_TOKEN") or ""
     ).strip()
     if not auth_id or not auth_token or not call_uuid:
         return False

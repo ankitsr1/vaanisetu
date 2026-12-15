@@ -6,6 +6,8 @@ import {
   ChevronUp,
   Clock,
   Delete,
+  Eye,
+  EyeOff,
   Grid3X3,
   Headphones,
   Lock,
@@ -183,6 +185,7 @@ export const LiveTelephonyDesk: React.FC<LiveTelephonyDeskProps> = ({
   // Live Plivo +91 Outbound & Inbound Stream Controls
   const [plivoPhone, setPlivoPhone] = useState('+91');
   const [plivoPin, setPlivoPin] = useState('');
+  const [showPin, setShowPin] = useState(false);
   const [plivoProvider, setPlivoProvider] = useState<'plivo' | 'exotel'>('plivo');
   const [selfConsent, setSelfConsent] = useState(true);
   const [plivoSubmitting, setPlivoSubmitting] = useState(false);
@@ -216,8 +219,20 @@ export const LiveTelephonyDesk: React.FC<LiveTelephonyDeskProps> = ({
   const speechSamplesRef = useRef<number>(0);
   const inSpeechRef = useRef<boolean>(false);
   const lastSpeechAtRef = useRef<number>(0);
+  const lastBotAudioEndedAtRef = useRef<number>(0);
+  const loudFramesRef = useRef<number>(0);
   const lastSentCallerTextRef = useRef<string>('');
   const pendingNaturalEndRef = useRef<boolean>(false);
+  const pendingCallerTurnsRef = useRef<string[]>([]);
+  const openingTurnReceivedRef = useRef<boolean>(false);
+  const transcriptContainerRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const el = transcriptContainerRef.current;
+    if (el) {
+      el.scrollTop = el.scrollHeight;
+    }
+  }, [transcript.length]);
 
   useEffect(() => {
     micMutedRef.current = micMuted;
@@ -287,6 +302,7 @@ export const LiveTelephonyDesk: React.FC<LiveTelephonyDeskProps> = ({
     speechSamplesRef.current = 0;
     inSpeechRef.current = false;
     lastSpeechAtRef.current = 0;
+    loudFramesRef.current = 0;
     if (micWorkletRef.current) {
       try {
         micWorkletRef.current.port.onmessage = null;
@@ -599,9 +615,17 @@ export const LiveTelephonyDesk: React.FC<LiveTelephonyDeskProps> = ({
           }
           const rms = Math.sqrt(sumSq / chunk.length);
           const now = MONOTONIC_MS();
-          const speechThresh = botSpeakingRef.current ? 0.055 : 0.022;
+          const botActive = botSpeakingRef.current || playbackStateRef.current.activeSources.size > 0;
+          if (!botActive && now - lastBotAudioEndedAtRef.current < 260) {
+            return;
+          }
+          const speechThresh = botActive ? 0.095 : 0.025;
 
           if (rms >= speechThresh) {
+            loudFramesRef.current += 1;
+            if (botActive && loudFramesRef.current < 2) {
+              return;
+            }
             if (!inSpeechRef.current) {
               inSpeechRef.current = true;
               if (playbackStateRef.current.activeSources.size > 0) {
@@ -616,6 +640,7 @@ export const LiveTelephonyDesk: React.FC<LiveTelephonyDeskProps> = ({
             return;
           }
 
+          loudFramesRef.current = 0;
           if (!inSpeechRef.current) return;
 
           if (speechSamplesRef.current < maxSamples) {
@@ -643,7 +668,7 @@ export const LiveTelephonyDesk: React.FC<LiveTelephonyDeskProps> = ({
     [executeBargeIn],
   );
 
-  const startBrowserCall = useCallback(() => {
+  const startBrowserCall = useCallback((preservePendingQueue = false) => {
     setDeskMode('browser');
     closeSseStream();
     teardownMediaAndSocket(0);
@@ -659,6 +684,10 @@ export const LiveTelephonyDesk: React.FC<LiveTelephonyDeskProps> = ({
     setTotalTurnLatencyMs(null);
     setLastConfidence(null);
     pendingNaturalEndRef.current = false;
+    openingTurnReceivedRef.current = false;
+    if (!preservePendingQueue) {
+      pendingCallerTurnsRef.current = [];
+    }
     lastSentCallerTextRef.current = '';
     setCallStatus('Ringing');
 
@@ -701,9 +730,12 @@ export const LiveTelephonyDesk: React.FC<LiveTelephonyDeskProps> = ({
                 }
                 const userSpoken = typeof msg.user_text === 'string' ? msg.user_text.trim() : '';
                 if (userSpoken && userSpoken !== lastSentCallerTextRef.current) {
-                  const intentRaw = String(msg.short_reply_intent || userSpoken);
-                  const intentTag = mapShortReplyIntent(intentRaw);
-                  appendTurn('caller', userSpoken, `Mic · Intent: ${intentTag}`);
+                  const intentRaw = String(msg.short_reply_intent || '');
+                  const badgeTxt =
+                    intentRaw && intentRaw !== 'query'
+                      ? `Mic · ${mapShortReplyIntent(intentRaw)}`
+                      : 'Voice Query';
+                  appendTurn('caller', userSpoken, badgeTxt);
                 }
                 lastSentCallerTextRef.current = '';
 
@@ -759,6 +791,16 @@ export const LiveTelephonyDesk: React.FC<LiveTelephonyDeskProps> = ({
                 if (msg.should_end === true) {
                   pendingNaturalEndRef.current = true;
                 }
+                if (!openingTurnReceivedRef.current) {
+                  openingTurnReceivedRef.current = true;
+                  if (pendingCallerTurnsRef.current.length > 0 && ws.readyState === WebSocket.OPEN) {
+                    const nextQuery = pendingCallerTurnsRef.current.shift()!;
+                    lastSentCallerTextRef.current = nextQuery;
+                    turnStartRef.current = MONOTONIC_MS();
+                    firstAudioMeasuredRef.current = false;
+                    ws.send(JSON.stringify({ type: 'user_text', text: nextQuery }));
+                  }
+                }
               } else if (msg.type === 'barge_in_ack') {
                 stopAllQueuedSources(audioCtxRef.current, playbackStateRef.current);
                 setBotSpeaking(false);
@@ -798,6 +840,7 @@ export const LiveTelephonyDesk: React.FC<LiveTelephonyDeskProps> = ({
                   session.chain.input,
                   playbackStateRef.current,
                   () => {
+                    lastBotAudioEndedAtRef.current = MONOTONIC_MS();
                     setBotSpeaking(false);
                     if (pendingNaturalEndRef.current) {
                       pendingNaturalEndRef.current = false;
@@ -909,24 +952,39 @@ export const LiveTelephonyDesk: React.FC<LiveTelephonyDeskProps> = ({
     (text: string) => {
       const clean = text.trim();
       if (!clean) return;
-      if (
+
+      const mappedIntent = mapShortReplyIntent(clean);
+      const needsNewCall =
         callStatus === 'Idle' ||
         callStatus === 'Escalated to Human' ||
-        callStatus === 'DND Opted Out'
-      ) {
-        startBrowserCall();
+        callStatus === 'DND Opted Out';
+
+      if (needsNewCall) {
+        if (backendStatus === 'live' && backendWs) {
+          pendingCallerTurnsRef.current.push(clean);
+          startBrowserCall(true);
+          appendTurn('caller', clean, `Query · ${mappedIntent}`);
+          setCallerDraft('');
+          return;
+        }
+        startBrowserCall(false);
       }
+
       executeBargeIn();
-      const mappedIntent = mapShortReplyIntent(clean);
       appendTurn('caller', clean, `Query · ${mappedIntent}`);
       setCallerDraft('');
 
       turnStartRef.current = MONOTONIC_MS();
       firstAudioMeasuredRef.current = false;
 
-      if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+      const wsState = wsRef.current?.readyState;
+      if (wsRef.current && wsState === WebSocket.OPEN) {
         lastSentCallerTextRef.current = clean;
         wsRef.current.send(JSON.stringify({ type: 'user_text', text: clean }));
+        return;
+      }
+      if (wsRef.current && wsState === WebSocket.CONNECTING) {
+        pendingCallerTurnsRef.current.push(clean);
         return;
       }
 
@@ -939,26 +997,30 @@ export const LiveTelephonyDesk: React.FC<LiveTelephonyDeskProps> = ({
           ? 'Main aapko abhi live specialist agent se jod rahi hoon, kripaya line par rahein.'
           : mappedIntent === 'opt_out'
             ? 'Instant TRAI DND Opt-Out recorded. You will not receive further calls.'
-            : 'Main is vishay par aapko hamare live specialist se connect kar rahi hoon taaki sateek jaankari mil sake.');
+            : mappedIntent === 'reschedule'
+              ? 'Ji bilkul, aapka callback aur reminder agle active window mein schedule ho gaya hai.'
+              : 'Ji bilkul, main aapki madad ke liye taiyaar hoon — kripya apna preferred slot ya prashn batayein.');
       const badge =
         presetChip?.badge ??
         (mappedIntent === 'escalate'
           ? 'Human Escalation'
           : mappedIntent === 'opt_out'
             ? 'DND Suppressed'
-            : 'Auto-Transfer Policy ✓');
+            : 'Preview Dialogue ✓');
 
       previewReplyTimerRef.current = window.setTimeout(() => {
         previewReplyTimerRef.current = null;
+        setCallStatus('Connected');
+        setDisclosureTicked(true);
         setReasonLatencyMs(12.4);
         setTtsFirstAudioMs(168.0);
         setTotalTurnLatencyMs(214.0);
         appendTurn('agent', reply, badge);
-        if (mappedIntent === 'escalate' || !presetChip) {
+        if (mappedIntent === 'escalate') {
           const snap = getIstClockSnapshot();
           setCallStatus('Escalated to Human');
           setHandoffSummary({
-            reason: mappedIntent === 'escalate' ? 'caller_requested_human' : 'kb_out_of_scope',
+            reason: 'caller_requested_human',
             lastCallerQuery: clean,
             maskedPhone: dialedDigits ? maskPhoneDpdp(dialedDigits) : activePreset.callerLabel,
             timestamp: snap.timeLabel,
@@ -974,6 +1036,8 @@ export const LiveTelephonyDesk: React.FC<LiveTelephonyDeskProps> = ({
     [
       activePreset,
       appendTurn,
+      backendStatus,
+      backendWs,
       callStatus,
       dialedDigits,
       elapsedSec,
@@ -1345,17 +1409,30 @@ export const LiveTelephonyDesk: React.FC<LiveTelephonyDeskProps> = ({
                       <label htmlFor="desk-plivo-pin-input" className="mb-1 block text-[10px] font-bold uppercase" style={{ color: 'var(--ink-secondary)' }}>
                         Auth PIN
                       </label>
-                      <input
-                        id="desk-plivo-pin-input"
-                        data-testid="desk-plivo-pin-input"
-                        type="password"
-                        autoComplete="off"
-                        required
-                        value={plivoPin}
-                        onChange={(e) => setPlivoPin(e.target.value)}
-                        placeholder="X-Demo-Pin"
-                        className="vs-input font-mono-tabular text-xs"
-                      />
+                      <div className="relative">
+                        <input
+                          id="desk-plivo-pin-input"
+                          data-testid="desk-plivo-pin-input"
+                          type={showPin ? 'text' : 'password'}
+                          autoComplete="off"
+                          required
+                          value={plivoPin}
+                          onChange={(e) => {
+                            setPlivoPin(e.target.value);
+                            if (plivoError) setPlivoError('');
+                          }}
+                          placeholder="X-Demo-Pin"
+                          className="vs-input font-mono-tabular pr-8 text-xs"
+                        />
+                        <button
+                          type="button"
+                          aria-label={showPin ? 'Hide demo PIN' : 'Show demo PIN'}
+                          onClick={() => setShowPin((v) => !v)}
+                          className="absolute right-2 top-1/2 -translate-y-1/2 text-[var(--ink-muted)]"
+                        >
+                          {showPin ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+                        </button>
+                      </div>
                     </div>
                   </div>
 
@@ -1491,7 +1568,19 @@ export const LiveTelephonyDesk: React.FC<LiveTelephonyDeskProps> = ({
                   )}
                 </div>
 
-                {/* Live Audio Waveform Bars */}
+                {callStatus === 'Connected' && (
+                  <div
+                    data-testid="desk-turn-state-pill"
+                    className="mb-2 flex items-center justify-between rounded-xl px-2.5 py-1 text-[10px] font-extrabold"
+                    style={{
+                      background: botSpeaking ? 'var(--brand-saffron-soft)' : 'var(--brand-emerald-soft)',
+                      color: botSpeaking ? 'var(--brand-saffron)' : 'var(--brand-emerald)',
+                    }}
+                  >
+                    <span>{botSpeaking ? 'AI Speaking · Speak clearly to barge-in' : 'Listening · Speak or click chip below'}</span>
+                    <span>{micMuted ? 'Mic Muted' : 'Mic Armed'}</span>
+                  </div>
+                )}
                 <div className="mt-3 flex h-9 items-center justify-center gap-1" aria-hidden="true">
                   {WAVEFORM_HEIGHTS.map((baseH, idx) => {
                     const activeMod =
@@ -1940,7 +2029,7 @@ export const LiveTelephonyDesk: React.FC<LiveTelephonyDeskProps> = ({
                 </span>
               </div>
 
-              <div className="scrollbar-sleek grid max-h-[220px] gap-2 overflow-y-auto pr-1">
+              <div ref={transcriptContainerRef} className="scrollbar-sleek grid max-h-[220px] gap-2 overflow-y-auto pr-1">
                 {transcript.length === 0 ? (
                   <div
                     className="rounded-xl border border-dashed p-4 text-center text-xs"
