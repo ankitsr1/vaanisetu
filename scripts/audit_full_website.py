@@ -59,6 +59,8 @@ def _attach_page_guards(
         page_errs.append(str(exc))
 
     def _on_requestfailed(req: Any) -> None:
+        if req.failure == "net::ERR_ABORTED":
+            return
         if allow_offline_backend and _is_backend_probe_url(req.url):
             return
         failed_reqs.append(f"{req.url}: {req.failure}")

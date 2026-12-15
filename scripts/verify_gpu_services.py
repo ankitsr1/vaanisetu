@@ -50,6 +50,25 @@ def _is_loopback_url(url: str) -> bool:
     return host in {"127.0.0.1", "localhost", "::1"}
 
 
+def _doh_record_ready(hostname: str, timeout: float = 3.0) -> bool:
+    """Query Cloudflare DoH before calling urllib on fresh *.trycloudflare.com hosts."""
+    if not hostname or not hostname.lower().endswith(".trycloudflare.com"):
+        return True
+    try:
+        _, doh = _fetch_json(
+            f"https://cloudflare-dns.com/dns-query?name={hostname}&type=A",
+            timeout=timeout,
+            headers={"Accept": "application/dns-json"},
+            include_origin=False,
+        )
+        if not isinstance(doh, dict) or ("Status" not in doh and "Answer" not in doh):
+            return True
+        answers = doh.get("Answer")
+        return doh.get("Status") == 0 and isinstance(answers, list) and len(answers) > 0
+    except Exception:  # noqa: BLE001
+        return True
+
+
 def _fetch_json(
     url: str,
     *,
@@ -160,11 +179,15 @@ def wait_for_services_ready(
                     )
                     if ts_fresh or is_named_tunnel:
                         tunnel_http = "https://" + ws_url[len("wss://") :]
-                        t_code, t_health = _fetch_json(f"{tunnel_http}/health", timeout=6.0)
-                        if t_code == 200 and t_health.get("status") == "ok":
-                            kv_converged = True
-                            break
-                        last_err = f"Tunnel health HTTP {t_code}: {t_health!r}"
+                        tunnel_host = urlsplit(tunnel_http).hostname or ""
+                        if not _doh_record_ready(tunnel_host):
+                            last_err = f"Waiting for Cloudflare DNS propagation ({tunnel_host})"
+                        else:
+                            t_code, t_health = _fetch_json(f"{tunnel_http}/health", timeout=6.0)
+                            if t_code == 200 and t_health.get("status") == "ok":
+                                kv_converged = True
+                                break
+                            last_err = f"Tunnel health HTTP {t_code}: {t_health!r}"
                     else:
                         last_err = f"KV timestamp stale ({raw_ts or 'missing'})"
                 else:
@@ -270,19 +293,25 @@ def verify_all_gpu_services(
         last_t_err: Exception | None = None
         tunnel_deadline = time.monotonic() + 45.0
         retry_delay = 0.5
+        tunnel_host = urlsplit(tunnel_http).hostname or ""
         while True:
-            try:
-                t_code, t_health = _fetch_json(f"{tunnel_http}/health", timeout=8.0)
-                if t_code == 200 and t_health.get("status") == "ok":
-                    last_t_err = None
-                    break
-                last_t_err = RuntimeError(f"Unexpected tunnel health HTTP {t_code}: {t_health!r}")
-            except urllib.error.HTTPError as exc:
-                last_t_err = exc
-                if exc.code not in {502, 503, 530}:
-                    raise
-            except (urllib.error.URLError, TimeoutError, OSError) as exc:
-                last_t_err = exc
+            if not _doh_record_ready(tunnel_host):
+                last_t_err = TimeoutError(f"Waiting for Cloudflare DNS propagation ({tunnel_host})")
+            else:
+                try:
+                    t_code, t_health = _fetch_json(f"{tunnel_http}/health", timeout=8.0)
+                    if t_code == 200 and t_health.get("status") == "ok":
+                        last_t_err = None
+                        break
+                    last_t_err = RuntimeError(
+                        f"Unexpected tunnel health HTTP {t_code}: {t_health!r}"
+                    )
+                except urllib.error.HTTPError as exc:
+                    last_t_err = exc
+                    if exc.code not in {502, 503, 530}:
+                        raise
+                except (urllib.error.URLError, TimeoutError, OSError) as exc:
+                    last_t_err = exc
             remaining = tunnel_deadline - time.monotonic()
             if remaining <= 0:
                 if last_t_err is not None:

@@ -285,6 +285,7 @@ try {
             if (Test-Path $cfErrLog) { $combined += (Get-Content $cfErrLog -Raw -ErrorAction SilentlyContinue) }
             if ($combined -match "https://([a-z0-9-]+)\.trycloudflare\.com") {
                 $PublicHttpsUrl = $Matches[0].TrimEnd("/")
+                $TunnelModeLabel = "Quick Tunnel -> $PublicHttpsUrl"
                 break
             }
             Start-Sleep -Milliseconds 500
@@ -316,18 +317,26 @@ try {
         $prevEap = $ErrorActionPreference
         $ErrorActionPreference = "Continue"
         try {
-            $nowUtc = [DateTimeOffset]::UtcNow.ToString("o")
-            if (Get-Command wrangler -ErrorAction SilentlyContinue) {
-                wrangler kv key put --namespace-id $KvNamespaceId --remote "active_backend_ws" "$TargetWsUrl" 2>$null | Out-Null
-                if ($LASTEXITCODE -eq 0) {
-                    wrangler kv key put --namespace-id $KvNamespaceId --remote "active_backend_updated_at" "$nowUtc" 2>$null | Out-Null
-                    $synced = ($LASTEXITCODE -eq 0)
-                }
-            } elseif (Get-Command npx -ErrorAction SilentlyContinue) {
-                npx --yes wrangler kv key put --namespace-id $KvNamespaceId --remote "active_backend_ws" "$TargetWsUrl" 2>$null | Out-Null
-                if ($LASTEXITCODE -eq 0) {
-                    npx --yes wrangler kv key put --namespace-id $KvNamespaceId --remote "active_backend_updated_at" "$nowUtc" 2>$null | Out-Null
-                    $synced = ($LASTEXITCODE -eq 0)
+            $wranglerCmd = if (Get-Command wrangler -ErrorAction SilentlyContinue) { @("wrangler") }
+                           elseif (Get-Command npx -ErrorAction SilentlyContinue) { @("npx", "--yes", "wrangler") }
+                           else { @() }
+            if ($wranglerCmd.Count -gt 0) {
+                for ($attempt = 1; $attempt -le 3; $attempt++) {
+                    $nowUtc = [DateTimeOffset]::UtcNow.ToString("o")
+                    $cmdExe = $wranglerCmd[0]
+                    $prefixArgs = if ($wranglerCmd.Count -gt 1) { $wranglerCmd[1..($wranglerCmd.Count - 1)] } else { @() }
+                    & $cmdExe @prefixArgs kv key put --namespace-id $KvNamespaceId --remote "active_backend_ws" "$TargetWsUrl" 2>$null | Out-Null
+                    $putWsExit = $LASTEXITCODE
+                    & $cmdExe @prefixArgs kv key put --namespace-id $KvNamespaceId --remote "active_backend_updated_at" "$nowUtc" 2>$null | Out-Null
+                    $putTsExit = $LASTEXITCODE
+                    if ($putWsExit -eq 0 -and $putTsExit -eq 0) {
+                        $verifiedVal = (& $cmdExe @prefixArgs kv key get --namespace-id $KvNamespaceId --remote "active_backend_ws" 2>$null | Out-String).Trim()
+                        if ($LASTEXITCODE -eq 0 -and $verifiedVal -eq $TargetWsUrl) {
+                            $synced = $true
+                            break
+                        }
+                    }
+                    Start-Sleep -Seconds 1
                 }
             }
         } catch {
@@ -353,6 +362,8 @@ try {
     if ($KvSynced) {
         Write-Host "  Fixed URL   : $CanonicalInvestorUrl  (Auto-synced to Cloudflare KV!)" -ForegroundColor Green
         Write-Host "  Direct Link : $FallbackInvestorUrl"
+    } elseif ($SkipTunnel) {
+        Write-Host "  Local UI    : http://127.0.0.1:4173/?backend=http://127.0.0.1:$Port  (or run 'start_vaanisetu_gpu.bat --restart' in Windows Terminal for public https://vaanisetu.pages.dev/)" -ForegroundColor Yellow
     } else {
         Write-Host "  Investor URL: $FallbackInvestorUrl" -ForegroundColor Yellow
         Write-Host "  Note        : Cloudflare KV sync skipped (run 'npx wrangler login' to enable fixed URL)." -ForegroundColor Yellow
